@@ -9,11 +9,18 @@ type MermaidRenderResult = { svg: string; failure?: MermaidFailure }
 
 let mermaidPromise: Promise<MermaidModule> | undefined
 let queue: Promise<unknown> = Promise.resolve()
-let nextId = 0
+let nextRenderId = 0
+let nextInstanceId = 0
 const cache = new Map<string, MermaidRenderResult>()
+const inFlight = new Map<string, Promise<MermaidRenderResult>>()
 
 const getMermaid = () => {
-  mermaidPromise ??= import('mermaid').then((module) => module.default)
+  mermaidPromise ??= import('mermaid')
+    .then((module) => module.default)
+    .catch((error: unknown) => {
+      mermaidPromise = undefined
+      throw error
+    })
   return mermaidPromise
 }
 
@@ -42,6 +49,7 @@ async function withMermaid<T>(theme: MermaidTheme, run: (mermaid: MermaidModule)
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
+      htmlLabels: false,
       theme,
       suppressErrorRendering: true,
     } satisfies Parameters<typeof mermaid.initialize>[0] & { suppressErrorRendering: boolean })
@@ -49,18 +57,76 @@ async function withMermaid<T>(theme: MermaidTheme, run: (mermaid: MermaidModule)
   })
 }
 
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function namespaceMermaidSvg(svg: string, namespace: string) {
+  const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml')
+  const root = parsed.documentElement
+  if (root.localName !== 'svg' || parsed.querySelector('parsererror')) return svg
+
+  const elements = [root, ...Array.from(root.querySelectorAll('*'))]
+  const idMap = new Map<string, string>()
+  for (const element of elements) {
+    const id = element.getAttribute('id')
+    if (id) idMap.set(id, `${id}-${namespace}`)
+  }
+  if (idMap.size === 0) return svg
+
+  const rewriteLocalReferences = (value: string) => {
+    let rewritten = value.replace(/url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)/g, (match, quote: string, id: string) => {
+      const replacement = idMap.get(id)
+      return replacement ? `url(${quote}#${replacement}${quote})` : match
+    })
+    if (rewritten.startsWith('#')) rewritten = `#${idMap.get(rewritten.slice(1)) ?? rewritten.slice(1)}`
+    return rewritten
+  }
+
+  for (const element of elements) {
+    for (const attribute of Array.from(element.attributes)) {
+      const { name, value } = attribute
+      if (name === 'id') {
+        const replacement = idMap.get(value)
+        if (replacement) element.setAttribute(name, replacement)
+      } else if (name === 'aria-labelledby' || name === 'aria-describedby' || name === 'aria-owns') {
+        element.setAttribute(name, value.split(/\s+/).map((id) => idMap.get(id) ?? id).join(' '))
+      } else {
+        const rewritten = rewriteLocalReferences(value)
+        if (rewritten !== value) element.setAttribute(name, rewritten)
+      }
+    }
+
+    if (element.localName === 'style' && element.textContent) {
+      let styleText = element.textContent
+      for (const [id, replacement] of idMap) {
+        styleText = styleText.replace(new RegExp(`#${escapeRegExp(id)}(?![\\w-])`, 'g'), `#${replacement}`)
+      }
+      element.textContent = styleText
+    }
+  }
+
+  return new XMLSerializer().serializeToString(root)
+}
+
+function instantiateResult(result: MermaidRenderResult): MermaidRenderResult {
+  if (!result.svg) return result
+  return { ...result, svg: namespaceMermaidSvg(result.svg, `instance-${++nextInstanceId}`) }
+}
+
 export function validateAndRenderMermaid(source: string, theme: MermaidTheme = 'default'): Promise<MermaidRenderResult> {
   const key = cacheKey(source, theme)
   const cached = cache.get(key)
-  if (cached) return Promise.resolve(cached)
+  if (cached) return Promise.resolve(instantiateResult(cached))
+  const active = inFlight.get(key)
+  if (active) return active.then(instantiateResult)
 
-  return withMermaid(theme, async (mermaid) => {
+  const render = withMermaid(theme, async (mermaid) => {
     let parsed: boolean
     try {
       parsed = Boolean(await mermaid.parse(source, { suppressErrors: true }))
     } catch (error) {
       const result = { svg: '', failure: { kind: 'syntax' as const, message: error instanceof Error ? error.message : 'Mermaid syntax error' } }
-      storeCache(key, result)
       return result
     }
     if (!parsed) {
@@ -70,7 +136,7 @@ export function validateAndRenderMermaid(source: string, theme: MermaidTheme = '
     }
 
     try {
-      const id = `hba-mermaid-${++nextId}`
+      const id = `hba-mermaid-render-${++nextRenderId}`
       const container = document.createElement('div')
       container.setAttribute('aria-hidden', 'true')
       container.style.position = 'absolute'
@@ -88,10 +154,13 @@ export function validateAndRenderMermaid(source: string, theme: MermaidTheme = '
       return rendered
     } catch (error) {
       const result = { svg: '', failure: { kind: 'render' as const, message: error instanceof Error ? error.message : 'Mermaid render failed' } }
-      storeCache(key, result)
       return result
     }
+  }).finally(() => {
+    if (inFlight.get(key) === render) inFlight.delete(key)
   })
+  inFlight.set(key, render)
+  return render.then(instantiateResult)
 }
 
 export function validateMermaidSyntax(source: string, theme: MermaidTheme = 'default'): Promise<MermaidFailure | undefined> {
