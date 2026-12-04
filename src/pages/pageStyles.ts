@@ -9,6 +9,14 @@ export const usePageStyles = makeStyles({
     boxSizing: 'border-box',
     overflowX: 'hidden',
   },
+  editorWorkspacePage: {
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
+    minHeight: 0,
+    gap: 0,
+    overflow: 'hidden',
+  },
   pageBanner: {
     position: 'sticky',
     top: tokens.spacingVerticalS,

@@ -19,9 +19,11 @@ export function safeSetLocalStorage(key: string, value: string) {
 
 export function safeRemoveLocalStorage(key: string) {
   try {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined') return false
     window.localStorage.removeItem(key)
+    return true
   } catch {
     // Some browser privacy modes or extension sandboxes block localStorage.
+    return false
   }
 }

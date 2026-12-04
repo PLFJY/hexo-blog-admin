@@ -37,9 +37,9 @@ export const router = createBrowserRouter([
             children: [
               { index: true, element: <DashboardPage /> },
               { path: 'posts', element: <PostsPage /> },
-              { path: 'posts/edit', element: <SourcePostEditorRoute /> },
+              { path: 'posts/edit', element: <SourcePostEditorRoute />, handle: { layout: 'editor-workspace' } },
               { path: 'drafts', element: <DraftsPage /> },
-              { path: 'drafts/edit', element: <DraftEditorRoute /> },
+              { path: 'drafts/edit', element: <DraftEditorRoute />, handle: { layout: 'editor-workspace' } },
               { path: 'cache', element: <CachePage /> },
               { path: 'hexo-settings', element: <CustomizeHomePage scope="hexo" /> },
               { path: 'theme-settings', element: <CustomizeHomePage scope="theme" /> },

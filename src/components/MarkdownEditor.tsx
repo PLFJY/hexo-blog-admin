@@ -1,5 +1,5 @@
-import { redo, undo } from '@codemirror/commands'
-import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state'
+import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
+import { Compartment, EditorSelection, EditorState, Prec, Transaction } from '@codemirror/state'
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
 import CodeMirror from '@uiw/react-codemirror'
 import {
@@ -9,28 +9,52 @@ import {
   ColorSlider,
   Field,
   Input,
+  mergeClasses,
   Popover,
   PopoverSurface,
   PopoverTrigger,
-  Tooltip,
+  Menu,
+  MenuButton,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  Overflow,
+  OverflowItem,
+  Toolbar,
+  ToolbarButton as FluentToolbarButton,
+  ToolbarDivider,
+  ToolbarGroup,
+  useIsOverflowItemVisible,
+  useOverflowMenu,
   makeStyles,
   tokens,
 } from '@fluentui/react-components'
 import {
   ArrowRedoRegular,
   ArrowUndoRegular,
+  CheckboxCheckedRegular,
   ChevronDownRegular,
   CodeBlockRegular,
   CodeRegular,
+  DividerShortRegular,
+  FlowchartRegular,
   HighlightRegular,
+  ImageRegular,
   LinkRegular,
+  MathFormulaRegular,
+  MoreHorizontalRegular,
+  TableRegular,
   TextBoldRegular,
+  TextBulletListRegular,
+  TextHeader1Regular,
   TextItalicRegular,
+  TextNumberListLtrRegular,
   TextQuoteRegular,
   TextStrikethroughRegular,
   TextUnderlineRegular,
 } from '@fluentui/react-icons'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppTheme } from '../app/themeContext'
 import type { DraftlyPlugin } from 'draftly/editor'
@@ -44,22 +68,40 @@ import {
   type MarkdownResourceResolver,
 } from '../editor/markdownModes'
 import { serializeEditorDocument } from '../editor/document'
+import { hasMathSyntax } from '../editor/hasMathSyntax'
 import { extractImageFilesFromPasteEvent } from '../lib/clipboardImages'
 import type { MarkdownTextReplacement } from '../shared/markdownAssets'
 
 const useStyles = makeStyles({
   shell: {
-    display: 'grid',
+    display: 'flex',
+    flexDirection: 'column',
     gap: tokens.spacingVerticalXS,
     minWidth: 0,
+    minHeight: 0,
+    flex: 1,
+    height: '100%',
     width: '100%',
     boxSizing: 'border-box',
   },
   toolbar: {
     display: 'flex',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: tokens.spacingHorizontalXS,
     alignItems: 'center',
+    minWidth: 0,
+    width: '100%',
+    maxWidth: '100%',
+    boxSizing: 'border-box',
+    overflow: 'hidden',
+    whiteSpace: 'nowrap',
+  },
+  toolbarItem: {
+    display: 'inline-flex',
+    flexShrink: 0,
+  },
+  toolbarOverflowMenu: {
+    flexShrink: 0,
   },
   splitButtonGroup: {
     display: 'inline-flex',
@@ -114,7 +156,9 @@ const useStyles = makeStyles({
     boxShadow: `0 0 0 1px ${tokens.colorNeutralStroke1}`,
   },
   root: {
-    height: '560px',
+    flex: 1,
+    height: '100%',
+    minHeight: 0,
     minWidth: 0,
     width: '100%',
     maxWidth: '100%',
@@ -124,13 +168,15 @@ const useStyles = makeStyles({
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground1,
     '& .cm-editor': {
-      height: '560px',
+      height: '100%',
+      minHeight: 0,
       fontSize: '14px',
       maxWidth: '100%',
       overflowX: 'hidden',
     },
     '& .cm-scroller': {
-      height: '560px',
+      height: '100%',
+      minHeight: 0,
       overflow: 'auto',
       maxWidth: '100%',
       fontFamily: 'ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace',
@@ -141,6 +187,8 @@ const useStyles = makeStyles({
   },
 })
 
+const toolbarOverflowReserve = 130
+
 type MarkdownEditorProps = {
   value: string
   onChange: (value: string) => void
@@ -148,20 +196,23 @@ type MarkdownEditorProps = {
   readOnly?: boolean
   resolveResourceUrl?: MarkdownResourceResolver
   onPreviewSyncPositionChange?: (position: PreviewSyncPosition) => void
+  onCursorPositionChange?: (position: { line: number; column: number }) => void
   onEditorViewChange?: (view: EditorView | null) => void
   onContentEdit?: (line?: number) => void
   onSaveShortcut?: () => void
   editRequest?: MarkdownEditRequest
   onEditConsumed?: (id: number) => void
   onPasteImages?: (files: File[]) => void
+  onOpenAssets?: () => void
   documentKey?: string
 }
 
 export type MarkdownEditRequest =
   | { id: number; kind: 'insert'; text: string }
+  | { id: number; kind: 'replace-document'; markdown: string }
   | { id: number; kind: 'replace-all'; replacements: MarkdownTextReplacement[] }
 
-type FormatAction = 'bold' | 'italic' | 'link' | 'underline' | 'highlight' | 'inlineCode' | 'codeBlock' | 'quote' | 'strikethrough' | 'color'
+type FormatAction = 'bold' | 'italic' | 'link' | 'underline' | 'highlight' | 'inlineCode' | 'codeBlock' | 'quote' | 'strikethrough' | 'color' | 'heading' | 'unorderedList' | 'orderedList' | 'taskList' | 'horizontalRule' | 'table' | 'math' | 'mermaid'
 
 type EditorCommandHandlers = {
   readOnly: boolean
@@ -176,6 +227,71 @@ const runFormatCommand = (action: FormatAction) => (view: EditorView) => {
   if (handlers?.readOnly) return true
   handlers?.format(view, action)
   return true
+}
+
+function toggleLinePrefix(view: EditorView, prefix: string, matcher: RegExp) {
+  const state = view.state
+  const selection = state.selection
+  const main = selection.main
+  const endPosition = main.to > main.from && state.doc.lineAt(main.to).from === main.to ? main.to - 1 : main.to
+  const firstLine = state.doc.lineAt(main.from)
+  const lastLine = state.doc.lineAt(endPosition)
+  const originalLines = Array.from({ length: lastLine.number - firstLine.number + 1 }, (_, index) => state.doc.line(firstLine.number + index))
+  const prefixes = originalLines.map((line) => line.text.match(matcher)?.[0] ?? '')
+  const removePrefixes = prefixes.every(Boolean)
+  const nextPrefixes = prefixes.map(() => removePrefixes ? '' : prefix)
+  const nextLines = originalLines.map((line, index) => `${nextPrefixes[index]}${line.text.slice(prefixes[index]!.length)}`)
+  const inserted = nextLines.join('\n')
+  const totalDelta = inserted.length - (lastLine.to - firstLine.from)
+
+  const mapPosition = (position: number) => {
+    if (position < firstLine.from) return position
+    if (position > lastLine.to) return position + totalDelta
+    const lineIndex = Math.min(originalLines.length - 1, Math.max(0, state.doc.lineAt(position).number - firstLine.number))
+    const oldLine = originalLines[lineIndex]!
+    const newLineStart = oldLine.from + nextPrefixes.slice(0, lineIndex).reduce((sum, value, index) => sum + value.length - prefixes[index]!.length, 0)
+    const contentOffset = Math.max(0, position - oldLine.from - prefixes[lineIndex]!.length)
+    return newLineStart + nextPrefixes[lineIndex]!.length + contentOffset
+  }
+  const mappedSelection = EditorSelection.create(
+    selection.ranges.map((range) => EditorSelection.range(mapPosition(range.anchor), mapPosition(range.head))),
+    selection.mainIndex,
+  )
+  view.dispatch({ changes: { from: firstLine.from, to: lastLine.to, insert: inserted }, selection: mappedSelection, scrollIntoView: true })
+  view.focus()
+}
+
+function insertBlock(view: EditorView, kind: 'horizontalRule' | 'table' | 'math' | 'mermaid') {
+  const selection = view.state.selection.main
+  const selected = view.state.doc.sliceString(selection.from, selection.to)
+  let insert: string
+  let innerOffset: number
+  if (kind === 'horizontalRule') {
+    insert = `${selection.from === view.state.doc.lineAt(selection.from).from ? '' : '\n'}---\n`
+    innerOffset = insert.length
+  } else if (kind === 'table') {
+    insert = `| Column 1 | Column 2 |\n| --- | --- |\n| ${selected} |  |`
+    innerOffset = 2
+  } else {
+    const marker = kind === 'math' ? '$$' : '```mermaid'
+    const close = kind === 'math' ? '$$' : '```'
+    const body = selected || (kind === 'mermaid' ? 'flowchart TD\n  A[Start] --> B[Finish]' : '')
+    insert = `${marker}\n${body}\n${close}`
+    innerOffset = marker.length + 1
+  }
+  view.dispatch({
+    changes: { from: selection.from, to: selection.to, insert },
+    selection: selected ? { anchor: selection.from + innerOffset, head: selection.from + innerOffset + selected.length } : { anchor: selection.from + innerOffset },
+    scrollIntoView: true,
+  })
+  view.focus()
+}
+
+function hasMarkdownWrapper(view: EditorView, before: string, after = before) {
+  const { from, to, empty } = view.state.selection.main
+  if (empty) return view.state.doc.sliceString(from - before.length, from) === before && view.state.doc.sliceString(to, to + after.length) === after
+  const selected = view.state.doc.sliceString(from, to)
+  return selected.startsWith(before) && selected.endsWith(after)
 }
 const editorKeymap = Prec.highest(keymap.of([
   { key: 'Mod-s', run: (view) => { const handlers = editorCommandHandlers.get(view); if (!handlers?.readOnly) handlers?.save?.(); return true } },
@@ -344,12 +460,14 @@ export function MarkdownEditor({
   readOnly = false,
   resolveResourceUrl,
   onPreviewSyncPositionChange,
+  onCursorPositionChange,
   onEditorViewChange,
   onContentEdit,
   onSaveShortcut,
   editRequest,
   onEditConsumed,
   onPasteImages,
+  onOpenAssets,
   documentKey,
 }: MarkdownEditorProps) {
   const styles = useStyles()
@@ -401,6 +519,15 @@ export function MarkdownEditor({
   const [lastTextColor, setLastTextColor] = useState(defaultTextColor)
   const [draftTextColor, setDraftTextColor] = useState(defaultTextColor)
   const [colorPopoverOpen, setColorPopoverOpen] = useState(false)
+  const [toolbarState, setToolbarState] = useState({
+    canUndo: false,
+    canRedo: false,
+    bold: false,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+    highlight: false,
+  })
 
   const editorLiveValueRef = useRef(value)
   const editorDocumentKeyRef = useRef(documentKey)
@@ -408,10 +535,12 @@ export function MarkdownEditor({
   const hasLocalEditRef = useRef(false)
   const lastLocalEditAtRef = useRef(0)
   const composingRef = useRef(false)
+  const pendingReconfigureRef = useRef(new Set<() => void>())
   const compositionFrameRef = useRef<number | undefined>(undefined)
   const compositionUnlockFrameRef = useRef<number | undefined>(undefined)
   const onChangeRef = useRef(onChange)
   const onPreviewSyncPositionChangeRef = useRef(onPreviewSyncPositionChange)
+  const onCursorPositionChangeRef = useRef(onCursorPositionChange)
   const onEditorViewChangeRef = useRef(onEditorViewChange)
   const onContentEditRef = useRef(onContentEdit)
   const onEditConsumedRef = useRef(onEditConsumed)
@@ -429,6 +558,19 @@ export function MarkdownEditor({
 
   const editorInstanceKey = useMemo(() => createEditorInstanceKey(documentKey, editorRevision), [documentKey, editorRevision])
 
+  const updateToolbarState = useCallback((view: EditorView) => {
+    const next = {
+      canUndo: undoDepth(view.state) > 0,
+      canRedo: redoDepth(view.state) > 0,
+      bold: hasMarkdownWrapper(view, '**'),
+      italic: hasMarkdownWrapper(view, '*'),
+      underline: hasMarkdownWrapper(view, '<u>', '</u>'),
+      strikethrough: hasMarkdownWrapper(view, '~~'),
+      highlight: hasMarkdownWrapper(view, '=='),
+    }
+    setToolbarState((current) => Object.keys(next).every((key) => current[key as keyof typeof current] === next[key as keyof typeof next]) ? current : next)
+  }, [])
+
   useEffect(() => {
     onChangeRef.current = onChange
   }, [onChange])
@@ -436,6 +578,10 @@ export function MarkdownEditor({
   useEffect(() => {
     onPreviewSyncPositionChangeRef.current = onPreviewSyncPositionChange
   }, [onPreviewSyncPositionChange])
+
+  useEffect(() => {
+    onCursorPositionChangeRef.current = onCursorPositionChange
+  }, [onCursorPositionChange])
 
   useEffect(() => {
     onEditorViewChangeRef.current = onEditorViewChange
@@ -498,6 +644,12 @@ export function MarkdownEditor({
 
   const emitPreviewSyncPosition = useCallback((view: EditorView, source: PreviewSyncPosition['source']) => {
     onPreviewSyncPositionChangeRef.current?.(getPreviewPosition(view, source))
+  }, [])
+
+  const emitCursorPosition = useCallback((view: EditorView) => {
+    const position = view.state.selection.main.head
+    const line = view.state.doc.lineAt(position)
+    onCursorPositionChangeRef.current?.({ line: line.number, column: position - line.from + 1 })
   }, [])
 
   const emitChange = useCallback((nextValue: string, view?: EditorView) => {
@@ -637,6 +789,11 @@ export function MarkdownEditor({
     else if (action === 'color') wrapColorSelection(view, color)
     else if (action === 'codeBlock') insertCodeBlock(view)
     else if (action === 'quote') insertQuote(view)
+    else if (action === 'heading') toggleLinePrefix(view, '# ', /^#{1,6}\s+/)
+    else if (action === 'unorderedList') toggleLinePrefix(view, '- ', /^[-+*]\s+/)
+    else if (action === 'orderedList') toggleLinePrefix(view, '1. ', /^\d+[.)]\s+/)
+    else if (action === 'taskList') toggleLinePrefix(view, '- [ ] ', /^[-+*]\s+\[[ xX]\]\s+/)
+    else if (action === 'horizontalRule' || action === 'table' || action === 'math' || action === 'mermaid') insertBlock(view, action)
   }, [insertCodeBlock, insertQuote, lastTextColor, wrapColorSelection, wrapSelection])
 
   const replaceSelection = useCallback((action: FormatAction, color?: string) => {
@@ -726,31 +883,43 @@ export function MarkdownEditor({
       !resolverChanged
     ) return
 
-    editorView.dispatch({
-      effects: [
-        editorSession.modeCompartment.reconfigure(
-          createMarkdownModeExtensions(nextMode, nextTheme, editorSession.plugins),
-        ),
-        editorSession.themeCompartment.reconfigure(createFluentEditorTheme(nextTheme)),
-        editorSession.readOnlyCompartment.reconfigure(readOnlyExtensions(nextReadOnly)),
-      ],
-      annotations: Transaction.addToHistory.of(false),
-    })
-    configuredModeRef.current = nextMode
-    configuredThemeRef.current = nextTheme
-    configuredResolverRef.current = resolveResourceUrl
-    configuredReadOnlyRef.current = nextReadOnly
+    let cancelled = false
+    const pendingReconfigurations = pendingReconfigureRef.current
+    const applyReconfiguration = () => {
+      if (cancelled || editorViewRef.current !== editorView || activeEditorSessionRef.current !== editorSession) return
+      editorView.dispatch({
+        effects: [
+          editorSession.modeCompartment.reconfigure(
+            createMarkdownModeExtensions(nextMode, nextTheme, editorSession.plugins),
+          ),
+          editorSession.themeCompartment.reconfigure(createFluentEditorTheme(nextTheme)),
+          editorSession.readOnlyCompartment.reconfigure(readOnlyExtensions(nextReadOnly)),
+        ],
+        annotations: Transaction.addToHistory.of(false),
+      })
+      configuredModeRef.current = nextMode
+      configuredThemeRef.current = nextTheme
+      configuredResolverRef.current = resolveResourceUrl
+      configuredReadOnlyRef.current = nextReadOnly
+      pendingReconfigurations.delete(applyReconfiguration)
+    }
+    if (composingRef.current) pendingReconfigurations.add(applyReconfiguration)
+    else applyReconfiguration()
+    return () => {
+      cancelled = true
+      pendingReconfigurations.delete(applyReconfiguration)
+    }
   }, [editorSession, editorView, mode, readOnly, resolveResourceUrl, resolvedMode])
 
   useEffect(() => {
     if (!editorView || mode !== 'live' || readOnly) return
     const source = editorView.state.doc.toString()
-    const needsMath = /(^|[^\\])\$(?!\s)(?:\\.|[^$\n])+\$(?!\$)|\\\(/m.test(source)
+    const needsMath = hasMathSyntax(source)
     const needsMermaid = /^\s*(?:>\s*)*(?:(?:[-+*]|\d+[.)])\s+)?(?:`{3,}|~{3,})\s*mermaid(?:\s|$)/im.test(source)
     const requests: { name: string; load: Promise<DraftlyPlugin> }[] = []
     if (needsMath && !editorSession.loadedOptionalPlugins.has('math') && !editorSession.loadingOptionalPlugins.has('math') && !editorSession.failedOptionalPlugins.has('math')) {
       editorSession.loadingOptionalPlugins.add('math')
-      requests.push({ name: 'math', load: import('draftly/plugins/math').then(({ MathPlugin }) => new MathPlugin()) })
+      requests.push({ name: 'math', load: import('../editor/plugins/safeMath').then(({ SafeMathPlugin }) => new SafeMathPlugin()) })
     }
     if (needsMermaid && !editorSession.loadedOptionalPlugins.has('mermaid') && !editorSession.loadingOptionalPlugins.has('mermaid') && !editorSession.failedOptionalPlugins.has('mermaid')) {
       editorSession.loadingOptionalPlugins.add('mermaid')
@@ -771,31 +940,36 @@ export function MarkdownEditor({
         console.error(`Unable to load Draftly ${request.name} rendering`, error)
         return { name: request.name, plugin: undefined }
       }
-    })).then(async (loaded) => {
-      if (composingRef.current) {
-        await new Promise<void>((resolve) => {
-          editorView.dom.addEventListener('compositionend', () => {
-            window.requestAnimationFrame(() => resolve())
-          }, { once: true })
-        })
+    })).then((loaded) => {
+      const applyLoadedPlugins = () => {
+        if (editorViewRef.current !== editorView || activeEditorSessionRef.current !== editorSession || editorModeRef.current !== 'live') {
+          for (const request of requests) editorSession.loadingOptionalPlugins.delete(request.name)
+          pendingReconfigureRef.current.delete(applyLoadedPlugins)
+          return
+        }
+        let changed = false
+        for (const item of loaded) {
+          if (!item.plugin || editorSession.loadedOptionalPlugins.has(item.name)) continue
+          editorSession.plugins.push(item.plugin)
+          editorSession.loadedOptionalPlugins.add(item.name)
+          changed = true
+        }
+        for (const request of requests) editorSession.loadingOptionalPlugins.delete(request.name)
+        if (changed) {
+          editorView.dispatch({
+            effects: editorSession.modeCompartment.reconfigure(
+              createMarkdownModeExtensions(editorModeRef.current, editorThemeRef.current, editorSession.plugins),
+            ),
+            annotations: Transaction.addToHistory.of(false),
+          })
+        }
+        pendingReconfigureRef.current.delete(applyLoadedPlugins)
       }
-      if (editorViewRef.current !== editorView || activeEditorSessionRef.current !== editorSession || editorModeRef.current !== 'live') return
-      let changed = false
-      for (const item of loaded) {
-        if (!item.plugin || editorSession.loadedOptionalPlugins.has(item.name)) continue
-        editorSession.plugins.push(item.plugin)
-        editorSession.loadedOptionalPlugins.add(item.name)
-        changed = true
-      }
-      if (!changed) return
-      editorView.dispatch({
-        effects: editorSession.modeCompartment.reconfigure(
-          createMarkdownModeExtensions(editorModeRef.current, editorThemeRef.current, editorSession.plugins),
-        ),
-        annotations: Transaction.addToHistory.of(false),
-      })
-    }).finally(() => {
+      if (composingRef.current) pendingReconfigureRef.current.add(applyLoadedPlugins)
+      else applyLoadedPlugins()
+    }).catch((error: unknown) => {
       for (const request of requests) editorSession.loadingOptionalPlugins.delete(request.name)
+      console.error('Unable to configure optional Draftly rendering', error)
     })
   }, [editorSession, editorView, mode, readOnly, t, value])
 
@@ -810,6 +984,7 @@ export function MarkdownEditor({
     editorView.focus()
     if (command === 'undo') undo(editorView)
     else redo(editorView)
+    updateToolbarState(editorView)
   }
 
   useEffect(() => {
@@ -830,6 +1005,24 @@ export function MarkdownEditor({
       })
       editorView.focus()
       emitChange(editorView.state.doc.toString(), editorView)
+    } else if (editRequest.kind === 'replace-document') {
+      const currentState = editorView.state
+      const current = currentState.doc.toString()
+      if (current !== editRequest.markdown) {
+        const selection = EditorSelection.create(
+          currentState.selection.ranges.map((range) => EditorSelection.range(
+            Math.min(range.anchor, editRequest.markdown.length),
+            Math.min(range.head, editRequest.markdown.length),
+          )),
+          currentState.selection.mainIndex,
+        )
+        editorView.dispatch({
+          changes: { from: 0, to: currentState.doc.length, insert: editRequest.markdown },
+          selection,
+          annotations: Transaction.userEvent.of('external'),
+        })
+        emitChange(editorView.state.doc.toString(), editorView)
+      }
     } else {
       let changed = false
       for (const replacement of editRequest.replacements) {
@@ -874,6 +1067,9 @@ export function MarkdownEditor({
         compositionUnlockFrameRef.current = window.requestAnimationFrame(() => {
           composingRef.current = false
           compositionUnlockFrameRef.current = undefined
+          const pendingReconfigurations = [...pendingReconfigureRef.current]
+          pendingReconfigureRef.current.clear()
+          for (const reconfigure of pendingReconfigurations) reconfigure()
         })
       })
     }
@@ -899,6 +1095,8 @@ export function MarkdownEditor({
   }, [editorView, onPasteImages])
 
   const handleUpdate = (update: ViewUpdate) => {
+    if (update.docChanged || update.selectionSet) updateToolbarState(update.view)
+    if (update.selectionSet) emitCursorPosition(update.view)
     if (!onPreviewSyncPositionChangeRef.current) return
     if (update.docChanged || !update.selectionSet) return
 
@@ -912,6 +1110,7 @@ export function MarkdownEditor({
   const handleChange = (_nextValue: string, update: ViewUpdate) => {
     const serializedValue = serializeDocument(update.view)
     markLocalValue(serializedValue)
+    emitCursorPosition(update.view)
     if (!composingRef.current) {
       onContentEditRef.current?.(update.state.doc.lineAt(update.state.selection.main.head).number)
       onChangeRef.current(serializedValue)
@@ -924,20 +1123,42 @@ export function MarkdownEditor({
 
   return (
     <div className={styles.shell}>
-      <div className={styles.toolbar}>
-        <ToolbarButton label={t('editor.undo')} icon={<ArrowUndoRegular />} onClick={() => runNativeHistory('undo')} />
-        <ToolbarButton label={t('editor.redo')} icon={<ArrowRedoRegular />} onClick={() => runNativeHistory('redo')} />
-        <ToolbarButton label={t('editor.bold')} shortcut={formatShortcut('B')} icon={<TextBoldRegular />} onClick={() => replaceSelection('bold')} />
-        <ToolbarButton label={t('editor.italic')} shortcut={formatShortcut('I')} icon={<TextItalicRegular />} onClick={() => replaceSelection('italic')} />
-        <ToolbarButton label={t('editor.underline')} shortcut={formatShortcut('U')} icon={<TextUnderlineRegular />} onClick={() => replaceSelection('underline')} />
-        <ToolbarButton label={t('editor.strikethrough')} shortcut={formatShortcut('D')} icon={<TextStrikethroughRegular />} onClick={() => replaceSelection('strikethrough')} />
-        <ToolbarButton label={t('editor.inlineCode')} shortcut={formatShortcut('`')} icon={<CodeRegular />} onClick={() => replaceSelection('inlineCode')} />
-        <ToolbarButton label={t('editor.codeBlock')} icon={<CodeBlockRegular />} onClick={() => replaceSelection('codeBlock')} />
-        <ToolbarButton label={t('editor.quote')} shortcut={formatShortcut('E')} icon={<TextQuoteRegular />} onClick={() => replaceSelection('quote')} />
-        <ToolbarButton label={t('editor.link')} icon={<LinkRegular />} onClick={() => replaceSelection('link')} />
-        <ToolbarButton label={t('editor.highlight')} shortcut={formatShortcut('H')} icon={<HighlightRegular />} onClick={() => replaceSelection('highlight')} />
-        <div className={styles.splitButtonGroup}>
-          <ToolbarButton label={t('editor.textColor')} icon={<span className={styles.textColorGlyph}>A</span>} indicatorColor={lastTextColor} onClick={() => applyTextColor(lastTextColor)} />
+      <Overflow minimumVisible={1} padding={toolbarOverflowReserve} overflowDirection="end">
+      <Toolbar className={styles.toolbar} size="small" aria-label={t('editor.toolbarLabel')}>
+        <ToolbarGroup aria-label={t('editor.toolbar.historyGroup')}>
+          <OverflowItem id="undo" priority={0}><ToolbarButton label={t('editor.undo')} disabled={readOnly || !toolbarState.canUndo} icon={<ArrowUndoRegular />} onClick={() => runNativeHistory('undo')} /></OverflowItem>
+          <OverflowItem id="redo" priority={0}><ToolbarButton label={t('editor.redo')} disabled={readOnly || !toolbarState.canRedo} icon={<ArrowRedoRegular />} onClick={() => runNativeHistory('redo')} /></OverflowItem>
+        </ToolbarGroup>
+        <ToolbarDivider />
+        <ToolbarGroup aria-label={t('editor.toolbar.textGroup')}>
+          <OverflowItem id="bold" priority={100}><ToolbarButton label={t('editor.bold')} shortcut={formatShortcut('B')} pressed={toolbarState.bold} disabled={readOnly} icon={<TextBoldRegular />} onClick={() => replaceSelection('bold')} /></OverflowItem>
+          <OverflowItem id="italic" priority={95}><ToolbarButton label={t('editor.italic')} shortcut={formatShortcut('I')} pressed={toolbarState.italic} disabled={readOnly} icon={<TextItalicRegular />} onClick={() => replaceSelection('italic')} /></OverflowItem>
+          <OverflowItem id="underline" priority={60}><ToolbarButton label={t('editor.underline')} shortcut={formatShortcut('U')} pressed={toolbarState.underline} disabled={readOnly} icon={<TextUnderlineRegular />} onClick={() => replaceSelection('underline')} /></OverflowItem>
+          <OverflowItem id="strikethrough" priority={55}><ToolbarButton label={t('editor.strikethrough')} shortcut={formatShortcut('D')} pressed={toolbarState.strikethrough} disabled={readOnly} icon={<TextStrikethroughRegular />} onClick={() => replaceSelection('strikethrough')} /></OverflowItem>
+          <OverflowItem id="inline-code" priority={70}><ToolbarButton label={t('editor.inlineCode')} shortcut={formatShortcut('`')} disabled={readOnly} icon={<CodeRegular />} onClick={() => replaceSelection('inlineCode')} /></OverflowItem>
+          <OverflowItem id="link" priority={85}><ToolbarButton label={t('editor.link')} disabled={readOnly} icon={<LinkRegular />} onClick={() => replaceSelection('link')} /></OverflowItem>
+          <OverflowItem id="highlight" priority={45}><ToolbarButton label={t('editor.highlight')} shortcut={formatShortcut('H')} pressed={toolbarState.highlight} disabled={readOnly} icon={<HighlightRegular />} onClick={() => replaceSelection('highlight')} /></OverflowItem>
+        </ToolbarGroup>
+        <ToolbarDivider />
+        <ToolbarGroup aria-label={t('editor.toolbar.structureGroup')}>
+          <OverflowItem id="heading" priority={80}><ToolbarButton label={t('editor.heading')} disabled={readOnly} icon={<TextHeader1Regular />} onClick={() => replaceSelection('heading')} /></OverflowItem>
+          <OverflowItem id="unordered-list" priority={75}><ToolbarButton label={t('editor.unorderedList')} disabled={readOnly} icon={<TextBulletListRegular />} onClick={() => replaceSelection('unorderedList')} /></OverflowItem>
+          <OverflowItem id="ordered-list" priority={58}><ToolbarButton label={t('editor.orderedList')} disabled={readOnly} icon={<TextNumberListLtrRegular />} onClick={() => replaceSelection('orderedList')} /></OverflowItem>
+          <OverflowItem id="task-list" priority={40}><ToolbarButton label={t('editor.taskList')} disabled={readOnly} icon={<CheckboxCheckedRegular />} onClick={() => replaceSelection('taskList')} /></OverflowItem>
+          <OverflowItem id="quote" priority={50}><ToolbarButton label={t('editor.quote')} shortcut={formatShortcut('E')} disabled={readOnly} icon={<TextQuoteRegular />} onClick={() => replaceSelection('quote')} /></OverflowItem>
+          <OverflowItem id="horizontal-rule" priority={25}><ToolbarButton label={t('editor.horizontalRule')} disabled={readOnly} icon={<DividerShortRegular />} onClick={() => replaceSelection('horizontalRule')} /></OverflowItem>
+          <OverflowItem id="table" priority={35}><ToolbarButton label={t('editor.table')} disabled={readOnly} icon={<TableRegular />} onClick={() => replaceSelection('table')} /></OverflowItem>
+          <OverflowItem id="code-block" priority={65}><ToolbarButton label={t('editor.codeBlock')} disabled={readOnly} icon={<CodeBlockRegular />} onClick={() => replaceSelection('codeBlock')} /></OverflowItem>
+        </ToolbarGroup>
+        <ToolbarDivider />
+        <ToolbarGroup aria-label={t('editor.toolbar.insertGroup')}>
+          <OverflowItem id="image" priority={30}><ToolbarButton label={t('editor.images')} disabled={readOnly || !onOpenAssets} icon={<ImageRegular />} onClick={() => onOpenAssets?.()} /></OverflowItem>
+          <OverflowItem id="math" priority={20}><ToolbarButton label={t('editor.insertMath')} disabled={readOnly} icon={<MathFormulaRegular />} onClick={() => replaceSelection('math')} /></OverflowItem>
+          <OverflowItem id="mermaid" priority={15}><ToolbarButton label={t('editor.insertMermaid')} disabled={readOnly} icon={<FlowchartRegular />} onClick={() => replaceSelection('mermaid')} /></OverflowItem>
+        </ToolbarGroup>
+        <OverflowItem id="text-color" pinned>
+        <div className={mergeClasses(styles.splitButtonGroup, styles.toolbarItem)}>
+          <ToolbarButton label={t('editor.textColor')} disabled={readOnly} icon={<span className={styles.textColorGlyph}>A</span>} indicatorColor={lastTextColor} onClick={() => applyTextColor(lastTextColor)} />
           <Popover
             open={colorPopoverOpen}
             onOpenChange={(_, data) => {
@@ -948,7 +1169,7 @@ export function MarkdownEditor({
           >
             <PopoverTrigger disableButtonEnhancement>
               <span>
-                <ToolbarButton label={t('editor.pickTextColor')} icon={<ChevronDownRegular />} onClick={() => undefined} />
+                <ToolbarButton label={t('editor.pickTextColor')} disabled={readOnly} icon={<ChevronDownRegular />} onClick={() => undefined} />
               </span>
             </PopoverTrigger>
             <PopoverSurface className={styles.colorPopover}>
@@ -977,12 +1198,39 @@ export function MarkdownEditor({
             </PopoverSurface>
           </Popover>
         </div>
-      </div>
+        </OverflowItem>
+        <ToolbarOverflowMenu
+          label={t('editor.moreFormatting')}
+          items={[
+            { id: 'undo', label: t('editor.undo'), onClick: () => runNativeHistory('undo') },
+            { id: 'redo', label: t('editor.redo'), onClick: () => runNativeHistory('redo') },
+            { id: 'bold', label: t('editor.bold'), onClick: () => replaceSelection('bold') },
+            { id: 'italic', label: t('editor.italic'), onClick: () => replaceSelection('italic') },
+            { id: 'underline', label: t('editor.underline'), onClick: () => replaceSelection('underline') },
+            { id: 'strikethrough', label: t('editor.strikethrough'), onClick: () => replaceSelection('strikethrough') },
+            { id: 'inline-code', label: t('editor.inlineCode'), onClick: () => replaceSelection('inlineCode') },
+            { id: 'code-block', label: t('editor.codeBlock'), onClick: () => replaceSelection('codeBlock') },
+            { id: 'quote', label: t('editor.quote'), onClick: () => replaceSelection('quote') },
+            { id: 'link', label: t('editor.link'), onClick: () => replaceSelection('link') },
+            { id: 'highlight', label: t('editor.highlight'), onClick: () => replaceSelection('highlight') },
+            { id: 'heading', label: t('editor.heading'), onClick: () => replaceSelection('heading') },
+            { id: 'unordered-list', label: t('editor.unorderedList'), onClick: () => replaceSelection('unorderedList') },
+            { id: 'ordered-list', label: t('editor.orderedList'), onClick: () => replaceSelection('orderedList') },
+            { id: 'task-list', label: t('editor.taskList'), onClick: () => replaceSelection('taskList') },
+            { id: 'horizontal-rule', label: t('editor.horizontalRule'), onClick: () => replaceSelection('horizontalRule') },
+            { id: 'table', label: t('editor.table'), onClick: () => replaceSelection('table') },
+            { id: 'image', label: t('editor.images'), onClick: () => onOpenAssets?.() },
+            { id: 'math', label: t('editor.insertMath'), onClick: () => replaceSelection('math') },
+            { id: 'mermaid', label: t('editor.insertMermaid'), onClick: () => replaceSelection('mermaid') },
+          ]}
+        />
+      </Toolbar>
+      </Overflow>
       <CodeMirror
         key={editorInstanceKey}
         className={styles.root}
         value={editorSeedValue}
-        height="560px"
+        height="100%"
         theme="none"
         extensions={editorExtensions}
         onChange={handleChange}
@@ -990,6 +1238,8 @@ export function MarkdownEditor({
           activeEditorSessionRef.current = editorSession
           editorViewRef.current = view
           setEditorView(view)
+          updateToolbarState(view)
+          emitCursorPosition(view)
           onEditorViewChangeRef.current?.(view)
         }}
         onUpdate={handleUpdate}
@@ -999,19 +1249,23 @@ export function MarkdownEditor({
   )
 }
 
-function ToolbarButton({
-  label,
-  shortcut,
-  icon,
-  indicatorColor,
-  onClick,
-}: {
+const ToolbarButton = forwardRef<HTMLButtonElement, {
   label: string
   shortcut?: string
   icon: ReactElement
   indicatorColor?: string
+  disabled?: boolean
+  pressed?: boolean
   onClick: () => void
-}) {
+}>(function ToolbarButton({
+  label,
+  shortcut,
+  icon,
+  indicatorColor,
+  disabled,
+  pressed,
+  onClick,
+}, ref) {
   const styles = useStyles()
   const tooltip = buildTooltip(label, shortcut)
   const buttonIcon = indicatorColor ? (
@@ -1021,8 +1275,40 @@ function ToolbarButton({
     </span>
   ) : icon
   return (
-    <Tooltip content={tooltip} relationship="label">
-      <Button appearance="subtle" icon={buttonIcon} onClick={onClick} aria-label={tooltip} />
-    </Tooltip>
+    <FluentToolbarButton ref={ref} appearance="subtle" icon={buttonIcon} onClick={onClick} disabled={disabled} aria-pressed={pressed} aria-label={tooltip} title={tooltip} />
   )
+})
+
+type ToolbarOverflowCommand = { id: string; label: string; onClick: () => void }
+
+function ToolbarOverflowMenu({ label, items }: { label: string; items: ToolbarOverflowCommand[] }) {
+  const styles = useStyles()
+  const { ref, isOverflowing } = useOverflowMenu<HTMLButtonElement>('editor-toolbar-overflow')
+  return (
+    <Menu positioning="below-end">
+      <MenuTrigger disableButtonEnhancement>
+        <MenuButton
+          ref={ref}
+          className={styles.toolbarOverflowMenu}
+          appearance="subtle"
+          size="small"
+          aria-label={label}
+          title={label}
+          tabIndex={isOverflowing ? 0 : -1}
+          style={{ visibility: isOverflowing ? 'visible' : 'hidden' }}
+          icon={<MoreHorizontalRegular />}
+        />
+      </MenuTrigger>
+      <MenuPopover>
+        <MenuList>
+          {items.map((item) => <ToolbarOverflowMenuItem key={item.id} {...item} />)}
+        </MenuList>
+      </MenuPopover>
+    </Menu>
+  )
+}
+
+function ToolbarOverflowMenuItem({ id, label, onClick }: ToolbarOverflowCommand) {
+  const isVisible = useIsOverflowItemVisible(id)
+  return isVisible ? null : <MenuItem onClick={onClick}>{label}</MenuItem>
 }

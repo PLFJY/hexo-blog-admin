@@ -7,7 +7,9 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { useAppTheme } from '../app/themeContext'
 import { ArticleMarkdownWorkspace } from '../components/ArticleMarkdownWorkspace'
+import { DocumentCommandBar } from '../components/DocumentCommandBar'
 import type { MarkdownEditRequest } from '../components/MarkdownEditor'
+import { createMarkdownEditRequestId } from '../lib/markdownEditRequest'
 import { EditorConflictResolverDialog } from '../components/EditorConflictResolverDialog'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
@@ -50,6 +52,11 @@ const useSourceEditorStyles = makeStyles({
     backgroundColor: tokens.colorBrandBackground2,
     minWidth: 0,
     overflowWrap: 'anywhere',
+  },
+  auxiliaryPanel: {
+    display: 'grid',
+    gap: tokens.spacingVerticalM,
+    minWidth: 0,
   },
   dangerPrimaryButton: {
     color: tokens.colorNeutralForegroundOnBrand,
@@ -179,10 +186,12 @@ export function SourcePostEditorPage() {
 
   useEffect(() => {
     const flush = () => {
-    const snapshot = recoverySnapshotRef.current
-      if (!snapshot) return
-      if (snapshot.markdown === snapshot.baseMarkdown) deleteEditorSnapshot(snapshot.scope)
-      else writeEditorSnapshot(snapshot)
+      const snapshot = recoverySnapshotRef.current
+      if (!snapshot) return { stored: true }
+      const stored = snapshot.markdown === snapshot.baseMarkdown
+        ? deleteEditorSnapshot(snapshot.scope)
+        : writeEditorSnapshot(snapshot)
+      return { stored, markdown: snapshot.markdown }
     }
     const unregister = registerEditorSnapshotFlusher(flush)
     return () => {
@@ -323,7 +332,7 @@ export function SourcePostEditorPage() {
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={() => window.location.reload()} />
 
   const setMarkdown = (markdown: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, markdown } : current))
-  const insertMarkdown = (text: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, editRequest: { id: Date.now(), kind: 'insert', text } } : current))
+  const insertMarkdown = (text: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, editRequest: { id: createMarkdownEditRequestId(), kind: 'insert', text } } : current))
   const replaceMarkdownPath = (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => {
     if (operationInFlightRef.current) return
     const replacements = createMarkdownAssetReplacements(oldPath, newPath, oldFilename, newFilename)
@@ -331,7 +340,7 @@ export function SourcePostEditorPage() {
       ? {
           ...current,
           markdown: applyMarkdownTextReplacements(current.markdown, replacements),
-          editRequest: { id: Date.now(), kind: 'replace-all', replacements },
+          editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-all', replacements },
         }
       : current))
   }
@@ -348,7 +357,7 @@ export function SourcePostEditorPage() {
       markdown: submittedMarkdown,
     })
       .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? { ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }
+        ? { ...current, markdown: response.markdown, editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown: response.markdown }, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }
         : current))
       .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
@@ -368,7 +377,7 @@ export function SourcePostEditorPage() {
       markdown: submittedMarkdown,
     })
       .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? { ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }
+        ? { ...current, markdown: response.markdown, editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown: response.markdown }, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }
         : current))
       .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
@@ -481,7 +490,8 @@ export function SourcePostEditorPage() {
   }
   const resolveConflictWithCloud = () => {
     deleteEditorSnapshot(`source:${relativeId}`)
-    setState({ ...state, markdown: state.conflict?.cloudMarkdown ?? state.markdown, conflict: undefined, message: undefined, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
+    const markdown = state.conflict?.cloudMarkdown ?? state.markdown
+    setState({ ...state, markdown, editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown }, conflict: undefined, message: undefined, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
   }
   const resolveConflictWithLocal = (markdown = state.conflict?.localMarkdown ?? state.markdown, message = t('conflict.cloudBehindLocal')) => {
     const recoveryStored = writeEditorSnapshot({
@@ -491,10 +501,10 @@ export function SourcePostEditorPage() {
       baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
       baseRevision: state.baseRevision,
     })
-    setState({ ...state, markdown, conflict: undefined, message: recoveryStored ? message : recoveryFailureMessage, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
+    setState({ ...state, markdown, editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown }, conflict: undefined, message: recoveryStored ? message : recoveryFailureMessage, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
   }
   return (
-    <section className={styles.page}>
+    <section className={mergeClasses(styles.page, styles.editorWorkspacePage)}>
       {mermaidErrors.length + mermaidRenderErrors.length > 0 ? (
         <section className={styles.pageBanner} role="alert" aria-live="polite">
           <Text weight="semibold">{t('editor.mermaidStatus')}</Text>
@@ -519,16 +529,6 @@ export function SourcePostEditorPage() {
           onApplyMerged={(markdown) => resolveConflictWithLocal(markdown, t('conflict.safeLocalRestored'))}
         />
       ) : null}
-      <header className={mergeClasses(styles.header, localStyles.headerRow)}>
-        <div>
-          <Button appearance="subtle" icon={<ArrowLeftRegular />} onClick={() => navigate('/posts')}>
-            {t('actions.back')}
-          </Button>
-        </div>
-        <Title1>{state.post.post.title}</Title1>
-        <Body1>{state.post.post.relativeId}</Body1>
-        <Text>{t('posts.localCloudDraftNote')}</Text>
-      </header>
       {state.savedDraft ? (
         <DraftSavedOverlay
           draft={state.savedDraft}
@@ -537,20 +537,16 @@ export function SourcePostEditorPage() {
           message={state.message}
         />
       ) : null}
-      {!state.savedDraft && state.message ? (
-        <section className={localStyles.statusPanel}>
-          <Text weight="semibold">{t('posts.statusPanelTitle')}</Text>
-          <Text>{state.message}</Text>
-        </section>
-      ) : null}
-      {assetPublicUrlDebug && renamedFrom && renamedFrom !== state.post.post.relativeId ? (
-        <SourceIdDebugPanel sourceRelativeId={renamedFrom} currentRelativeId={state.post.post.relativeId} />
-      ) : null}
-      <section className={styles.card}>
-        <div className={styles.row}>
+      <ArticleMarkdownWorkspace
+        commandBar={(
+          <DocumentCommandBar
+            backLabel={t('actions.back')}
+            onBack={() => navigate('/posts')}
+            title={state.post.post.title || state.post.post.relativeId}
+            status={state.savingDraft ? t('actions.saving') : state.message || t('posts.localCloudDraftNote')}
+            actions={<>
           <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>
           <Button
-            appearance="primary"
             icon={<RocketRegular />}
             onClick={() => setState({ ...state, directPublishConfirmOpen: true })}
             disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0}
@@ -588,13 +584,14 @@ export function SourcePostEditorPage() {
                 : current)
             }}
           />
-        </div>
-        <DirectPublishDialog
-          open={Boolean(state.directPublishConfirmOpen)}
-          submitting={Boolean(state.publishingDirectly)}
-          onCancel={() => setState({ ...state, directPublishConfirmOpen: false })}
-          onConfirm={publishDirectly}
-        />
+            </>}
+          />
+        )}
+        auxiliaryPanel={(
+          <div className={localStyles.auxiliaryPanel}>
+            {assetPublicUrlDebug && renamedFrom && renamedFrom !== state.post.post.relativeId ? (
+              <SourceIdDebugPanel sourceRelativeId={renamedFrom} currentRelativeId={state.post.post.relativeId} />
+            ) : null}
         <MarkdownAssetPanel
           ref={assetPanelRef}
           documentKey={state.post.post.relativeId}
@@ -611,28 +608,37 @@ export function SourcePostEditorPage() {
           onSourceAssetRename={renameSourceAsset}
           onSourceAssetDelete={deleteSourceAsset}
         />
-        <Field label={t('posts.editor')}>
-          <ArticleMarkdownWorkspace
-            markdown={state.markdown}
-            onChange={setMarkdown}
-            resolveResourceUrl={resolveResourceUrl}
-            assets={state.assets}
-            onAssetObjectUrlsChange={(assetObjectUrls) =>
-              setState((current) => (current.status === 'ready' ? { ...current, assetObjectUrls } : current))
-            }
-            editRequest={state.editRequest}
-            onEditConsumed={(id) =>
-              setState((current) => (current.status === 'ready' && current.editRequest?.id === id ? { ...current, editRequest: undefined } : current))
-            }
-            onPasteImages={(files) => { if (!state.committing && !state.publishingDirectly && !state.savingDraft) void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste') }}
-            onSaveShortcut={saveAsDraft}
-            onMermaidRenderErrorsChange={setMermaidRenderErrors}
-            onMermaidValidationErrorsChange={setMermaidErrors}
-            documentKey={state.post.post.relativeId}
-            readOnly={Boolean(state.publishingDirectly || state.committing || state.changingId)}
-          />
-        </Field>
-      </section>
+          </div>
+        )}
+        markdown={state.markdown}
+        onChange={setMarkdown}
+        resolveResourceUrl={resolveResourceUrl}
+        assets={state.assets}
+        onAssetObjectUrlsChange={(assetObjectUrls) =>
+          setState((current) => (current.status === 'ready' ? { ...current, assetObjectUrls } : current))
+        }
+        editRequest={state.editRequest}
+        onEditConsumed={(id) =>
+          setState((current) => (current.status === 'ready' && current.editRequest?.id === id ? { ...current, editRequest: undefined } : current))
+        }
+        onPasteImages={(files) => {
+          if (!saveDraftInFlightRef.current && !operationInFlightRef.current && !assetOperationsInFlightRef.current
+            && !assetPanelRef.current?.isOperationBusy() && !state.committing && !state.publishingDirectly && !state.savingDraft) {
+            void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste')
+          }
+        }}
+        onSaveShortcut={saveAsDraft}
+        onMermaidRenderErrorsChange={setMermaidRenderErrors}
+        onMermaidValidationErrorsChange={setMermaidErrors}
+        documentKey={state.post.post.relativeId}
+        readOnly={Boolean(state.publishingDirectly || state.committing || state.changingId)}
+      />
+      <DirectPublishDialog
+        open={Boolean(state.directPublishConfirmOpen)}
+        submitting={Boolean(state.publishingDirectly)}
+        onCancel={() => setState({ ...state, directPublishConfirmOpen: false })}
+        onConfirm={publishDirectly}
+      />
     </section>
   )
 }

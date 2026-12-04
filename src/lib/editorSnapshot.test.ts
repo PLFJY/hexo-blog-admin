@@ -41,7 +41,16 @@ describe('editor snapshots', () => {
     expect(writeEditorSnapshot({ scope: 'draft:new', source: 'draft', markdown: '# local', baseMarkdown: '# base' })).toBe(false)
     vi.restoreAllMocks()
     writeEditorSnapshot({ scope: 'draft:new', source: 'draft', markdown: '# local', baseMarkdown: '# base' })
-    deleteEditorSnapshot('draft:new')
+    expect(deleteEditorSnapshot('draft:new')).toBe(true)
     expect(readEditorSnapshot('draft:new')).toEqual({ kind: 'none' })
+  })
+
+  it('reports when local storage refuses to remove a recovery snapshot', () => {
+    writeEditorSnapshot({ scope: 'draft:blocked', source: 'draft', markdown: '# local', baseMarkdown: '# base' })
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked') })
+
+    expect(deleteEditorSnapshot('draft:blocked')).toBe(false)
+    expect(readEditorSnapshot('draft:blocked')).toMatchObject({ kind: 'v2', snapshot: { markdown: '# local' } })
+    vi.restoreAllMocks()
   })
 })

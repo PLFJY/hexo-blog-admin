@@ -26,9 +26,10 @@ const normalizeResolvedResourceUrl = (resolved: ResolvedMarkdownResourceUrl | un
 export function createMarkdownRenderer(
   resolveResourceUrl: ((src: string) => ResolvedMarkdownResourceUrl) | undefined,
   labels: MarkdownRendererLabels,
+  options: { html?: boolean } = {},
 ) {
   const md = new MarkdownIt({
-    html: true,
+    html: options.html ?? true,
     linkify: true,
     typographer: false,
     breaks: false,

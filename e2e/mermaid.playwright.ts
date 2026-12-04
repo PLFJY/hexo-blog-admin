@@ -17,11 +17,12 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('renders visible flowchart and sequence labels with strict HTML handling', async ({ page }) => {
-  const flowchart = await render(page, 'flowchart TD\n  A[开始写作] --> B[Save safely]', 'flowchart')
+  const flowchart = await render(page, 'flowchart TD\n  A[开始写作] -->|已完成| B[Save safely]', 'flowchart')
   expect(flowchart.failure).toBeNull()
 
   const labels = page.locator('[data-slot="flowchart"] svg text')
   await expect(labels.filter({ hasText: '开始写作' })).toBeVisible()
+  await expect(labels.filter({ hasText: '已完成' })).toBeVisible()
   await expect(labels.filter({ hasText: 'Save safely' })).toBeVisible()
   expect(await labels.filter({ hasText: '开始写作' }).evaluate((element) => (element as SVGGraphicsElement).getBBox().width)).toBeGreaterThan(0)
 
@@ -32,6 +33,46 @@ test('renders visible flowchart and sequence labels with strict HTML handling', 
   await render(page, 'flowchart TD\n  A["<img src=x onerror=alert(1)>"] --> B[Done]', 'unsafe-label')
   const unsafe = page.locator('[data-slot="unsafe-label"] svg')
   await expect(unsafe.locator('img, script, foreignObject, [onerror]')).toHaveCount(0)
+})
+
+test('keeps raw Mermaid labels visible after SVG sanitizing in light and dark themes', async ({ page }) => {
+  const source = 'flowchart TD\n  A["Line one<br/>Line two"] -->|完成| B[保存成功]'
+  const rawSvg = await page.evaluate((diagram) => window.__renderRawMermaid(diagram, 'default'), source)
+  const rendered = await render(page, source, 'multiline')
+  expect(rendered.failure).toBeNull()
+
+  const comparison = await page.evaluate(({ rawSvg, cleanSvg }) => {
+    const read = (svg: string) => {
+      const wrapper = document.createElement('div')
+      wrapper.innerHTML = svg
+      const root = wrapper.querySelector('svg')
+      const texts = [...(root?.querySelectorAll('text') ?? [])]
+      return {
+        text: texts.map((node) => node.textContent ?? '').join(' '),
+        foreignObjects: root?.querySelectorAll('foreignObject').length ?? 0,
+      }
+    }
+    return { raw: read(rawSvg), clean: read(cleanSvg) }
+  }, { rawSvg, cleanSvg: rendered.svg })
+  expect(comparison.raw.text).toContain('Line one')
+  expect(comparison.raw.text).toContain('Line two')
+  expect(comparison.raw.text).toContain('完成')
+  expect(comparison.clean.text).toContain('Line one')
+  expect(comparison.clean.text).toContain('Line two')
+  expect(comparison.clean.text).toContain('保存成功')
+  expect(comparison.raw.foreignObjects).toBe(0)
+  expect(comparison.clean.foreignObjects).toBe(0)
+  await expect(page.locator('[data-slot="multiline"] svg text').filter({ hasText: 'Line one' })).toBeVisible()
+
+  const dark = await render(page, 'sequenceDiagram\n  participant A as 编辑器\n  participant B as Preview\n  A->>B: 保存成功', 'dark-sequence', 'dark')
+  expect(dark.failure).toBeNull()
+  const darkLabel = page.locator('[data-slot="dark-sequence"] svg text').filter({ hasText: '保存成功' })
+  await expect(darkLabel).toBeVisible()
+  expect(await darkLabel.evaluate((element) => {
+    const graphics = element as SVGGraphicsElement
+    const style = getComputedStyle(element)
+    return graphics.getBBox().width > 0 && style.visibility !== 'hidden' && style.opacity !== '0'
+  })).toBe(true)
 })
 
 test('reuses cached output without duplicate SVG ids or broken references', async ({ page }) => {

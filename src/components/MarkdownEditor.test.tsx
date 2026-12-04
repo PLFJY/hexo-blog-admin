@@ -29,7 +29,22 @@ vi.mock('@fluentui/react-components', () => {
     Popover: Component,
     PopoverSurface: Component,
     PopoverTrigger: Component,
+    Menu: Component,
+    MenuButton: Component,
+    MenuItem: Component,
+    MenuList: Component,
+    MenuPopover: Component,
+    MenuTrigger: Component,
+    Overflow: Component,
+    OverflowItem: Component,
+    Toolbar: Component,
+    ToolbarDivider: Component,
+    ToolbarGroup: Component,
+    ToolbarButton: Component,
     Tooltip: Component,
+    useIsOverflowItemVisible: () => false,
+    useOverflowMenu: () => ({ ref: { current: null }, isOverflowing: false, overflowCount: 0 }),
+    mergeClasses: (...classes: string[]) => classes.filter(Boolean).join(' '),
     makeStyles: () => () => ({}),
     tokens: {
       borderRadiusCircular: '1px',
@@ -51,13 +66,23 @@ vi.mock('@fluentui/react-icons', () => {
   return {
     ArrowRedoRegular: Icon,
     ArrowUndoRegular: Icon,
+    CheckboxCheckedRegular: Icon,
     ChevronDownRegular: Icon,
     CodeBlockRegular: Icon,
     CodeRegular: Icon,
+    DividerShortRegular: Icon,
+    FlowchartRegular: Icon,
     HighlightRegular: Icon,
+    ImageRegular: Icon,
     LinkRegular: Icon,
+    MathFormulaRegular: Icon,
+    MoreHorizontalRegular: Icon,
+    TableRegular: Icon,
     TextBoldRegular: Icon,
+    TextBulletListRegular: Icon,
+    TextHeader1Regular: Icon,
     TextItalicRegular: Icon,
+    TextNumberListLtrRegular: Icon,
     TextQuoteRegular: Icon,
     TextStrikethroughRegular: Icon,
     TextUnderlineRegular: Icon,
@@ -204,5 +229,46 @@ describe('MarkdownEditor sessions', () => {
     const secondView = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
     expect(secondView).not.toBe(firstView)
     expect(secondView.state.doc.toString()).toBe('second')
+  })
+
+  it('applies explicit external document updates through the existing EditorView and history', async () => {
+    const onChange = vi.fn()
+    const onEditConsumed = vi.fn()
+    const onEditorViewChange = vi.fn()
+    root = createRoot(container)
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, {
+        value: 'local document',
+        onChange,
+        onEditConsumed,
+        onEditorViewChange,
+        documentKey: 'same-document',
+      }))
+    })
+    const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: ' edit' }, selection: { anchor: view.state.doc.length + 5 } })
+    })
+    const request = { id: 99, kind: 'replace-document' as const, markdown: 'merged cloud document' }
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, {
+        value: request.markdown,
+        onChange,
+        onEditConsumed,
+        onEditorViewChange,
+        editRequest: request,
+        documentKey: 'same-document',
+      }))
+    })
+
+    expect(onEditorViewChange.mock.calls.filter(([candidate]) => candidate === view)).toHaveLength(1)
+    expect(view.state.doc.toString()).toBe(request.markdown)
+    expect(onEditConsumed).toHaveBeenCalledWith(request.id)
+    await act(async () => {
+      expect(undo(view)).toBe(true)
+    })
+    expect(view.state.doc.toString()).toBe('local document edit')
   })
 })

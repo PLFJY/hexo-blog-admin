@@ -80,6 +80,10 @@ class FrontMatterWidget extends WidgetType {
     return other.from === this.from && other.to === this.to && other.labels === this.labels && other.summary.title === this.summary.title && other.summary.date === this.summary.date && other.summary.updated === this.summary.updated && other.summary.published === this.summary.published && other.summary.tags.join('\0') === this.summary.tags.join('\0') && other.summary.categories.join('\0') === this.summary.categories.join('\0')
   }
 
+  override get estimatedHeight() {
+    return 76
+  }
+
   toDOM(view: EditorView) {
     const panel = document.createElement('div')
     panel.className = 'cm-hexo-frontmatter'

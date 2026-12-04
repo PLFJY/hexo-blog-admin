@@ -1,6 +1,6 @@
 import { EditorView } from "@codemirror/view";
-import { makeStyles, mergeClasses, Tab, TabList, tokens } from "@fluentui/react-components";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Button, DrawerBody, DrawerHeader, DrawerHeaderTitle, InlineDrawer, makeStyles, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, mergeClasses, OverlayDrawer, Tab, TabList, tokens } from "@fluentui/react-components";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { MarkdownEditor } from "./MarkdownEditor";
 import type { MarkdownEditRequest, PreviewSyncPosition } from "./MarkdownEditor";
@@ -10,28 +10,46 @@ import { buildApiUrl } from "../lib/apiClient";
 import { validateMermaidMarkdown } from "../lib/mermaidValidation";
 import type { ResolvedMarkdownResourceUrl } from "../lib/markdownResource";
 import type { DraftAsset } from "../shared/assetTypes";
+import { useEditorWorkspace } from "../app/EditorWorkspaceContext";
 
 const MarkdownPreview = lazy(() => import("./MarkdownPreview").then((module) => ({ default: module.MarkdownPreview })));
-
-const SINGLE_COLUMN_MEDIA_QUERY = "(max-width: 960px)";
 
 const useStyles = makeStyles({
   root: {
     display: "grid",
-    gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-    gap: tokens.spacingHorizontalL,
+    gridTemplateColumns: "minmax(0, 1fr)",
+    gridTemplateRows: "auto auto minmax(0, 1fr) auto",
     alignItems: "stretch",
+    height: "100%",
+    minHeight: 0,
     width: "100%",
     minWidth: 0,
     maxWidth: "100%",
     boxSizing: "border-box",
     overflow: "hidden",
-    [`@media ${SINGLE_COLUMN_MEDIA_QUERY}`]: {
-      gridTemplateColumns: "minmax(0, 1fr)",
-    },
+  },
+  commandBar: { gridColumn: "1 / -1", minWidth: 0 },
+  contentArea: {
+    gridColumn: "1",
+    gridRow: "3",
+    display: "grid",
+    minWidth: 0,
+    minHeight: 0,
+    maxWidth: "100%",
+    overflow: "hidden",
+  },
+  inlineDrawer: {
+    gridColumn: "2",
+    gridRow: "3",
+    minWidth: 0,
+    minHeight: 0,
+    overflow: "hidden",
+    borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
+    backgroundColor: tokens.colorNeutralBackground1,
   },
   column: {
     minWidth: 0,
+    minHeight: 0,
     maxWidth: "100%",
     overflow: "hidden",
     display: "flex",
@@ -46,18 +64,66 @@ const useStyles = makeStyles({
   modeBar: {
     gridColumn: "1 / -1",
     display: "flex",
-    justifyContent: "flex-end",
     minWidth: 0,
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalM}`,
   },
   modeTabs: {
     maxWidth: "100%",
     overflowX: "auto",
+    '@media (max-width: 680px)': { display: "none" },
   },
+  modeMenuButton: {
+    display: "none",
+    '@media (max-width: 680px)': { display: "inline-flex" },
+  },
+  modeActions: {
+    display: "flex",
+    alignItems: "center",
+    gap: tokens.spacingHorizontalS,
+    minWidth: 0,
+  },
+  auxiliaryButton: { flexShrink: 0 },
+  splitSeparator: {
+    width: "10px",
+    minHeight: 0,
+    cursor: "col-resize",
+    touchAction: "none",
+    position: "relative",
+    outlineStyle: "none",
+    ':after': {
+      content: '""',
+      position: "absolute",
+      insetBlock: 0,
+      insetInline: "4px",
+      backgroundColor: tokens.colorNeutralStroke2,
+    },
+    ':hover:after': { backgroundColor: tokens.colorBrandStroke1 },
+    ':focus-visible:after': { backgroundColor: tokens.colorBrandStroke1 },
+  },
+  statusBar: {
+    gridColumn: "1 / -1",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: tokens.spacingHorizontalM,
+    minWidth: 0,
+    padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalM}`,
+    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+    color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase200,
+    overflowWrap: "anywhere",
+  },
+  statusLowPriority: { '@media (max-width: 560px)': { display: "none" } },
   hiddenColumn: {
     display: "none",
   },
   previewLoading: {
-    height: "560px",
+    flex: 1,
+    height: "100%",
+    minHeight: "220px",
     minWidth: 0,
     width: "100%",
     border: `1px solid ${tokens.colorNeutralStroke2}`,
@@ -377,6 +443,8 @@ type ArticleMarkdownWorkspaceProps = {
   onMermaidValidationErrorsChange?: (errors: MermaidRenderError[]) => void;
   documentKey?: string;
   readOnly?: boolean;
+  commandBar?: ReactNode;
+  auxiliaryPanel?: ReactNode;
 };
 
 const clamp = (value: number, min: number, max: number) =>
@@ -727,20 +795,32 @@ export function ArticleMarkdownWorkspace({
   onMermaidValidationErrorsChange,
   documentKey,
   readOnly = false,
+  commandBar,
+  auxiliaryPanel,
 }: ArticleMarkdownWorkspaceProps) {
   const styles = useStyles();
   const { t } = useTranslation();
+  const workspaceChrome = useEditorWorkspace();
   const [preferredMode, setPreferredMode] = useState<MarkdownEditorMode>("live");
-  const [isNarrow, setIsNarrow] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia(SINGLE_COLUMN_MEDIA_QUERY).matches
-      : false,
-  );
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const [splitRatio, setSplitRatio] = useState(50);
+  const [auxiliaryPanelOpen, setAuxiliaryPanelOpen] = useState(false);
+  const useInlineDrawer = workspaceWidth >= 1240;
+  const inlineDrawerOpen = Boolean(auxiliaryPanelOpen && useInlineDrawer);
+  const splitUnavailable = workspaceWidth - (inlineDrawerOpen ? 360 : 0) <= 960;
   const effectiveMode: MarkdownEditorMode =
-    preferredMode === "split" && isNarrow ? "live" : preferredMode;
+    preferredMode === "split" && splitUnavailable ? "live" : preferredMode;
   const isSplitMode = effectiveMode === "split";
   const [editorView, setEditorView] = useState<EditorView | null>(null);
   const [previewRoot, setPreviewRoot] = useState<HTMLDivElement | null>(null);
+  const workspaceRootRef = useRef<HTMLDivElement | null>(null);
+  const contentAreaRef = useRef<HTMLDivElement | null>(null);
+  const splitRatioRef = useRef(50);
+  const splitResizingRef = useRef(false);
+  const [localFocusMode, setLocalFocusMode] = useState(false);
+  const focusMode = workspaceChrome?.focusMode ?? localFocusMode;
+  const lineCount = markdown.split(/\r\n|\r|\n/).length;
+  const [cursorPosition, setCursorPosition] = useState({ line: 1, column: 1 });
 
   const onAssetObjectUrlsChangeRef = useRef(onAssetObjectUrlsChange);
   const onMermaidRenderErrorsChangeRef = useRef(onMermaidRenderErrorsChange);
@@ -802,17 +882,34 @@ export function ArticleMarkdownWorkspace({
   const previewContentChangeFrameRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (typeof window.matchMedia !== "function") return undefined;
-    const media = window.matchMedia(SINGLE_COLUMN_MEDIA_QUERY);
-    const handleChange = () => setIsNarrow(media.matches);
-    handleChange();
-    media.addEventListener?.("change", handleChange);
-    if (!media.addEventListener) media.addListener(handleChange);
-    return () => {
-      media.removeEventListener?.("change", handleChange);
-      if (!media.removeEventListener) media.removeListener(handleChange);
-    };
+    const root = workspaceRootRef.current;
+    if (!root) return undefined;
+    const measure = () => setWorkspaceWidth(root.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
   }, []);
+
+  const updateSplitFromPointer = (clientX: number) => {
+    const contentArea = contentAreaRef.current;
+    if (!contentArea) return;
+    const bounds = contentArea.getBoundingClientRect();
+    if (bounds.width <= 0) return;
+    const nextRatio = clamp(((clientX - bounds.left) / bounds.width) * 100, 25, 75);
+    splitRatioRef.current = nextRatio;
+    contentArea.style.gridTemplateColumns = `minmax(0, ${nextRatio}fr) 10px minmax(0, ${100 - nextRatio}fr)`;
+  };
+
+  const finishSplitResize = () => {
+    if (!splitResizingRef.current) return;
+    splitResizingRef.current = false;
+    setSplitRatio(splitRatioRef.current);
+  };
 
   const releasePreviewSuppressLater = useCallback((token: number) => {
     if (previewSuppressReleaseFrameRef.current !== undefined) {
@@ -1700,10 +1797,19 @@ export function ArticleMarkdownWorkspace({
     (view: EditorView | null) => {
       editorViewRef.current = view;
       setEditorView(view);
+      if (view) {
+        const position = view.state.selection.main.head;
+        const line = view.state.doc.lineAt(position);
+        setCursorPosition({ line: line.number, column: position - line.from + 1 });
+      }
       invalidateScrollMap();
     },
     [invalidateScrollMap],
   );
+
+  const handleCursorPositionChange = useCallback((position: { line: number; column: number }) => {
+    setCursorPosition((current) => current.line === position.line && current.column === position.column ? current : position);
+  }, []);
 
   const handlePreviewRootReady = useCallback(
     (root: HTMLDivElement | null) => {
@@ -2035,7 +2141,13 @@ export function ArticleMarkdownWorkspace({
   }, [clearScrollSyncWork]);
 
   return (
-    <div className={mergeClasses(styles.root, !isSplitMode && styles.singleColumnRoot)}>
+    <>
+    <div
+      ref={workspaceRootRef}
+      className={mergeClasses(styles.root, !isSplitMode && styles.singleColumnRoot)}
+      style={{ gridTemplateColumns: inlineDrawerOpen ? "minmax(0, 1fr) 360px" : "minmax(0, 1fr)" }}
+    >
+      <div className={styles.commandBar}>{commandBar}</div>
       <div className={styles.modeBar}>
         <TabList
           className={styles.modeTabs}
@@ -2044,59 +2156,182 @@ export function ArticleMarkdownWorkspace({
           selectedValue={effectiveMode}
           onTabSelect={(_, data) => {
             const nextMode = data.value as MarkdownEditorMode;
-            if (nextMode === "split" && isNarrow) return;
+            if (nextMode === "split" && splitUnavailable) return;
             setPreferredMode(nextMode);
           }}
         >
           <Tab value="live">{t("editor.mode.live")}</Tab>
           <Tab value="source">{t("editor.mode.source")}</Tab>
-          <Tab value="split" disabled={isNarrow}>{t("editor.mode.split")}</Tab>
+          <Tab value="split" disabled={splitUnavailable}>{t("editor.mode.split")}</Tab>
           <Tab value="preview">{t("editor.mode.preview")}</Tab>
         </TabList>
+        <div className={styles.modeActions}>
+          <Menu positioning="below-end">
+            <MenuTrigger disableButtonEnhancement>
+              <MenuButton className={styles.modeMenuButton} appearance="subtle" size="small" aria-label={t("editor.mode.label")}>
+                {t(`editor.mode.${effectiveMode}`)}
+              </MenuButton>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                {(["live", "source", "split", "preview"] as const).map((mode) => (
+                  <MenuItem
+                    key={mode}
+                    disabled={mode === "split" && splitUnavailable}
+                    aria-checked={effectiveMode === mode}
+                    onClick={() => setPreferredMode(mode)}
+                  >
+                    {t(`editor.mode.${mode}`)}
+                  </MenuItem>
+                ))}
+              </MenuList>
+            </MenuPopover>
+          </Menu>
+          <Button
+            appearance="subtle"
+            size="small"
+            aria-pressed={focusMode}
+            onClick={() => workspaceChrome ? workspaceChrome.setFocusMode(!focusMode) : setLocalFocusMode(!focusMode)}
+          >
+            {t(focusMode ? "editor.exitFocusMode" : "editor.focusMode")}
+          </Button>
+          {auxiliaryPanel ? (
+            <Button
+              className={styles.auxiliaryButton}
+              appearance={auxiliaryPanelOpen ? "primary" : "subtle"}
+              size="small"
+              aria-expanded={auxiliaryPanelOpen}
+              onClick={() => setAuxiliaryPanelOpen(true)}
+            >
+              {t("editor.auxiliaryPanel")}
+            </Button>
+          ) : null}
+        </div>
       </div>
       <div
-        className={mergeClasses(styles.column, effectiveMode === "preview" && styles.hiddenColumn)}
-        inert={readOnly || undefined}
-        onPointerEnter={handleEditorPointerEnter}
-        onPointerLeave={handleEditorPointerLeave}
-        onPointerDown={handleEditorPointerEnter}
-        onTouchStart={handleEditorPointerEnter}
+        ref={contentAreaRef}
+        className={styles.contentArea}
+        style={{ gridTemplateColumns: isSplitMode ? `minmax(0, ${splitRatio}fr) 10px minmax(0, ${100 - splitRatio}fr)` : "minmax(0, 1fr)" }}
       >
-        <MarkdownEditor
-          value={markdown}
-          onChange={onChange}
-          mode={effectiveMode}
-          readOnly={readOnly}
-          resolveResourceUrl={resolveResourceUrl}
-          onPreviewSyncPositionChange={handlePreviewSyncPositionChange}
-          onEditorViewChange={handleEditorViewChange}
-          onContentEdit={handleEditorContentEdit}
-          editRequest={editRequest}
-          onEditConsumed={onEditConsumed}
-          onPasteImages={onPasteImages}
-          onSaveShortcut={onSaveShortcut}
-          documentKey={documentKey}
-        />
-      </div>
-      {effectiveMode === "split" || effectiveMode === "preview" ? (
         <div
-          className={mergeClasses(styles.column, styles.previewColumn)}
-          onPointerEnter={handlePreviewPointerEnter}
-          onPointerLeave={handlePreviewPointerLeave}
-          onPointerDown={handlePreviewPointerEnter}
-          onTouchStart={handlePreviewPointerEnter}
+          className={mergeClasses(styles.column, effectiveMode === "preview" && styles.hiddenColumn)}
+          inert={readOnly || undefined}
+          onPointerEnter={handleEditorPointerEnter}
+          onPointerLeave={handleEditorPointerLeave}
+          onPointerDown={handleEditorPointerEnter}
+          onTouchStart={handleEditorPointerEnter}
         >
-          <Suspense fallback={<div className={styles.previewLoading} aria-hidden="true" />}>
-            <MarkdownPreview
-              markdown={markdown}
-              resolveResourceUrl={resolveResourceUrl}
-              onPreviewRootReady={handlePreviewRootReady}
-              onPreviewContentChange={handlePreviewContentChange}
-              onMermaidRenderErrorsChange={onMermaidRenderErrorsChange}
-            />
-          </Suspense>
+          <MarkdownEditor
+            value={markdown}
+            onChange={onChange}
+            mode={effectiveMode}
+            readOnly={readOnly}
+            resolveResourceUrl={resolveResourceUrl}
+            onPreviewSyncPositionChange={handlePreviewSyncPositionChange}
+            onCursorPositionChange={handleCursorPositionChange}
+            onEditorViewChange={handleEditorViewChange}
+            onContentEdit={handleEditorContentEdit}
+            editRequest={editRequest}
+            onEditConsumed={onEditConsumed}
+            onPasteImages={onPasteImages}
+            onOpenAssets={auxiliaryPanel ? () => setAuxiliaryPanelOpen(true) : undefined}
+            onSaveShortcut={onSaveShortcut}
+            documentKey={documentKey}
+          />
         </div>
+        {isSplitMode ? (
+          <div
+            className={styles.splitSeparator}
+            role="separator"
+            aria-label={t("editor.splitResize")}
+            aria-orientation="vertical"
+            aria-valuemin={25}
+            aria-valuemax={75}
+            aria-valuenow={Math.round(splitRatio)}
+            tabIndex={0}
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId);
+              splitResizingRef.current = true;
+              updateSplitFromPointer(event.clientX);
+            }}
+            onPointerMove={(event) => {
+              if (splitResizingRef.current) updateSplitFromPointer(event.clientX);
+            }}
+            onPointerUp={finishSplitResize}
+            onPointerCancel={finishSplitResize}
+            onDoubleClick={() => {
+              splitRatioRef.current = 50;
+              setSplitRatio(50);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              const change = event.key === "ArrowLeft" ? -5 : 5;
+              const nextRatio = clamp(splitRatio + change, 25, 75);
+              splitRatioRef.current = nextRatio;
+              setSplitRatio(nextRatio);
+            }}
+          />
+        ) : null}
+        {effectiveMode === "split" || effectiveMode === "preview" ? (
+          <div
+            className={mergeClasses(styles.column, styles.previewColumn)}
+            onPointerEnter={handlePreviewPointerEnter}
+            onPointerLeave={handlePreviewPointerLeave}
+            onPointerDown={handlePreviewPointerEnter}
+            onTouchStart={handlePreviewPointerEnter}
+          >
+            <Suspense fallback={<div className={styles.previewLoading} aria-hidden="true" />}>
+              <MarkdownPreview
+                markdown={markdown}
+                resolveResourceUrl={resolveResourceUrl}
+                onPreviewRootReady={handlePreviewRootReady}
+                onPreviewContentChange={handlePreviewContentChange}
+                onMermaidRenderErrorsChange={onMermaidRenderErrorsChange}
+              />
+            </Suspense>
+          </div>
+        ) : null}
+      </div>
+      <footer className={styles.statusBar} aria-label={t("editor.status.label")}>
+        <span>{t("editor.status.markdown")} · {t("editor.status.characters", { count: Array.from(markdown).length })}</span>
+        <span className={styles.statusLowPriority}>{t("editor.status.lines", { count: lineCount })}</span>
+        <span>{t("editor.status.position", cursorPosition)}</span>
+      </footer>
+      {auxiliaryPanel && useInlineDrawer ? (
+        <InlineDrawer
+          className={styles.inlineDrawer}
+          open={auxiliaryPanelOpen}
+          position="end"
+          size="medium"
+          separator
+          unmountOnClose={false}
+        >
+          <DrawerHeader>
+            <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setAuxiliaryPanelOpen(false)}>{t("editor.closeAuxiliaryPanel")}</Button>}>
+              {t("editor.auxiliaryPanel")}
+            </DrawerHeaderTitle>
+          </DrawerHeader>
+          <DrawerBody>{auxiliaryPanel}</DrawerBody>
+        </InlineDrawer>
       ) : null}
     </div>
+    {auxiliaryPanel && !useInlineDrawer ? (
+      <OverlayDrawer
+        open={auxiliaryPanelOpen}
+        onOpenChange={(_, data) => setAuxiliaryPanelOpen(data.open)}
+        position="end"
+        size="medium"
+        unmountOnClose={false}
+      >
+        <DrawerHeader>
+          <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setAuxiliaryPanelOpen(false)}>{t("editor.closeAuxiliaryPanel")}</Button>}>
+            {t("editor.auxiliaryPanel")}
+          </DrawerHeaderTitle>
+        </DrawerHeader>
+        <DrawerBody>{auxiliaryPanel}</DrawerBody>
+      </OverlayDrawer>
+    ) : null}
+    </>
   );
 }

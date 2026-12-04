@@ -1,5 +1,6 @@
-import { Button, Text, Title3, makeStyles, tokens } from '@fluentui/react-components'
+import { Button, Text, Title3, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { ArrowExitRegular, NavigationRegular } from '@fluentui/react-icons'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { sendJson } from '../lib/apiClient'
@@ -38,20 +39,27 @@ const useStyles = makeStyles({
 
 type AppHeaderProps = {
   onOpenMenu: () => void
+  className?: string
 }
 
-export function AppHeader({ onOpenMenu }: AppHeaderProps) {
+export function AppHeader({ onOpenMenu, className }: AppHeaderProps) {
   const styles = useStyles()
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const [recoveryFailed, setRecoveryFailed] = useState(false)
 
   const logout = () => {
-    flushEditorSnapshots()
+    const recovery = flushEditorSnapshots()
+    if (!recovery.stored) {
+      setRecoveryFailed(true)
+      return
+    }
+    setRecoveryFailed(false)
     void sendJson('/auth/logout', 'POST', {}).catch(() => undefined).finally(() => navigate('/login', { replace: true }))
   }
 
   return (
-    <header className={styles.root}>
+    <header className={mergeClasses(styles.root, className)}>
       <Button
         appearance="subtle"
         aria-label={t('actions.menu')}
@@ -65,6 +73,7 @@ export function AppHeader({ onOpenMenu }: AppHeaderProps) {
           {t('app.subtitle')}
         </Text>
       </div>
+      {recoveryFailed ? <Text role="status">{t('conflict.recoverySaveFailed')}</Text> : null}
       <ThemeSwitcher />
       <LanguageSwitcher />
       <Button appearance="subtle" aria-label={t('actions.logout')} icon={<ArrowExitRegular />} onClick={logout} />

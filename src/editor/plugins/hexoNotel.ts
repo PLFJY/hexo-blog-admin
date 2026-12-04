@@ -3,10 +3,10 @@ import { StateEffect, StateField, type EditorState, type Extension } from '@code
 import { syntaxTree } from '@codemirror/language'
 import { Decoration, EditorView, type DecorationSet, WidgetType } from '@codemirror/view'
 import type { BlockParser, MarkdownConfig } from '@lezer/markdown'
-import MarkdownIt from 'markdown-it'
-import { safeUrl } from 'draftly/lib'
+import { resolveWidgetRange } from 'draftly/lib'
 import { sanitizeMarkdownHtml } from '../../lib/markdownSanitizer'
 import type { ResolvedMarkdownResourceUrl } from '../../lib/markdownResource'
+import { observeWidgetSize } from './widgetMeasure'
 
 const opening = /^\{%\s*notel\s+([a-z][a-z0-9-]{0,31})\s+([a-z][a-z0-9-]{0,63})\s+(.+?)\s*%\}$/i
 const closing = /^\{%\s*endnotel\s*%\}$/i
@@ -43,37 +43,33 @@ function parseNotel(cx: Parameters<NonNullable<BlockParser['parse']>>[0], line: 
 
 const notelParser: BlockParser = { name: 'HexoNotel', before: 'FencedCode', parse: parseNotel }
 type NotelFieldValue = { decorations: DecorationSet; ranges: { from: number; to: number }[] }
+const notelWidgetCleanups = new WeakMap<HTMLElement, () => void>()
 
-type ResolvedUrl = { url: string; resolved?: boolean; trustedLocalUrl?: boolean }
 type ResourceResolver = (src: string) => ResolvedMarkdownResourceUrl
 
-function resolveUrl(src: string, resolve: ResourceResolver, image: boolean): ResolvedUrl | null {
-  const result = resolve(src)
-  const value = typeof result === 'string' ? { url: result } : result
-  if (!value.url) return null
-  const trustedBlob = value.trustedLocalUrl === true && value.url.startsWith('blob:')
-  const supported = value.resolved === true || /^(?:https?:)?\/\//i.test(value.url) || /^(?:mailto|tel):/i.test(value.url) || (image && /^data:image\/(?:avif|gif|jpeg|png|webp);base64,/i.test(value.url))
-  const url = trustedBlob ? value.url : supported ? safeUrl(value.url, { allowDataImages: image }) : ''
-  return url ? { url, resolved: value.resolved } : null
-}
-
 class HexoNotelWidget extends WidgetType {
-  readonly html: string
+  readonly source: string
   readonly title: string
   readonly color: string
+  readonly resolveResource: ResourceResolver
 
-  constructor(html: string, title: string, color: string) {
+  constructor(source: string, title: string, color: string, resolveResource: ResourceResolver) {
     super()
-    this.html = html
+    this.source = source
     this.title = title
     this.color = color
+    this.resolveResource = resolveResource
   }
 
   override eq(other: HexoNotelWidget) {
-    return other.html === this.html && other.title === this.title && other.color === this.color
+    return other.source === this.source && other.title === this.title && other.color === this.color && other.resolveResource === this.resolveResource
   }
 
-  toDOM() {
+  override get estimatedHeight() {
+    return 96
+  }
+
+  toDOM(view: EditorView) {
     const aside = document.createElement('aside')
     aside.className = `cm-hexo-notel cm-hexo-notel--${this.color}`
     aside.setAttribute('role', 'note')
@@ -89,10 +85,54 @@ class HexoNotelWidget extends WidgetType {
     header.appendChild(title)
     const body = document.createElement('div')
     body.className = 'cm-hexo-notel__body'
-    body.innerHTML = this.html
+    body.textContent = this.source
     aside.appendChild(header)
     aside.appendChild(body)
+    const onClick = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('a')) return
+      event.preventDefault()
+      event.stopPropagation()
+      const range = resolveWidgetRange(view, aside, ['HexoNotel'])
+      if (!range) return
+      view.dispatch({ selection: { anchor: range.from, head: range.to }, scrollIntoView: true })
+      view.focus()
+    }
+    aside.addEventListener('click', onClick)
+    const measureCleanup = observeWidgetSize(view, aside)
+    notelWidgetCleanups.set(aside, () => {
+      aside.removeEventListener('click', onClick)
+      measureCleanup()
+    })
+    void import('../../lib/markdownRenderer').then(({ createMarkdownRenderer }) => {
+      if (!aside.isConnected) return
+      const renderer = createMarkdownRenderer(this.resolveResource, {
+        publicAsset: 'Public asset',
+        mermaidRendering: 'Rendering diagram',
+      }, { html: false })
+      const trustedBlobUrls = new Set<string>()
+      body.innerHTML = sanitizeMarkdownHtml(renderer.render(this.source, { trustedBlobUrls }), trustedBlobUrls)
+      window.requestAnimationFrame(() => {
+        if (aside.isConnected) view.requestMeasure()
+      })
+    }).catch((error: unknown) => {
+      if (!aside.isConnected) return
+      aside.classList.add('cm-hexo-notel--render-error')
+      body.textContent = this.source
+      console.error('Unable to render Hexo note body', error)
+      window.requestAnimationFrame(() => {
+        if (aside.isConnected) view.requestMeasure()
+      })
+    })
     return aside
+  }
+
+  override destroy(element: HTMLElement) {
+    notelWidgetCleanups.get(element)?.()
+    notelWidgetCleanups.delete(element)
+  }
+
+  override ignoreEvent(event: Event) {
+    return event.type !== 'click'
   }
 }
 
@@ -101,37 +141,12 @@ export class HexoNotelPlugin extends DecorationPlugin {
   readonly version = '1.0.0'
   readonly requiredNodes = ['HexoNotel'] as const
   private readonly resolveResource: ResourceResolver
-  private readonly markdown: MarkdownIt
   private readonly decorationField: StateField<NotelFieldValue>
   private readonly refreshEffect = StateEffect.define<void>()
 
   constructor(resolveResource: ResourceResolver) {
     super()
     this.resolveResource = resolveResource
-    this.markdown = new MarkdownIt({ html: false, linkify: false })
-    const imageRule = this.markdown.renderer.rules.image
-    this.markdown.renderer.rules.image = (tokens, index, options, env, self) => {
-      const token = tokens[index]!
-      const src = token.attrGet('src')
-      const resource = src ? resolveUrl(src, this.resolveResource, true) : null
-      if (!resource) return this.markdown.utils.escapeHtml(token.content || token.attrGet('alt') || '')
-      token.attrSet('src', resource.url)
-      return imageRule ? imageRule(tokens, index, options, env, self) : self.renderToken(tokens, index, options)
-    }
-    const linkRule = this.markdown.renderer.rules.link_open
-    this.markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
-      const token = tokens[index]!
-      const href = token.attrGet('href')
-      const resource = href ? resolveUrl(href, this.resolveResource, false) : null
-      if (resource) {
-        token.attrSet('href', resource.url)
-        token.attrSet('target', '_blank')
-        token.attrSet('rel', 'noopener noreferrer')
-      } else {
-        token.attrSet('href', '')
-      }
-      return linkRule ? linkRule(tokens, index, options, env, self) : self.renderToken(tokens, index, options)
-    }
     this.decorationField = StateField.define<NotelFieldValue>({
       create: (state) => this.computeDecorations(state),
       update: (value, transaction) => {
@@ -172,14 +187,13 @@ export class HexoNotelPlugin extends DecorationPlugin {
         if (!open || !closing.test(lines.at(-1)?.trim() ?? '')) return
         const color = open[1]!.toLowerCase()
         const title = open[3]!.trim()
-        const html = sanitizeMarkdownHtml(this.markdown.render(lines.slice(1, -1).join('\n')))
-        blocks.push({ from: node.from, to: node.to, title, color, html })
+        blocks.push({ from: node.from, to: node.to, title, color, html: lines.slice(1, -1).join('\n') })
       },
     })
     const ranges = blocks.map(({ from, to }) => ({ from, to }))
     const decorations = blocks.flatMap((block, index) => this.activeRangeIndexes([ranges[index]!], state.selection.ranges)
       ? []
-      : [Decoration.replace({ widget: new HexoNotelWidget(block.html, block.title, block.color), block: true }).range(block.from, block.to)])
+      : [Decoration.replace({ widget: new HexoNotelWidget(block.html, block.title, block.color, this.resolveResource), block: true }).range(block.from, block.to)])
     return { decorations: Decoration.set(decorations, true), ranges }
   }
 }

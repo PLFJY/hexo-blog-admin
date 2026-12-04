@@ -3,6 +3,7 @@
 import { history, undo } from '@codemirror/commands'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
+import { syntaxTree } from '@codemirror/language'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { validateMermaidMarkdown } from '../lib/mermaidValidation'
 import { serializeEditorDocument } from './document'
@@ -118,15 +119,68 @@ describe('Draftly editor extensions', () => {
     expect(first[0]).not.toBe(second[0])
   })
 
-  it('renders the supported Hexo notel tag without changing its source', () => {
-    const source = '{% notel blue fa-circle-info Heads up %}\nWarning body.\n{% endnotel %}\nAfter'
+  it('keeps the extended Hexo Markdown syntax in source mode', () => {
+    const source = [
+      '==highlight==, H~2~O, and X^2^.',
+      '',
+      '| left | right |',
+      '| --- | --- |',
+      '| one | two |',
+      '',
+      '{% notel blue fa-circle-info Heads up %}',
+      'Body',
+      '{% endnotel %}',
+    ].join('\n')
+    const plugins = createDraftlyPlugins((src) => src)
+    view = new EditorView({
+      state: EditorState.create({ doc: source, extensions: [createMarkdownModeExtensions('source', 'light', plugins)] }),
+      parent: document.body,
+    })
+    const names = new Set<string>()
+    syntaxTree(view.state).iterate({ enter: (node) => { names.add(node.name) } })
+
+    for (const name of ['Highlight', 'Subscript', 'Superscript', 'Table', 'HexoNotel']) expect(names.has(name)).toBe(true)
+    expect(view.state.doc.toString()).toBe(source)
+  })
+
+  it('renders extended Markdown inside Hexo notes through the complete preview renderer', async () => {
+    const source = [
+      '{% notel blue fa-circle-info Heads up %}',
+      '**Keep this.** ==marked==, H~2~O, and X^2^.',
+      '',
+      '*[HTML]: Hyper Text Markup Language',
+      '',
+      'HTML abbreviation.',
+      '',
+      'Term',
+      ': Definition',
+      '',
+      'Footnote[^1].',
+      '',
+      '[^1]: Footnote text.',
+      '',
+      '<img src=x onerror=alert(1)>',
+      '{% endnotel %}',
+      'After',
+    ].join('\n')
     const plugins = createDraftlyPlugins((src) => src)
     view = new EditorView({
       state: EditorState.create({ doc: source, selection: { anchor: source.length }, extensions: [liveMarkdown(plugins)] }),
       parent: document.body,
     })
 
-    expect(view.dom.querySelector('.cm-hexo-notel')).not.toBeNull()
+    const note = view.dom.querySelector<HTMLElement>('.cm-hexo-notel')
+    expect(note).not.toBeNull()
+    await new Promise((resolve) => window.setTimeout(resolve, 80))
+    expect(note?.querySelector('.cm-hexo-notel__body strong')?.textContent).toBe('Keep this.')
+    expect(note?.querySelector('mark')?.textContent).toBe('marked')
+    expect(note?.querySelector('sub')?.textContent).toBe('2')
+    expect(note?.querySelector('sup')?.textContent).toBe('2')
+    expect(note?.querySelector('abbr[title="Hyper Text Markup Language"]')?.textContent).toBe('HTML')
+    expect(note?.querySelector('dl dd')?.textContent).toContain('Definition')
+    expect(note?.querySelector('.footnote-ref')).not.toBeNull()
+    expect(note?.querySelector('img')).toBeNull()
+    expect(note?.textContent).toContain('<img src=x onerror=alert(1)>')
     expect(view.state.doc.toString()).toBe(source)
     view.dispatch({ selection: { anchor: source.indexOf('Warning') } })
     expect(view.state.doc.toString()).toBe(source)

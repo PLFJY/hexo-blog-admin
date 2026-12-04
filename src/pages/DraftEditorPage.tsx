@@ -1,11 +1,13 @@
-import { Body1, Button, Field, Input, Popover, PopoverSurface, PopoverTrigger, Text, Title1, makeStyles, tokens } from '@fluentui/react-components'
-import { ArrowLeftRegular, DeleteRegular, RocketRegular, SaveRegular } from '@fluentui/react-icons'
+import { Button, Field, Input, Popover, PopoverSurface, PopoverTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
+import { DeleteRegular, RocketRegular, SaveRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { ArticleMarkdownWorkspace } from '../components/ArticleMarkdownWorkspace'
+import { DocumentCommandBar } from '../components/DocumentCommandBar'
 import type { MarkdownEditRequest } from '../components/MarkdownEditor'
+import { createMarkdownEditRequestId } from '../lib/markdownEditRequest'
 import { EditorConflictResolverDialog } from '../components/EditorConflictResolverDialog'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
@@ -41,6 +43,11 @@ const useStyles = makeStyles({
     backgroundColor: tokens.colorBrandBackground2,
     minWidth: 0,
     overflowWrap: 'anywhere',
+  },
+  auxiliaryPanel: {
+    display: 'grid',
+    gap: tokens.spacingVerticalM,
+    minWidth: 0,
   },
   statusPanelSuccess: {
     borderTopColor: tokens.colorPaletteGreenBorder2,
@@ -237,12 +244,14 @@ export function DraftEditorPage() {
 
   const flushRecoverySnapshot = useCallback(() => {
     const snapshot = recoverySnapshotRef.current
-    if (!snapshot) return
+    if (!snapshot) return { stored: true }
     const metadataUnchanged = snapshot.draftMetadata && snapshot.baseDraftMetadata
       ? sameDraftMetadata(snapshot.draftMetadata, snapshot.baseDraftMetadata)
       : true
-    if (snapshot.markdown === snapshot.baseMarkdown && metadataUnchanged) deleteEditorSnapshot(snapshot.scope)
-    else writeEditorSnapshot(snapshot)
+    const stored = snapshot.markdown === snapshot.baseMarkdown && metadataUnchanged
+      ? deleteEditorSnapshot(snapshot.scope)
+      : writeEditorSnapshot(snapshot)
+    return { stored, markdown: snapshot.markdown }
   }, [])
 
   useEffect(() => registerEditorSnapshotFlusher(flushRecoverySnapshot), [flushRecoverySnapshot])
@@ -457,7 +466,7 @@ export function DraftEditorPage() {
   const duplicateDraft = state.drafts.some((draft) => draft.id !== state.draft.id && draft.relativeId === normalizedRelativeId)
   const duplicatePost = state.postRelativeIds.includes(normalizedRelativeId) && state.draft.sourceRelativeId !== normalizedRelativeId
   const canSaveDraft = isValidRelativeId(state.draft.relativeId) && !duplicateDraft && !duplicatePost
-  const insertMarkdown = (text: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishing && !current.deleting ? { ...current, editRequest: { id: Date.now(), kind: 'insert', text } } : current))
+  const insertMarkdown = (text: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishing && !current.deleting ? { ...current, editRequest: { id: createMarkdownEditRequestId(), kind: 'insert', text } } : current))
   const replaceMarkdownPath = (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => {
     if (operationInFlightRef.current || state.committing || state.publishing || state.deleting) return
     const replacements = createMarkdownAssetReplacements(oldPath, newPath, oldFilename, newFilename)
@@ -466,7 +475,7 @@ export function DraftEditorPage() {
         ? {
             ...current,
             draft: { ...current.draft, markdown: applyMarkdownTextReplacements(current.draft.markdown, replacements) },
-            editRequest: { id: Date.now(), kind: 'replace-all', replacements },
+            editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-all', replacements },
           }
         : current,
     )
@@ -725,6 +734,7 @@ export function DraftEditorPage() {
     setState({
       ...state,
       draft: { ...state.draft, ...cloudDraftMetadata, markdown: state.conflict?.cloudMarkdown ?? state.draft.markdown },
+      editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown: state.conflict?.cloudMarkdown ?? state.draft.markdown },
       conflict: undefined,
       message: undefined,
       baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
@@ -749,6 +759,7 @@ export function DraftEditorPage() {
     setState({
       ...state,
       draft: { ...state.draft, ...localDraftMetadata, markdown },
+      editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown },
       conflict: undefined,
       message: recoveryStored ? message : recoveryFailureMessage,
       baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
@@ -756,7 +767,7 @@ export function DraftEditorPage() {
     })
   }
   return (
-    <section className={styles.page}>
+    <section className={mergeClasses(styles.page, styles.editorWorkspacePage)}>
       {mermaidErrors.length + mermaidRenderErrors.length > 0 ? (
         <section className={styles.pageBanner} role="alert" aria-live="polite">
           <Text weight="semibold">{t('editor.mermaidStatus')}</Text>
@@ -782,18 +793,14 @@ export function DraftEditorPage() {
           onApplyMerged={(markdown) => resolveConflictWithLocal(markdown, t('conflict.safeLocalRestored'))}
         />
       ) : null}
-      <header className={styles.header}>
-        <div>
-          <Button appearance="subtle" icon={<ArrowLeftRegular />} onClick={() => navigate('/drafts')}>
-            {t('actions.back')}
-          </Button>
-        </div>
-        <Title1>{state.draft.id ? state.draft.relativeId : t('drafts.newDraft')}</Title1>
-        <Body1>{t('drafts.description')}</Body1>
-        <Text>{t('drafts.localCloudDraftNote')}</Text>
-      </header>
-      <section className={styles.card}>
-        <div className={styles.row}>
+      <ArticleMarkdownWorkspace
+        commandBar={(
+          <DocumentCommandBar
+            backLabel={t('actions.back')}
+            onBack={() => navigate('/drafts')}
+            title={state.draft.title.trim() || state.draft.relativeId || t('drafts.newDraft')}
+            status={state.saving ? t('actions.saving') : state.message || t('drafts.localCloudDraftNote')}
+            actions={<>
           <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight}>
             {state.saving ? t('actions.saving') : t('drafts.saveDraft')}
           </Button>
@@ -802,7 +809,11 @@ export function DraftEditorPage() {
           </Button>
           <DeleteDraftPopover disabled={!state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight} onConfirm={remove} />
           <ChangeIdNote />
-        </div>
+            </>}
+          />
+        )}
+        auxiliaryPanel={(
+          <div className={localStyles.auxiliaryPanel}>
         {showStatusPanel ? (
           <section className={localStyles.statusPanel}>
             <div className={localStyles.statusPanelHeader}>
@@ -811,7 +822,6 @@ export function DraftEditorPage() {
             {state.message ? <Text>{state.message}</Text> : null}
           </section>
         ) : null}
-        {assetPublicUrlDebug ? <DraftIdDebugPanel draft={state.draft} baseRelativeId={state.baseRelativeId} normalizedRelativeId={normalizedRelativeId} assets={state.assets} /> : null}
         <Field
           label={t('drafts.relativeIdLabel')}
           validationState={!canSaveDraft ? 'error' : undefined}
@@ -819,6 +829,7 @@ export function DraftEditorPage() {
         >
           <Input value={state.draft.relativeId} onChange={(_, data) => updateDraft({ relativeId: data.value })} placeholder="ap-csa/00-about-ap-csa" />
         </Field>
+        {assetPublicUrlDebug ? <DraftIdDebugPanel draft={state.draft} baseRelativeId={state.baseRelativeId} normalizedRelativeId={normalizedRelativeId} assets={state.assets} /> : null}
         <MarkdownAssetPanel
           ref={assetPanelRef}
           documentKey={editorDocumentKeyRef.current || state.draft.id || state.baseRelativeId || 'draft:new'}
@@ -832,31 +843,34 @@ export function DraftEditorPage() {
           onMarkdownPathReplace={replaceMarkdownPath}
           onSourceAssetDelete={deleteSourceAssetFromDraft}
           onOperationBusyChange={reportAssetOperationBusy}
-          uploadDisabled={!canSaveDraft || Boolean(state.committing || state.publishing || state.deleting)}
+          uploadDisabled={!canSaveDraft || Boolean(state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight)}
           operationsDisabled={Boolean(state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight)}
         />
-        <Field label={t('drafts.markdownLabel')}>
-          <ArticleMarkdownWorkspace
-            markdown={state.draft.markdown}
-            onChange={(markdown) => updateDraft({ markdown })}
-            resolveResourceUrl={resolveResourceUrl}
-            assets={state.assets}
-            onAssetObjectUrlsChange={(assetObjectUrls) =>
-              setState((current) => (current.status === 'ready' ? { ...current, assetObjectUrls } : current))
-            }
-            editRequest={state.editRequest}
-            onEditConsumed={(id) =>
-              setState((current) => (current.status === 'ready' && current.editRequest?.id === id ? { ...current, editRequest: undefined } : current))
-            }
-            onPasteImages={(files) => { if (!state.committing && !state.publishing && !state.deleting) void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste') }}
-            onSaveShortcut={save}
-            onMermaidRenderErrorsChange={setMermaidRenderErrors}
-            onMermaidValidationErrorsChange={setMermaidErrors}
-            documentKey={editorDocumentKeyRef.current || state.draft.id || state.baseRelativeId || 'draft:new'}
-            readOnly={Boolean(state.publishing || state.committing || state.deleting)}
-          />
-        </Field>
-      </section>
+          </div>
+        )}
+        markdown={state.draft.markdown}
+        onChange={(markdown) => updateDraft({ markdown })}
+        resolveResourceUrl={resolveResourceUrl}
+        assets={state.assets}
+        onAssetObjectUrlsChange={(assetObjectUrls) =>
+          setState((current) => (current.status === 'ready' ? { ...current, assetObjectUrls } : current))
+        }
+        editRequest={state.editRequest}
+        onEditConsumed={(id) =>
+          setState((current) => (current.status === 'ready' && current.editRequest?.id === id ? { ...current, editRequest: undefined } : current))
+        }
+        onPasteImages={(files) => {
+          if (!saveInFlightRef.current && !operationInFlightRef.current && !assetOperationsInFlightRef.current
+            && !assetPanelRef.current?.isOperationBusy() && !state.saving && !state.committing && !state.publishing && !state.deleting) {
+            void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste')
+          }
+        }}
+        onSaveShortcut={save}
+        onMermaidRenderErrorsChange={setMermaidRenderErrors}
+        onMermaidValidationErrorsChange={setMermaidErrors}
+        documentKey={editorDocumentKeyRef.current || state.draft.id || state.baseRelativeId || 'draft:new'}
+        readOnly={Boolean(state.publishing || state.committing || state.deleting)}
+      />
     </section>
   )
 }

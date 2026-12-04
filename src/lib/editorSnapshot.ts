@@ -123,5 +123,5 @@ export function writeEditorSnapshot({
 }
 
 export function deleteEditorSnapshot(scope: string) {
-  safeRemoveLocalStorage(snapshotKey(scope))
+  return safeRemoveLocalStorage(snapshotKey(scope))
 }

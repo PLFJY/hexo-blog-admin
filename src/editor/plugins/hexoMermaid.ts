@@ -1,9 +1,11 @@
-import { Decoration, EditorView, WidgetType } from '@codemirror/view'
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { StateField, type EditorState } from '@codemirror/state'
+import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import type { BlockParser, MarkdownConfig } from '@lezer/markdown'
 import { MermaidPlugin } from 'draftly/plugins/mermaid'
 import { resolveWidgetRange } from 'draftly/lib'
-import { ThemeEnum, type DecorationContext } from 'draftly/editor'
 import { validateAndRenderMermaid, type MermaidTheme } from '../../lib/mermaidService'
+import { observeWidgetSize } from './widgetMeasure'
 
 const fenceOpening = /^ {0,3}(`{3,}|~{3,})[ \t]*mermaid(?:[ \t].*)?$/i
 export type MermaidLabels = {
@@ -48,8 +50,11 @@ const mermaidParser: BlockParser = {
   },
 }
 
+type MermaidBlockRange = { from: number; to: number; source: string; definition: string }
+type MermaidFieldValue = { blocks: MermaidBlockRange[]; active: string; decorations: DecorationSet }
+const mermaidWidgetCleanups = new WeakMap<HTMLElement, () => void>()
+
 class MermaidWidget extends WidgetType {
-  private disposed = false
   readonly source: string
   readonly theme: MermaidTheme
   readonly from: number
@@ -69,8 +74,13 @@ class MermaidWidget extends WidgetType {
     return other.source === this.source && other.theme === this.theme
   }
 
-  override destroy() {
-    this.disposed = true
+  override get estimatedHeight() {
+    return 120
+  }
+
+  override destroy(element: HTMLElement) {
+    mermaidWidgetCleanups.get(element)?.()
+    mermaidWidgetCleanups.delete(element)
   }
 
   toDOM(view: EditorView) {
@@ -79,8 +89,9 @@ class MermaidWidget extends WidgetType {
     element.setAttribute('role', 'img')
     element.setAttribute('aria-label', this.labels.diagramLabel)
     element.textContent = this.labels.renderingLabel
+    const measureCleanup = observeWidgetSize(view, element)
     void validateAndRenderMermaid(this.source, this.theme).then((result) => {
-      if (this.disposed || !element.isConnected) return
+      if (!element.isConnected) return
       if (result.failure) {
         element.classList.add('cm-hexo-mermaid--error')
         element.setAttribute('role', 'alert')
@@ -90,12 +101,17 @@ class MermaidWidget extends WidgetType {
         element.classList.add('cm-hexo-mermaid--ready')
       }
     })
-    element.addEventListener('click', (event) => {
+    const onClick = (event: Event) => {
       event.preventDefault()
       event.stopPropagation()
       const range = resolveWidgetRange(view, element, ['MermaidBlock']) ?? { from: this.from, to: this.to }
       view.dispatch({ selection: { anchor: range.from, head: range.to }, scrollIntoView: true })
       view.focus()
+    }
+    element.addEventListener('click', onClick)
+    mermaidWidgetCleanups.set(element, () => {
+      measureCleanup()
+      element.removeEventListener('click', onClick)
     })
     return element
   }
@@ -108,11 +124,33 @@ class MermaidWidget extends WidgetType {
 export class HexoMermaidPlugin extends MermaidPlugin {
   override readonly name = 'mermaid'
   private readonly labels: MermaidLabels
+  private mermaidTheme: MermaidTheme = 'default'
+  private readonly field: StateField<MermaidFieldValue>
 
   constructor(labels: MermaidLabels) {
     super()
     this.labels = labels
+    this.field = StateField.define({
+      create: (state) => this.buildField(state, this.readBlocks(state)),
+      update: (value, transaction) => {
+        if (transaction.docChanged || transaction.reconfigured) return this.buildField(transaction.state, this.readBlocks(transaction.state))
+        if (transaction.startState.selection.eq(transaction.state.selection)) return value
+        const active = this.activeBlockKey(transaction.state, value.blocks)
+        return active === value.active ? value : this.buildField(transaction.state, value.blocks)
+      },
+      provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
+    })
   }
+
+  configureTheme(theme: MermaidTheme) {
+    this.mermaidTheme = theme
+  }
+
+  override getExtensions() {
+    return [this.field]
+  }
+
+  override buildDecorations(): void {}
 
   override getMarkdownConfig(): MarkdownConfig {
     const upstream = super.getMarkdownConfig()
@@ -122,18 +160,39 @@ export class HexoMermaidPlugin extends MermaidPlugin {
     }
   }
 
-  override buildDecorations(ctx: DecorationContext) {
-    const { view, decorations } = ctx
-    const theme = this.context?.config.theme === ThemeEnum.DARK ? 'dark' : 'default'
-    ctx.iterateVisible({
+  private readBlocks(state: EditorState): MermaidBlockRange[] {
+    const tree = ensureSyntaxTree(state, state.doc.length, 1000) ?? syntaxTree(state)
+    const blocks: MermaidBlockRange[] = []
+    tree.iterate({
       enter: (node) => {
-        if (node.name !== 'MermaidBlock' || ctx.selectionOverlapsRange(node.from, node.to)) return
-        const source = view.state.sliceDoc(node.from, node.to)
+        if (node.name !== 'MermaidBlock' || node.to <= node.from) return
+        const source = state.sliceDoc(node.from, node.to)
         const lines = source.split(/\r?\n/)
-        const definition = lines.slice(1, -1).join('\n').trim()
-        decorations.push(Decoration.mark({ class: 'cm-hexo-mermaid-source-hidden' }).range(node.from, node.to))
-        decorations.push(Decoration.widget({ widget: new MermaidWidget(definition, theme, node.from, node.to, this.labels), side: 1 }).range(node.to))
+        const firstLine = state.doc.lineAt(node.from)
+        const lastLine = state.doc.lineAt(Math.max(node.from, node.to - 1))
+        blocks.push({
+          from: firstLine.from,
+          to: node.to > lastLine.to ? node.to : lastLine.to,
+          source,
+          definition: lines.slice(1, -1).join('\n').trim(),
+        })
       },
     })
+    return blocks
+  }
+
+  private activeBlockKey(state: EditorState, blocks: MermaidBlockRange[]) {
+    return blocks.filter((block) => state.selection.ranges.some((range) => range.empty
+      ? range.head >= block.from && range.head <= block.to
+      : range.from < block.to && range.to > block.from)).map((block) => `${block.from}:${block.to}`).join(',')
+  }
+
+  private buildField(state: EditorState, blocks: MermaidBlockRange[]): MermaidFieldValue {
+    const active = this.activeBlockKey(state, blocks)
+    const activeRanges = new Set(active ? active.split(',') : [])
+    const decorations = Decoration.set(blocks.flatMap((block) => activeRanges.has(`${block.from}:${block.to}`)
+      ? []
+      : [Decoration.replace({ widget: new MermaidWidget(block.definition, this.mermaidTheme, block.from, block.to, this.labels), block: true }).range(block.from, block.to)]), true)
+    return { blocks, active, decorations }
   }
 }

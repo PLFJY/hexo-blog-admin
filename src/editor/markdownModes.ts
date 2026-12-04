@@ -1,11 +1,11 @@
-import { markdown } from '@codemirror/lang-markdown'
-import { type Extension, type Range } from '@codemirror/state'
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { type EditorState, StateField, type Extension, type Range } from '@codemirror/state'
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { draftly, ThemeEnum, type DecorationContext, type DraftlyPlugin } from 'draftly/editor'
 import {
   CodePlugin,
   HeadingPlugin,
-  HTMLPlugin,
   HRPlugin,
   ImagePlugin,
   InlinePlugin,
@@ -21,6 +21,8 @@ import type { ResolvedMarkdownResourceUrl } from '../lib/markdownResource'
 import { sanitizeMarkdownHtml } from '../lib/markdownSanitizer'
 import { HexoNotelPlugin } from './plugins/hexoNotel'
 import { FrontMatterPlugin } from './plugins/frontMatter'
+import { htmlBlockDecorationField, InlineHTMLPlugin } from './plugins/htmlBlocks'
+import { observeWidgetSize } from './plugins/widgetMeasure'
 
 export type MarkdownEditorMode = 'live' | 'source' | 'split' | 'preview'
 export type MarkdownEditorTheme = 'light' | 'dark'
@@ -60,6 +62,23 @@ type SafeResource = {
   fallbackUrl?: string
   publicAsset: boolean
 }
+type ResourceImageSource = SafeResource & {
+  from: number
+  to: number
+  lineFrom: number
+  lineTo: number
+  label: string
+  title?: string
+  standalone: boolean
+  markers: { from: number; to: number }[]
+  labelRange: { from: number; to: number } | undefined
+  urlRange: { from: number; to: number } | undefined
+}
+type ResourceImageFieldValue = {
+  images: ResourceImageSource[]
+  active: string
+  decorations: import('@codemirror/view').DecorationSet
+}
 
 type LinkChildLike = { name: string; from: number; to: number; nextSibling: LinkChildLike | null }
 type LinkNodeLike = { node: { firstChild: LinkChildLike | null; getChild: (name: string) => LinkChildLike | null } }
@@ -67,6 +86,7 @@ type LinkParts = { label: string; url: string; title?: string }
 type LinkReference = { url: string; title?: string }
 
 const referenceDefinitions = new WeakMap<object, Map<string, LinkReference>>()
+const resourceImageCleanups = new WeakMap<HTMLElement, () => void>()
 const inlineMarkdown = new MarkdownIt({ html: false, linkify: false })
 
 function unescapeMarkdown(value: string) {
@@ -77,8 +97,7 @@ function normalizeReferenceLabel(value: string) {
   return unescapeMarkdown(value).trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
-function getReferenceDefinitions(view: EditorView) {
-  const doc = view.state.doc
+function getReferenceDefinitions(doc: EditorState['doc']) {
   const cached = referenceDefinitions.get(doc)
   if (cached) return cached
   const definitions = new Map<string, LinkReference>()
@@ -97,24 +116,24 @@ function getReferenceDefinitions(view: EditorView) {
   return definitions
 }
 
-function parseLinkNode(view: EditorView, node: LinkNodeLike): LinkParts | null {
+function parseLinkNode(state: EditorState, node: LinkNodeLike): LinkParts | null {
   const marks: LinkChildLike[] = []
   for (let child = node.node.firstChild; child; child = child.nextSibling) {
     if (child.name === 'LinkMark') marks.push(child)
   }
   if (marks.length < 2) return null
-  const label = view.state.sliceDoc(marks[0]!.to, marks[1]!.from)
+  const label = state.sliceDoc(marks[0]!.to, marks[1]!.from)
   const urlNode = node.node.getChild('URL')
   const titleNode = node.node.getChild('LinkTitle')
   if (urlNode) {
-    let url = view.state.sliceDoc(urlNode.from, urlNode.to)
+    let url = state.sliceDoc(urlNode.from, urlNode.to)
     if (url.startsWith('<') && url.endsWith('>')) url = url.slice(1, -1)
-    const rawTitle = titleNode ? view.state.sliceDoc(titleNode.from, titleNode.to) : ''
+    const rawTitle = titleNode ? state.sliceDoc(titleNode.from, titleNode.to) : ''
     return { label, url: unescapeMarkdown(url), title: rawTitle.length >= 2 ? unescapeMarkdown(rawTitle.slice(1, -1)) : undefined }
   }
   const referenceNode = node.node.getChild('LinkLabel')
-  const referenceText = referenceNode ? view.state.sliceDoc(referenceNode.from, referenceNode.to) : ''
-  const reference = getReferenceDefinitions(view).get(normalizeReferenceLabel(referenceText.slice(1, -1) || label))
+  const referenceText = referenceNode ? state.sliceDoc(referenceNode.from, referenceNode.to) : ''
+  const reference = getReferenceDefinitions(state.doc).get(normalizeReferenceLabel(referenceText.slice(1, -1) || label))
   return reference ? { label, url: reference.url, title: reference.title } : null
 }
 
@@ -156,6 +175,7 @@ class ResourceImageWidget extends WidgetType {
   readonly imageLabel: string
   readonly imageNotFoundTemplate: string
   readonly publicAssetLabel: string
+  readonly standalone: boolean
 
   constructor(
     url: string,
@@ -166,6 +186,7 @@ class ResourceImageWidget extends WidgetType {
     title?: string,
     publicAsset = false,
     labels: MarkdownEditorLabels = defaultEditorLabels,
+    standalone = false,
   ) {
     super()
     this.url = url
@@ -178,6 +199,7 @@ class ResourceImageWidget extends WidgetType {
     this.imageLabel = labels.image
     this.imageNotFoundTemplate = labels.imageNotFoundTemplate
     this.publicAssetLabel = labels.publicAsset
+    this.standalone = standalone
   }
 
   override eq(other: ResourceImageWidget): boolean {
@@ -189,21 +211,27 @@ class ResourceImageWidget extends WidgetType {
       other.imageLabel === this.imageLabel &&
       other.imageNotFoundTemplate === this.imageNotFoundTemplate &&
       other.publicAssetLabel === this.publicAssetLabel
+      && other.standalone === this.standalone
+  }
+
+  override get estimatedHeight() {
+    return this.standalone ? 220 : -1
   }
 
   toDOM(view: EditorView) {
-    const figure = document.createElement('figure')
-    figure.className = 'cm-draftly-image-figure'
-    figure.setAttribute('role', 'figure')
+    const figure = this.standalone ? document.createElement('figure') : document.createElement('span')
+    figure.className = this.standalone ? 'cm-draftly-image-figure' : 'cm-draftly-image-inline'
+    figure.setAttribute('role', this.standalone ? 'figure' : 'img')
     figure.setAttribute('aria-label', this.title || this.alt || this.imageLabel)
     figure.style.cursor = 'pointer'
-    figure.addEventListener('click', (event) => {
+    const onClick = (event: MouseEvent) => {
       event.preventDefault()
       event.stopPropagation()
       const range = resolveWidgetRange(view, figure, ['Image']) ?? { from: this.from, to: this.to }
       view.dispatch({ selection: { anchor: range.from, head: range.to }, scrollIntoView: true })
       view.focus()
-    })
+    }
+    figure.addEventListener('click', onClick)
 
     const image = document.createElement('img')
     image.className = 'cm-draftly-image'
@@ -228,7 +256,7 @@ class ResourceImageWidget extends WidgetType {
     }
     figure.appendChild(image)
 
-    if (this.title) {
+    if (this.title && this.standalone) {
       const caption = document.createElement('figcaption')
       caption.textContent = this.title
       figure.appendChild(caption)
@@ -239,7 +267,17 @@ class ResourceImageWidget extends WidgetType {
       badge.textContent = this.publicAssetLabel
       figure.appendChild(badge)
     }
+    const cleanupMeasure = observeWidgetSize(view, figure)
+    resourceImageCleanups.set(figure, () => {
+      figure.removeEventListener('click', onClick)
+      cleanupMeasure()
+    })
     return figure
+  }
+
+  override destroy(dom: HTMLElement) {
+    resourceImageCleanups.get(dom)?.()
+    resourceImageCleanups.delete(dom)
   }
 
   override ignoreEvent(event: Event): boolean {
@@ -248,66 +286,106 @@ class ResourceImageWidget extends WidgetType {
 }
 
 const imageDecorations = {
-  block: Decoration.line({ class: 'cm-draftly-image-block' }),
   marker: Decoration.mark({ class: 'cm-draftly-image-marker' }),
   alt: Decoration.mark({ class: 'cm-draftly-image-alt' }),
   url: Decoration.mark({ class: 'cm-draftly-image-url' }),
-  hidden: Decoration.mark({ class: 'cm-draftly-image-hidden' }),
 }
 
 class ResourceImagePlugin extends ImagePlugin {
   private readonly resolve: MarkdownResourceResolver
   private readonly labels: MarkdownEditorLabels
+  private readonly field: StateField<ResourceImageFieldValue>
 
   constructor(resolve: MarkdownResourceResolver, labels: MarkdownEditorLabels) {
     super()
     this.resolve = resolve
     this.labels = labels
+    this.field = StateField.define({
+      create: (state) => this.buildField(state, this.readImages(state)),
+      update: (value, transaction) => {
+        if (transaction.docChanged || transaction.reconfigured) return this.buildField(transaction.state, this.readImages(transaction.state))
+        if (transaction.startState.selection.eq(transaction.state.selection)) return value
+        const active = this.activeImages(transaction.state, value.images)
+        return active === value.active ? value : this.buildField(transaction.state, value.images)
+      },
+      provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
+    })
   }
 
-  override buildDecorations(ctx: DecorationContext): void {
-    const { view, decorations } = ctx
-    ctx.iterateVisible({
+  override getExtensions() {
+    return [this.field]
+  }
+
+  override buildDecorations(): void {}
+
+  private readImages(state: EditorState): ResourceImageSource[] {
+    const tree = ensureSyntaxTree(state, state.doc.length, 1000) ?? syntaxTree(state)
+    const images: ResourceImageSource[] = []
+    tree.iterate({
       enter: (node) => {
         if (node.name !== 'Image') return
-        const { from, to } = node
-        const parsed = parseLinkNode(view, node)
+        const from = node.from
+        const to = node.to
+        const parsed = parseLinkNode(state, node as LinkNodeLike)
         if (!parsed) return
         const resource = resolveSafeResource(parsed.url, this.resolve, true)
-        // Leave unsupported or unsafe URLs as editable Markdown source.
         if (!resource) return
-
-        decorations.push(imageDecorations.block.range(from))
-        decorations.push(
-          Decoration.widget({
-            widget: new ResourceImageWidget(
-              resource.url,
-              resource.fallbackUrl,
-              parsed.label,
-              from,
-              to,
-              parsed.title,
-              resource.publicAsset,
-              this.labels,
-            ),
-            side: 1,
-          }).range(to),
-        )
-
-        if (ctx.selectionOverlapsRange(from, to)) {
-          const syntaxNode = node.node
-          for (let child = syntaxNode.firstChild; child; child = child.nextSibling) {
-            if (child.name === 'URL') decorations.push(imageDecorations.url.range(child.from, child.to))
-            else if (child.name === 'LinkMark') decorations.push(imageDecorations.marker.range(child.from, child.to))
-          }
-          const marks: LinkChildLike[] = []
-          for (let child = syntaxNode.firstChild; child; child = child.nextSibling) if (child.name === 'LinkMark') marks.push(child)
-          if (marks.length > 1 && marks[0]!.to < marks[1]!.from) decorations.push(imageDecorations.alt.range(marks[0]!.to, marks[1]!.from))
-        } else {
-          decorations.push(imageDecorations.hidden.range(from, to))
+        const firstLine = state.doc.lineAt(from)
+        const lastLine = state.doc.lineAt(Math.max(from, to - 1))
+        const prefix = state.sliceDoc(firstLine.from, from)
+        const suffix = state.sliceDoc(to, lastLine.to)
+        const standalone = firstLine.number === lastLine.number && !prefix.trim() && !suffix.trim()
+        const markers: { from: number; to: number }[] = []
+        let urlRange: { from: number; to: number } | undefined
+        for (let child = node.node.firstChild; child; child = child.nextSibling) {
+          if (child.name === 'LinkMark') markers.push({ from: child.from, to: child.to })
+          if (child.name === 'URL') urlRange = { from: child.from, to: child.to }
         }
+        images.push({
+          ...resource,
+          from,
+          to,
+          lineFrom: standalone ? firstLine.from : from,
+          lineTo: standalone ? firstLine.to : to,
+          label: parsed.label,
+          title: parsed.title,
+          standalone,
+          markers,
+          labelRange: markers.length > 1 && markers[0]!.to < markers[1]!.from
+            ? { from: markers[0]!.to, to: markers[1]!.from }
+            : undefined,
+          urlRange,
+        })
       },
     })
+    return images
+  }
+
+  private activeImages(state: EditorState, images: ResourceImageSource[]) {
+    return images.filter((image) => state.selection.ranges.some((range) => range.empty
+      ? range.head >= image.from && range.head <= image.to
+      : range.from < image.to && range.to > image.from)).map((image) => `${image.from}:${image.to}`).join(',')
+  }
+
+  private buildField(state: EditorState, images: ResourceImageSource[]): ResourceImageFieldValue {
+    const active = this.activeImages(state, images)
+    const activeRanges = new Set(active ? active.split(',') : [])
+    const decorations: Range<Decoration>[] = []
+    for (const image of images) {
+      if (activeRanges.has(`${image.from}:${image.to}`)) {
+        for (const marker of image.markers) decorations.push(imageDecorations.marker.range(marker.from, marker.to))
+        if (image.labelRange) decorations.push(imageDecorations.alt.range(image.labelRange.from, image.labelRange.to))
+        if (image.urlRange) decorations.push(imageDecorations.url.range(image.urlRange.from, image.urlRange.to))
+        continue
+      }
+      const widget = new ResourceImageWidget(image.url, image.fallbackUrl, image.label, image.from, image.to, image.title, image.publicAsset, this.labels, image.standalone)
+      if (image.standalone) {
+        decorations.push(Decoration.replace({ widget, block: true }).range(image.lineFrom, image.lineTo))
+      } else {
+        decorations.push(Decoration.replace({ widget }).range(image.from, image.to))
+      }
+    }
+    return { images, active, decorations: Decoration.set(decorations, true) }
   }
 }
 
@@ -410,7 +488,7 @@ class ResourceLinkPlugin extends LinkPlugin {
       enter: (node) => {
         if (node.name !== 'Link') return
         const { from, to } = node
-        const parsed = parseLinkNode(view, node)
+        const parsed = parseLinkNode(view.state, node)
         if (!parsed) return
         const resource = resolveSafeResource(parsed.url, this.resolve, false)
         if (!resource) return
@@ -457,7 +535,7 @@ export function createDraftlyPlugins(
     new ResourceLinkPlugin(resolve, labels),
     new ListPlugin(),
     new PassiveTablePlugin(),
-    new HTMLPlugin(),
+    new InlineHTMLPlugin(),
     new ResourceImagePlugin(resolve, labels),
     new CodePlugin(),
     new QuotePlugin(),
@@ -479,8 +557,24 @@ export function createMarkdownModeExtensions(
   theme: MarkdownEditorTheme,
   plugins: DraftlyPlugin[],
 ): Extension {
-  if (mode !== 'live') return [markdown(), EditorView.lineWrapping]
-  return draftly({
+  for (const plugin of plugins) {
+    const themedPlugin = plugin as DraftlyPlugin & { configureTheme?: (theme: 'default' | 'dark') => void }
+    themedPlugin.configureTheme?.(theme === 'dark' ? 'dark' : 'default')
+  }
+  if (mode !== 'live') {
+    const sourceExtensions = plugins
+      .filter((plugin) => ['inline', 'hexo-notel', 'front-matter'].includes(plugin.name))
+      .map((plugin) => plugin.getMarkdownConfig())
+      .filter((config): config is NonNullable<typeof config> => config !== null)
+    return [
+      markdown({
+        base: markdownLanguage,
+        extensions: sourceExtensions,
+      }),
+      EditorView.lineWrapping,
+    ]
+  }
+  return [draftly({
     theme: theme === 'dark' ? ThemeEnum.DARK : ThemeEnum.LIGHT,
     baseStyles: true,
     plugins,
@@ -490,7 +584,7 @@ export function createMarkdownModeExtensions(
     highlightActiveLine: false,
     lineWrapping: true,
     onPluginError: (plugin, error) => console.error(`Draftly ${plugin} plugin failed`, error),
-  })
+  }), htmlBlockDecorationField]
 }
 
 export function createFluentEditorTheme(theme: MarkdownEditorTheme): Extension {
@@ -557,6 +651,17 @@ export function createFluentEditorTheme(theme: MarkdownEditorTheme): Extension {
         width: 'fit-content',
         margin: '12px 0',
       },
+      '.cm-draftly-image-inline': {
+        display: 'inline-flex',
+        maxWidth: '100%',
+        alignItems: 'center',
+        verticalAlign: 'middle',
+      },
+      '.cm-draftly-image-inline .cm-draftly-image': {
+        display: 'inline-block',
+        maxHeight: '1.25em',
+        width: 'auto',
+      },
       '.cm-draftly-image': {
         display: 'block',
         maxWidth: '100%',
@@ -600,6 +705,15 @@ export function createFluentEditorTheme(theme: MarkdownEditorTheme): Extension {
       },
       '.cm-draftly-link-open:hover': { backgroundColor: 'var(--colorNeutralBackground3)' },
       '.cm-hexo-mermaid-source-hidden': { display: 'none' },
+      '.cm-hexo-html-block-preview': {
+        display: 'block',
+        width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
+        overflowX: 'auto',
+        whiteSpace: 'normal',
+        color: 'var(--colorNeutralForeground1)',
+      },
       '.cm-hexo-mermaid': {
         display: 'block',
         width: 'fit-content',
