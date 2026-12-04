@@ -1,6 +1,6 @@
 import { Body1, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, FluentProvider, Input, Popover, PopoverSurface, PopoverTrigger, Text, Title1, Title2, makeStyles, mergeClasses, tokens, webDarkTheme, webLightTheme } from '@fluentui/react-components'
 import { ArrowLeftRegular, DeleteRegular, RocketRegular, SaveRegular } from '@fluentui/react-icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -122,6 +122,7 @@ type State =
       changingId?: boolean
       committing?: boolean
       savingDraft?: boolean
+      assetOperationsInFlight?: boolean
       publishingDirectly?: boolean
       directPublishConfirmOpen?: boolean
       conflict?: {
@@ -145,6 +146,13 @@ export function SourcePostEditorPage() {
   activeRelativeIdRef.current = relativeId
   const renamedFrom = params.get('renamedFrom') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
+  const recoveryFailureMessage = t('conflict.recoverySaveFailed')
+  const showRecoverySaveFailure = useCallback(() => {
+    setState((current) => current.status === 'ready' && current.message !== recoveryFailureMessage
+      ? { ...current, message: recoveryFailureMessage }
+      : current)
+  }, [recoveryFailureMessage])
+  const assetOperationsInFlightRef = useRef(false)
   const [mermaidErrors, setMermaidErrors] = useState<MermaidRenderError[]>([])
   const [mermaidRenderErrors, setMermaidRenderErrors] = useState<MermaidRenderError[]>([])
   const markdownRef = useRef('')
@@ -152,6 +160,12 @@ export function SourcePostEditorPage() {
   const assetPanelRef = useRef<MarkdownAssetPanelHandle>(null)
   const saveDraftInFlightRef = useRef(false)
   const operationInFlightRef = useRef(false)
+  const reportAssetOperationBusy = useCallback((busy: boolean) => {
+    assetOperationsInFlightRef.current = busy
+    setState((current) => current.status === 'ready' && current.assetOperationsInFlight !== busy
+      ? { ...current, assetOperationsInFlight: busy }
+      : current)
+  }, [])
   const recoverySnapshotRef = useRef<Parameters<typeof writeEditorSnapshot>[0] | null>(null)
   recoverySnapshotRef.current = state.status === 'ready' && !state.conflict
     ? {
@@ -248,15 +262,18 @@ export function SourcePostEditorPage() {
       deleteEditorSnapshot(`source:${relativeId}`)
       return
     }
-    const timer = window.setTimeout(() => writeEditorSnapshot({
-      scope: `source:${relativeId}`,
-      source: 'source',
-      markdown: state.markdown,
-      baseMarkdown: state.baseMarkdown,
-      baseRevision: state.baseRevision,
-    }), 400)
+    const timer = window.setTimeout(() => {
+      const saved = writeEditorSnapshot({
+        scope: `source:${relativeId}`,
+        source: 'source',
+        markdown: state.markdown,
+        baseMarkdown: state.baseMarkdown,
+        baseRevision: state.baseRevision,
+      })
+      if (!saved) showRecoverySaveFailure()
+    }, 400)
     return () => window.clearTimeout(timer)
-  }, [relativeId, state])
+  }, [relativeId, showRecoverySaveFailure, state])
 
   const resolveResourceUrl = useMemo(() => {
     if (state.status !== 'ready') return undefined
@@ -319,7 +336,7 @@ export function SourcePostEditorPage() {
       : current))
   }
   const renameSourceAsset = (asset: PostAsset, filename: string) => {
-    if (operationInFlightRef.current || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
+    if (operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
     operationInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
     const submittedMarkdown = markdownRef.current
@@ -339,7 +356,7 @@ export function SourcePostEditorPage() {
       .finally(() => { operationInFlightRef.current = false })
   }
   const deleteSourceAsset = (asset: PostAsset) => {
-    if (operationInFlightRef.current || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
+    if (operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
     operationInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
     const submittedMarkdown = markdownRef.current
@@ -359,7 +376,7 @@ export function SourcePostEditorPage() {
       .finally(() => { operationInFlightRef.current = false })
   }
   const saveAsDraft = () => {
-    if (saveDraftInFlightRef.current || operationInFlightRef.current || state.savingDraft || state.committing || state.publishingDirectly || state.changingId) return
+    if (saveDraftInFlightRef.current || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.savingDraft || state.committing || state.publishingDirectly || state.changingId) return
     saveDraftInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
     const submittedMarkdown = markdownRef.current
@@ -375,10 +392,11 @@ export function SourcePostEditorPage() {
       .then((draft) => {
         saveDraftInFlightRef.current = false
         if (activeRelativeIdRef.current !== operationRelativeId) return
+        let recoveryStored = true
         if (markdownRef.current === submittedMarkdown) deleteEditorSnapshot(`source:${relativeId}`)
-        else writeEditorSnapshot({ scope: `source:${relativeId}`, source: 'source', markdown: markdownRef.current, baseMarkdown: snapshotBase, baseRevision: snapshotRevision })
+        else recoveryStored = writeEditorSnapshot({ scope: `source:${relativeId}`, source: 'source', markdown: markdownRef.current, baseMarkdown: snapshotBase, baseRevision: snapshotRevision })
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-          ? { ...current, savedDraft: draft, savingDraft: false, message: t('drafts.saved'), assets: current.assets.map((asset) => ({ ...asset, draftId: draft.id })) }
+          ? { ...current, savedDraft: draft, savingDraft: false, message: recoveryStored ? t('drafts.saved') : recoveryFailureMessage, assets: current.assets.map((asset) => ({ ...asset, draftId: draft.id })) }
           : current)
       })
       .catch((error: unknown) => {
@@ -389,7 +407,7 @@ export function SourcePostEditorPage() {
       })
   }
   const publishDirectly = async () => {
-    if (state.status !== 'ready' || state.publishingDirectly || state.committing || state.changingId || state.savingDraft || operationInFlightRef.current || saveDraftInFlightRef.current) return
+    if (state.status !== 'ready' || state.publishingDirectly || state.committing || state.changingId || state.savingDraft || state.assetOperationsInFlight || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || operationInFlightRef.current || saveDraftInFlightRef.current) return
     const operationRelativeId = state.post.post.relativeId
     const markdown = state.markdown
     operationInFlightRef.current = true
@@ -444,7 +462,7 @@ export function SourcePostEditorPage() {
     }
   }
   const deletePost = () => {
-    if (operationInFlightRef.current || saveDraftInFlightRef.current || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
+    if (operationInFlightRef.current || saveDraftInFlightRef.current || state.assetOperationsInFlight || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
     operationInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
     void sendJson<{ commitSha: string }>('/posts/delete', 'POST', { relativeId: state.post.post.relativeId })
@@ -466,14 +484,14 @@ export function SourcePostEditorPage() {
     setState({ ...state, markdown: state.conflict?.cloudMarkdown ?? state.markdown, conflict: undefined, message: undefined, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
   }
   const resolveConflictWithLocal = (markdown = state.conflict?.localMarkdown ?? state.markdown, message = t('conflict.cloudBehindLocal')) => {
-    writeEditorSnapshot({
+    const recoveryStored = writeEditorSnapshot({
       scope: `source:${relativeId}`,
       source: 'source',
       markdown,
       baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
       baseRevision: state.baseRevision,
     })
-    setState({ ...state, markdown, conflict: undefined, message, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
+    setState({ ...state, markdown, conflict: undefined, message: recoveryStored ? message : recoveryFailureMessage, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
   }
   return (
     <section className={styles.page}>
@@ -530,12 +548,12 @@ export function SourcePostEditorPage() {
       ) : null}
       <section className={styles.card}>
         <div className={styles.row}>
-          <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>
+          <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>
           <Button
             appearance="primary"
             icon={<RocketRegular />}
             onClick={() => setState({ ...state, directPublishConfirmOpen: true })}
-            disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || mermaidErrors.length > 0}
+            disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0}
           >
             {state.publishingDirectly ? t('actions.publishing') : t('posts.directPublish')}
           </Button>
@@ -543,9 +561,9 @@ export function SourcePostEditorPage() {
           <ChangeIdDialog
             currentRelativeId={state.post.post.relativeId}
             markdown={state.markdown}
-            disabled={state.committing || state.publishingDirectly || state.savingDraft || state.changingId}
+            disabled={state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight}
             onStart={() => {
-              if (operationInFlightRef.current || saveDraftInFlightRef.current || state.committing || state.publishingDirectly || state.savingDraft) return false
+              if (operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveDraftInFlightRef.current || state.committing || state.publishingDirectly || state.savingDraft) return false
               operationInFlightRef.current = true
               setState((current) => current.status === 'ready' && current.post.post.relativeId === state.post.post.relativeId
                 ? { ...current, changingId: true }
@@ -586,6 +604,8 @@ export function SourcePostEditorPage() {
           sourceAssets={state.sourceAssets}
           onAssetsChange={(assets) => setState((current) => (current.status === 'ready' ? { ...current, assets } : current))}
           uploadDisabled={Boolean(state.savingDraft || state.committing || state.publishingDirectly || state.changingId)}
+          operationsDisabled={Boolean(state.savingDraft || state.committing || state.publishingDirectly || state.changingId || state.assetOperationsInFlight)}
+          onOperationBusyChange={reportAssetOperationBusy}
           onInsertMarkdown={insertMarkdown}
           onMarkdownPathReplace={replaceMarkdownPath}
           onSourceAssetRename={renameSourceAsset}

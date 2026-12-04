@@ -1,5 +1,30 @@
 import { hashMarkdown } from './editorSnapshot'
-import type { EditorSnapshotReadResult } from './editorSnapshot'
+import type { DraftSnapshotMetadata, EditorSnapshotReadResult } from './editorSnapshot'
+
+export function sameDraftMetadata(left: DraftSnapshotMetadata, right: DraftSnapshotMetadata) {
+  return left.relativeId === right.relativeId
+    && left.sourceRelativeId === right.sourceRelativeId
+    && left.title === right.title
+}
+
+export type DraftMetadataRecoveryDecision =
+  | { kind: 'use-cloud' }
+  | { kind: 'use-local'; metadata: DraftSnapshotMetadata }
+  | { kind: 'conflict'; cloud: DraftSnapshotMetadata; local: DraftSnapshotMetadata }
+
+export function decideDraftMetadataRecovery(options: {
+  cloud: DraftSnapshotMetadata
+  local?: DraftSnapshotMetadata
+  base?: DraftSnapshotMetadata
+}): DraftMetadataRecoveryDecision {
+  const { cloud, local, base } = options
+  if (!local || !base) return { kind: 'use-cloud' }
+  const localChanged = !sameDraftMetadata(local, base)
+  const cloudChanged = !sameDraftMetadata(cloud, base)
+  if (!localChanged || sameDraftMetadata(local, cloud)) return { kind: 'use-cloud' }
+  if (!cloudChanged) return { kind: 'use-local', metadata: local }
+  return { kind: 'conflict', cloud, local }
+}
 
 export type EditorConflictDecision =
   | { kind: 'use-cloud'; reason: 'no-snapshot' | 'same' | 'local-behind-cloud' }

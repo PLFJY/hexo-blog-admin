@@ -9,10 +9,11 @@ export function safeGetLocalStorage(key: string) {
 
 export function safeSetLocalStorage(key: string, value: string) {
   try {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined') return false
     window.localStorage.setItem(key, value)
+    return true
   } catch {
-    // Some browser privacy modes or extension sandboxes block localStorage.
+    return false
   }
 }
 

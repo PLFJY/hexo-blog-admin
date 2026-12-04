@@ -1,6 +1,7 @@
 import { safeGetLocalStorage, safeRemoveLocalStorage, safeSetLocalStorage } from './storage'
 
 export type EditorSnapshotSource = 'draft' | 'source' | 'file'
+export type DraftSnapshotMetadata = { relativeId: string; sourceRelativeId?: string; title: string }
 
 export type LegacyEditorSnapshot = {
   markdown: string
@@ -17,6 +18,8 @@ export type EditorSnapshotV2 = {
   baseHash: string
   baseRevision?: string
   baseUpdatedAt?: string
+  draftMetadata?: DraftSnapshotMetadata
+  baseDraftMetadata?: DraftSnapshotMetadata
 }
 
 export type EditorSnapshotReadResult =
@@ -25,6 +28,14 @@ export type EditorSnapshotReadResult =
   | { kind: 'v2'; snapshot: EditorSnapshotV2 }
 
 const snapshotKey = (scope: string) => `editor-snapshot:${scope}`
+
+function isDraftSnapshotMetadata(value: unknown): value is DraftSnapshotMetadata {
+  if (typeof value !== 'object' || value === null) return false
+  const metadata = value as Partial<DraftSnapshotMetadata>
+  return typeof metadata.relativeId === 'string'
+    && typeof metadata.title === 'string'
+    && (metadata.sourceRelativeId === undefined || typeof metadata.sourceRelativeId === 'string')
+}
 
 export function hashMarkdown(markdown: string) {
   let hash = 0xcbf29ce484222325n
@@ -63,6 +74,8 @@ export function readEditorSnapshot(scope: string): EditorSnapshotReadResult {
           baseHash: parsed.baseHash,
           baseRevision: typeof parsed.baseRevision === 'string' ? parsed.baseRevision : undefined,
           baseUpdatedAt: typeof parsed.baseUpdatedAt === 'string' ? parsed.baseUpdatedAt : undefined,
+          draftMetadata: isDraftSnapshotMetadata(parsed.draftMetadata) ? parsed.draftMetadata : undefined,
+          baseDraftMetadata: isDraftSnapshotMetadata(parsed.baseDraftMetadata) ? parsed.baseDraftMetadata : undefined,
         },
       }
     }
@@ -81,6 +94,8 @@ export function writeEditorSnapshot({
   baseMarkdown,
   baseRevision,
   baseUpdatedAt,
+  draftMetadata,
+  baseDraftMetadata,
 }: {
   scope: string
   source: EditorSnapshotSource
@@ -88,6 +103,8 @@ export function writeEditorSnapshot({
   baseMarkdown: string
   baseRevision?: string
   baseUpdatedAt?: string
+  draftMetadata?: DraftSnapshotMetadata
+  baseDraftMetadata?: DraftSnapshotMetadata
 }) {
   const snapshot: EditorSnapshotV2 = {
     version: 2,
@@ -99,8 +116,10 @@ export function writeEditorSnapshot({
     baseHash: hashMarkdown(baseMarkdown),
     baseRevision,
     baseUpdatedAt,
+    draftMetadata,
+    baseDraftMetadata,
   }
-  safeSetLocalStorage(snapshotKey(scope), JSON.stringify(snapshot))
+  return safeSetLocalStorage(snapshotKey(scope), JSON.stringify(snapshot))
 }
 
 export function deleteEditorSnapshot(scope: string) {

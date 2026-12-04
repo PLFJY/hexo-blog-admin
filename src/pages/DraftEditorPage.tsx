@@ -12,8 +12,8 @@ import { LoadingState } from '../components/LoadingState'
 import type { MermaidRenderError } from '../components/MarkdownPreview'
 import { MarkdownAssetPanel } from '../components/MarkdownAssetPanel'
 import type { MarkdownAssetPanelHandle } from '../components/MarkdownAssetPanel'
-import { decideEditorConflict } from '../lib/editorConflict'
-import { deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from '../lib/editorSnapshot'
+import { decideDraftMetadataRecovery, decideEditorConflict, sameDraftMetadata } from '../lib/editorConflict'
+import { deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot, type DraftSnapshotMetadata } from '../lib/editorSnapshot'
 import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
 import { getJson, sendJson } from '../lib/apiClient'
 import { resolveMarkdownResourceUrl } from '../lib/markdownResource'
@@ -111,6 +111,14 @@ const emptyDraft = (): DraftRecord => ({
 
 
 
+function draftSnapshotMetadata(draft: DraftRecord): DraftSnapshotMetadata {
+  return {
+    relativeId: draft.relativeId,
+    sourceRelativeId: draft.sourceRelativeId,
+    title: draft.title,
+  }
+}
+
 async function fetchSourceAssets(relativeId: string, postIndex: PostTreeResponse): Promise<PostAsset[]> {
   const normalized = normalizeRelativeId(relativeId)
   if (!normalized || !postIndex.posts.some((post) => post.relativeId === normalized)) return []
@@ -160,7 +168,9 @@ type State =
       committing?: boolean
       publishing?: boolean
       deleting?: boolean
+      assetOperationsInFlight?: boolean
       baseMarkdown: string
+      baseDraftMetadata: DraftSnapshotMetadata
       baseRelativeId: string
       baseUpdatedAt?: string
       snapshotDisabled?: boolean
@@ -168,6 +178,9 @@ type State =
         legacy?: boolean
         cloudMarkdown: string
         localMarkdown: string
+        cloudDraftMetadata: DraftSnapshotMetadata
+        localDraftMetadata: DraftSnapshotMetadata
+        draftMetadataConflict?: boolean
       }
     }
   | { status: 'error'; message: string }
@@ -184,6 +197,7 @@ export function DraftEditorPage() {
   activeDraftIdRef.current = draftId
   const renamedFrom = params.get('renamedFrom') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
+  const draftRef = useRef<DraftRecord | null>(null)
   const [mermaidErrors, setMermaidErrors] = useState<MermaidRenderError[]>([])
   const [mermaidRenderErrors, setMermaidRenderErrors] = useState<MermaidRenderError[]>([])
   const markdownRef = useRef('')
@@ -193,7 +207,21 @@ export function DraftEditorPage() {
   const editorDocumentKeyRef = useRef('')
   const saveInFlightRef = useRef(false)
   const operationInFlightRef = useRef(false)
+  const assetOperationsInFlightRef = useRef(false)
   const recoverySnapshotRef = useRef<Parameters<typeof writeEditorSnapshot>[0] | null>(null)
+  const recoveryFailureMessage = t('conflict.recoverySaveFailed')
+  draftRef.current = state.status === 'ready' ? state.draft : null
+  const showRecoverySaveFailure = useCallback(() => {
+    setState((current) => current.status === 'ready' && current.message !== recoveryFailureMessage
+      ? { ...current, message: recoveryFailureMessage }
+      : current)
+  }, [recoveryFailureMessage])
+  const reportAssetOperationBusy = useCallback((busy: boolean) => {
+    assetOperationsInFlightRef.current = busy
+    setState((current) => current.status === 'ready' && current.assetOperationsInFlight !== busy
+      ? { ...current, assetOperationsInFlight: busy }
+      : current)
+  }, [])
   markdownRef.current = state.status === 'ready' ? state.draft.markdown : ''
   recoverySnapshotRef.current = state.status === 'ready' && !state.snapshotDisabled && !state.conflict
     ? {
@@ -202,13 +230,18 @@ export function DraftEditorPage() {
         markdown: state.draft.markdown,
         baseMarkdown: state.baseMarkdown,
         baseUpdatedAt: state.baseUpdatedAt,
+        draftMetadata: draftSnapshotMetadata(state.draft),
+        baseDraftMetadata: state.baseDraftMetadata,
       }
     : null
 
   const flushRecoverySnapshot = useCallback(() => {
     const snapshot = recoverySnapshotRef.current
     if (!snapshot) return
-    if (snapshot.markdown === snapshot.baseMarkdown) deleteEditorSnapshot(snapshot.scope)
+    const metadataUnchanged = snapshot.draftMetadata && snapshot.baseDraftMetadata
+      ? sameDraftMetadata(snapshot.draftMetadata, snapshot.baseDraftMetadata)
+      : true
+    if (snapshot.markdown === snapshot.baseMarkdown && metadataUnchanged) deleteEditorSnapshot(snapshot.scope)
     else writeEditorSnapshot(snapshot)
   }, [])
 
@@ -248,25 +281,56 @@ export function DraftEditorPage() {
           let nextDraft = draft
           let message: string | undefined
           let baseMarkdown = draft.markdown
+          const baseDraftMetadata = draftSnapshotMetadata(draft)
           let conflict: Extract<State, { status: 'ready' }>['conflict']
+          const localDraftMetadata = snapshot.kind === 'v2' && snapshot.snapshot.source === 'draft'
+            ? snapshot.snapshot.draftMetadata
+            : undefined
+          const snapshotBaseDraftMetadata = snapshot.kind === 'v2' && snapshot.snapshot.source === 'draft'
+            ? snapshot.snapshot.baseDraftMetadata
+            : undefined
+          const metadataDecision = decideDraftMetadataRecovery({
+            cloud: baseDraftMetadata,
+            local: localDraftMetadata,
+            base: snapshotBaseDraftMetadata,
+          })
+          const restoreLocalMetadata = metadataDecision.kind === 'use-local'
+          const metadataConflict = metadataDecision.kind === 'conflict'
           if (!draft.id && snapshot.kind === 'v2' && snapshot.snapshot.source === 'draft') {
-            nextDraft = { ...draft, markdown: snapshot.snapshot.markdown }
+            nextDraft = { ...draft, ...localDraftMetadata, markdown: snapshot.snapshot.markdown }
             baseMarkdown = snapshot.snapshot.baseMarkdown
             message = t('conflict.safeLocalRestored')
           } else {
             const decision = decideEditorConflict({ cloudMarkdown: draft.markdown, snapshot })
-            if (decision.kind === 'use-cloud') {
-              deleteEditorSnapshot(snapshotScope)
-              if (decision.reason === 'local-behind-cloud') message = t('conflict.localBehindCloud')
+            if (metadataConflict || decision.kind === 'legacy-snapshot' || decision.kind === 'conflict') {
+              const localMarkdown = decision.kind === 'legacy-snapshot' || decision.kind === 'conflict'
+                ? decision.localMarkdown
+                : snapshot.kind === 'v2' ? snapshot.snapshot.markdown : draft.markdown
+              conflict = {
+                legacy: decision.kind === 'legacy-snapshot',
+                cloudMarkdown: draft.markdown,
+                localMarkdown,
+                cloudDraftMetadata: baseDraftMetadata,
+                localDraftMetadata: metadataConflict ? metadataDecision.local : localDraftMetadata ?? baseDraftMetadata,
+                draftMetadataConflict: metadataConflict,
+              }
+              message = decision.kind === 'legacy-snapshot'
+                ? t('conflict.legacySnapshotDescription')
+                : t('conflict.conflictDetected')
+            } else if (decision.kind === 'use-cloud') {
+              if (restoreLocalMetadata && localDraftMetadata) {
+                nextDraft = { ...draft, ...localDraftMetadata }
+                message = t('conflict.safeLocalRestored')
+              } else {
+                deleteEditorSnapshot(snapshotScope)
+                if (decision.reason === 'local-behind-cloud') message = t('conflict.localBehindCloud')
+              }
             } else if (decision.kind === 'use-local') {
-              nextDraft = { ...draft, markdown: decision.localMarkdown }
+              nextDraft = { ...draft, ...(restoreLocalMetadata ? localDraftMetadata : undefined), markdown: decision.localMarkdown }
               message = t('conflict.safeLocalRestored')
-            } else if (decision.kind === 'legacy-snapshot') {
-              conflict = { legacy: true, cloudMarkdown: draft.markdown, localMarkdown: decision.localMarkdown }
-              message = t('conflict.legacySnapshotDescription')
             } else {
-              conflict = { cloudMarkdown: decision.cloudMarkdown, localMarkdown: decision.localMarkdown }
-              message = t('conflict.conflictDetected')
+              conflict = { legacy: true, cloudMarkdown: draft.markdown, localMarkdown: draft.markdown, cloudDraftMetadata: baseDraftMetadata, localDraftMetadata: baseDraftMetadata }
+              message = t('conflict.legacySnapshotDescription')
             }
           }
           const assets = await fetchDraftAssets(nextDraft.id, nextDraft.relativeId)
@@ -289,6 +353,7 @@ export function DraftEditorPage() {
             assetObjectUrls: {},
             message,
             baseMarkdown,
+            baseDraftMetadata,
             baseRelativeId: renamedFrom || draft.relativeId,
             baseUpdatedAt: draft.updatedAt,
             conflict,
@@ -335,19 +400,26 @@ export function DraftEditorPage() {
   useEffect(() => {
     if (state.status !== 'ready' || state.snapshotDisabled || state.conflict) return
     const scope = `draft:${state.draft.id || 'new'}`
-    if (state.draft.markdown === state.baseMarkdown) {
+    const draftMetadata = draftSnapshotMetadata(state.draft)
+    const metadataChanged = !sameDraftMetadata(draftMetadata, state.baseDraftMetadata)
+    if (state.draft.markdown === state.baseMarkdown && !metadataChanged) {
       deleteEditorSnapshot(scope)
       return
     }
-    const timer = window.setTimeout(() => writeEditorSnapshot({
-      scope,
-      source: 'draft',
-      markdown: state.draft.markdown,
-      baseMarkdown: state.baseMarkdown,
-      baseUpdatedAt: state.baseUpdatedAt,
-    }), 400)
+    const timer = window.setTimeout(() => {
+      const saved = writeEditorSnapshot({
+        scope,
+        source: 'draft',
+        markdown: state.draft.markdown,
+        baseMarkdown: state.baseMarkdown,
+        baseUpdatedAt: state.baseUpdatedAt,
+        draftMetadata,
+        baseDraftMetadata: state.baseDraftMetadata,
+      })
+      if (!saved) showRecoverySaveFailure()
+    }, 400)
     return () => window.clearTimeout(timer)
-  }, [state])
+  }, [showRecoverySaveFailure, state])
 
   const resolveResourceUrl = useMemo(() => {
     if (state.status !== 'ready') return undefined
@@ -400,10 +472,11 @@ export function DraftEditorPage() {
     )
   }
   const deleteSourceAssetFromDraft = (asset: PostAsset) => {
-    if (operationInFlightRef.current || saveInFlightRef.current || state.status !== 'ready' || state.committing || state.publishing || state.deleting) return
+    if (operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.status !== 'ready' || state.committing || state.publishing || state.deleting) return
     operationInFlightRef.current = true
     const operationDocumentKey = editorDocumentKeyRef.current
     const operationDraft = state.draft
+    const operationBaseDraftMetadata = state.baseDraftMetadata
     const operationScope = `draft:${operationDraft.id || 'new'}`
     const nextMarkdown = removeMarkdownImageReferences(state.draft.markdown, asset.markdownPath)
     setState((current) => current.status === 'ready' && current.draft.id === operationDraft.id
@@ -421,15 +494,20 @@ export function DraftEditorPage() {
               markdown: nextMarkdown,
             })
           : { ...operationDraft, markdown: nextMarkdown }
+        const baseDraftMetadata = savedDraft.id ? draftSnapshotMetadata(savedDraft) : operationBaseDraftMetadata
         const snapshot = {
           scope: operationScope,
           source: 'draft' as const,
           markdown: savedDraft.markdown,
           baseMarkdown: operationDraft.id ? savedDraft.markdown : state.baseMarkdown,
           baseUpdatedAt: operationDraft.id ? savedDraft.updatedAt : state.baseUpdatedAt,
+          draftMetadata: draftSnapshotMetadata(savedDraft),
+          baseDraftMetadata,
         }
+        let recoveryStored = true
         if (savedDraft.id) deleteEditorSnapshot(operationScope)
-        else writeEditorSnapshot(snapshot)
+        else recoveryStored = writeEditorSnapshot(snapshot)
+        if (!recoveryStored) showRecoverySaveFailure()
         setState((current) => current.status === 'ready' && editorDocumentKeyRef.current === operationDocumentKey && current.draft.id === operationDraft.id
           ? {
               ...current,
@@ -437,8 +515,9 @@ export function DraftEditorPage() {
               sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath),
               saving: false,
               committing: false,
-              message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }),
+              message: recoveryStored ? t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) : recoveryFailureMessage,
               baseMarkdown: operationDraft.id ? savedDraft.markdown : current.baseMarkdown,
+              baseDraftMetadata,
               baseUpdatedAt: operationDraft.id ? savedDraft.updatedAt : current.baseUpdatedAt,
             }
           : current)
@@ -449,7 +528,7 @@ export function DraftEditorPage() {
       .finally(() => { operationInFlightRef.current = false })
   }
   const save = () => {
-    if (saveInFlightRef.current || operationInFlightRef.current || state.status !== 'ready' || state.committing || state.publishing || state.deleting) return
+    if (saveInFlightRef.current || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.status !== 'ready' || state.committing || state.publishing || state.deleting) return
     if (!canSaveDraft) {
       setState({ ...state, message: t('drafts.relativeIdRequired') })
       return
@@ -459,6 +538,7 @@ export function DraftEditorPage() {
     const previousSnapshotScope = `draft:${state.draft.id || 'new'}`
     const documentKey = editorDocumentKeyRef.current
     const submittedMarkdown = markdownRef.current
+    const submittedDraftMetadata = draftSnapshotMetadata(state.draft)
     const previousRelativeId = state.baseRelativeId || state.draft.relativeId
     saveInFlightRef.current = true
     setState((current) => current.status === 'ready' ? { ...current, saving: true } : current)
@@ -468,36 +548,51 @@ export function DraftEditorPage() {
         saveInFlightRef.current = false
         if (editorDocumentKeyRef.current !== documentKey) return
         const latestMarkdown = markdownRef.current
-        if (latestMarkdown === submittedMarkdown) {
+        const latestDraftMetadata = draftSnapshotMetadata(draftRef.current ?? state.draft)
+        const baseDraftMetadata = draftSnapshotMetadata(draft)
+        const recoveredMarkdown = latestMarkdown === submittedMarkdown ? draft.markdown : latestMarkdown
+        const recoveredDraftMetadata = sameDraftMetadata(latestDraftMetadata, submittedDraftMetadata)
+          ? baseDraftMetadata
+          : latestDraftMetadata
+        const hasUnsavedChanges = recoveredMarkdown !== draft.markdown || !sameDraftMetadata(recoveredDraftMetadata, baseDraftMetadata)
+        let recoveryStored = true
+        if (!hasUnsavedChanges) {
           deleteEditorSnapshot(previousSnapshotScope)
           deleteEditorSnapshot(`draft:${draft.id}`)
         } else {
-          writeEditorSnapshot({
+          recoveryStored = writeEditorSnapshot({
             scope: `draft:${draft.id}`,
             source: 'draft',
-            markdown: latestMarkdown,
+            markdown: recoveredMarkdown,
             baseMarkdown: draft.markdown,
             baseUpdatedAt: draft.updatedAt,
+            draftMetadata: recoveredDraftMetadata,
+            baseDraftMetadata,
           })
-          if (previousSnapshotScope !== `draft:${draft.id}`) deleteEditorSnapshot(previousSnapshotScope)
+          if (recoveryStored && previousSnapshotScope !== `draft:${draft.id}`) deleteEditorSnapshot(previousSnapshotScope)
         }
         recoverySnapshotRef.current = {
           scope: `draft:${draft.id}`,
           source: 'draft',
-          markdown: latestMarkdown === submittedMarkdown ? draft.markdown : latestMarkdown,
+          markdown: recoveredMarkdown,
           baseMarkdown: draft.markdown,
           baseUpdatedAt: draft.updatedAt,
+          draftMetadata: recoveredDraftMetadata,
+          baseDraftMetadata,
         }
         setState((current) => {
           if (current.status !== 'ready' || editorDocumentKeyRef.current !== documentKey) return current
           const hasNewerMarkdown = current.draft.markdown !== submittedMarkdown
+          const currentDraftMetadata = draftSnapshotMetadata(current.draft)
+          const hasNewerDraftMetadata = !sameDraftMetadata(currentDraftMetadata, submittedDraftMetadata)
           return {
             ...current,
-            draft: { ...draft, markdown: hasNewerMarkdown ? current.draft.markdown : draft.markdown },
+            draft: { ...draft, ...(hasNewerDraftMetadata ? currentDraftMetadata : undefined), markdown: hasNewerMarkdown ? current.draft.markdown : draft.markdown },
             saving: false,
-            message: t('drafts.saved'),
+            message: recoveryStored ? t('drafts.saved') : recoveryFailureMessage,
             assets,
             baseMarkdown: draft.markdown,
+            baseDraftMetadata,
             baseRelativeId: draft.relativeId,
             baseUpdatedAt: draft.updatedAt,
           }
@@ -518,7 +613,7 @@ export function DraftEditorPage() {
   }
 
   const remove = () => {
-    if (!state.draft.id || operationInFlightRef.current || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
+    if (!state.draft.id || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
     operationInFlightRef.current = true
     const operationDraftId = state.draft.id
     const operationDocumentKey = editorDocumentKeyRef.current
@@ -535,12 +630,13 @@ export function DraftEditorPage() {
   }
 
   const publish = async () => {
-    if (!state.draft.id || !canSaveDraft || operationInFlightRef.current || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
+    if (!state.draft.id || !canSaveDraft || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
     operationInFlightRef.current = true
     const operationDraftId = state.draft.id
     const operationDocumentKey = editorDocumentKeyRef.current
     const operationRouteDraftId = draftId
     const submittedDraft = state.draft
+    const submittedDraftMetadata = draftSnapshotMetadata(state.draft)
     const submittedRelativeId = normalizedRelativeId
     setState((current) => current.status === 'ready' && current.draft.id === operationDraftId ? { ...current, saving: true, publishing: true } : current)
     try {
@@ -549,17 +645,57 @@ export function DraftEditorPage() {
         relativeId: submittedRelativeId,
       })
       if (activeDraftIdRef.current !== operationRouteDraftId || editorDocumentKeyRef.current !== operationDocumentKey) return
+      const cloudDraftMetadata = draftSnapshotMetadata(draft)
+      const currentDraftMetadata = draftSnapshotMetadata(draftRef.current ?? submittedDraft)
+      const recoveredDraftMetadata = sameDraftMetadata(currentDraftMetadata, submittedDraftMetadata)
+        ? cloudDraftMetadata
+        : currentDraftMetadata
+      const recoveredMarkdown = markdownRef.current === submittedDraft.markdown ? draft.markdown : markdownRef.current
+      const hasUnsavedChanges = recoveredMarkdown !== draft.markdown || !sameDraftMetadata(recoveredDraftMetadata, cloudDraftMetadata)
+      let recoveryStored = true
+      if (hasUnsavedChanges) {
+        recoveryStored = writeEditorSnapshot({
+          scope: `draft:${draft.id}`,
+          source: 'draft',
+          markdown: recoveredMarkdown,
+          baseMarkdown: draft.markdown,
+          baseUpdatedAt: draft.updatedAt,
+          draftMetadata: recoveredDraftMetadata,
+          baseDraftMetadata: cloudDraftMetadata,
+        })
+      } else {
+        deleteEditorSnapshot(`draft:${draft.id}`)
+      }
+      recoverySnapshotRef.current = {
+        scope: `draft:${draft.id}`,
+        source: 'draft',
+        markdown: recoveredMarkdown,
+        baseMarkdown: draft.markdown,
+        baseUpdatedAt: draft.updatedAt,
+        draftMetadata: recoveredDraftMetadata,
+        baseDraftMetadata: cloudDraftMetadata,
+      }
       setState((current) => current.status === 'ready' && current.draft.id === operationDraftId
-        ? { ...current, draft: { ...draft, markdown: current.draft.markdown }, baseMarkdown: draft.markdown, baseRelativeId: draft.relativeId, baseUpdatedAt: draft.updatedAt }
+        ? {
+            ...current,
+            draft: { ...draft, ...(!sameDraftMetadata(draftSnapshotMetadata(current.draft), submittedDraftMetadata) ? draftSnapshotMetadata(current.draft) : undefined), markdown: current.draft.markdown },
+            baseMarkdown: draft.markdown,
+            baseDraftMetadata: cloudDraftMetadata,
+            baseRelativeId: draft.relativeId,
+            baseUpdatedAt: draft.updatedAt,
+            ...(recoveryStored ? {} : { message: recoveryFailureMessage }),
+          }
         : current)
       const errors = await validateMermaidMarkdown(draft.markdown)
       if (activeDraftIdRef.current !== operationRouteDraftId || editorDocumentKeyRef.current !== operationDocumentKey) return
-      if (markdownRef.current !== submittedDraft.markdown || draft.markdown !== submittedDraft.markdown) {
+      const latestDraftMetadata = draftSnapshotMetadata(draftRef.current ?? draft)
+      if (markdownRef.current !== draft.markdown || !sameDraftMetadata(latestDraftMetadata, cloudDraftMetadata)) {
         setState((current) => current.status === 'ready' && current.draft.id === operationDraftId
           ? { ...current, saving: false, publishing: false, message: t('posts.mermaidPublishRetry') }
           : current)
         return
       }
+      if (!recoveryStored) showRecoverySaveFailure()
       setMermaidErrors(errors)
       if (errors.length > 0) {
         setState((current) => current.status === 'ready' && current.draft.id === operationDraftId
@@ -585,19 +721,39 @@ export function DraftEditorPage() {
   const snapshotScope = state.draft.id ? `draft:${state.draft.id}` : ''
   const resolveConflictWithCloud = () => {
     if (snapshotScope) deleteEditorSnapshot(snapshotScope)
-    setState({ ...state, draft: { ...state.draft, markdown: state.conflict?.cloudMarkdown ?? state.draft.markdown }, conflict: undefined, message: undefined, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
+    const cloudDraftMetadata = state.conflict?.cloudDraftMetadata ?? state.baseDraftMetadata
+    setState({
+      ...state,
+      draft: { ...state.draft, ...cloudDraftMetadata, markdown: state.conflict?.cloudMarkdown ?? state.draft.markdown },
+      conflict: undefined,
+      message: undefined,
+      baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
+      baseDraftMetadata: cloudDraftMetadata,
+    })
   }
   const resolveConflictWithLocal = (markdown = state.conflict?.localMarkdown ?? state.draft.markdown, message = t('conflict.cloudBehindLocal')) => {
+    const localDraftMetadata = state.conflict?.localDraftMetadata ?? draftSnapshotMetadata(state.draft)
+    const cloudDraftMetadata = state.conflict?.cloudDraftMetadata ?? state.baseDraftMetadata
+    let recoveryStored = true
     if (snapshotScope) {
-      writeEditorSnapshot({
+      recoveryStored = writeEditorSnapshot({
         scope: snapshotScope,
         source: 'draft',
         markdown,
         baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
         baseUpdatedAt: state.baseUpdatedAt,
+        draftMetadata: localDraftMetadata,
+        baseDraftMetadata: cloudDraftMetadata,
       })
     }
-    setState({ ...state, draft: { ...state.draft, markdown }, conflict: undefined, message, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
+    setState({
+      ...state,
+      draft: { ...state.draft, ...localDraftMetadata, markdown },
+      conflict: undefined,
+      message: recoveryStored ? message : recoveryFailureMessage,
+      baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
+      baseDraftMetadata: cloudDraftMetadata,
+    })
   }
   return (
     <section className={styles.page}>
@@ -620,6 +776,7 @@ export function DraftEditorPage() {
           cloudMarkdown={state.conflict.cloudMarkdown}
           localMarkdown={state.conflict.localMarkdown}
           legacy={state.conflict.legacy}
+          notice={state.conflict.draftMetadataConflict ? t('conflict.draftMetadataConflict') : undefined}
           onUseCloud={resolveConflictWithCloud}
           onUseLocal={() => resolveConflictWithLocal(state.conflict?.localMarkdown, state.conflict?.legacy ? t('conflict.legacySnapshotDescription') : t('conflict.cloudBehindLocal'))}
           onApplyMerged={(markdown) => resolveConflictWithLocal(markdown, t('conflict.safeLocalRestored'))}
@@ -637,13 +794,13 @@ export function DraftEditorPage() {
       </header>
       <section className={styles.card}>
         <div className={styles.row}>
-          <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || state.saving || state.committing || state.publishing || state.deleting}>
+          <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight}>
             {state.saving ? t('actions.saving') : t('drafts.saveDraft')}
           </Button>
-          <Button icon={<RocketRegular />} onClick={publish} disabled={!state.draft.id || !canSaveDraft || state.saving || state.committing || state.publishing || state.deleting || mermaidErrors.length > 0}>
+          <Button icon={<RocketRegular />} onClick={publish} disabled={!state.draft.id || !canSaveDraft || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0}>
             {state.publishing ? t('actions.publishing') : t('drafts.publishDraft')}
           </Button>
-          <DeleteDraftPopover disabled={!state.draft.id || state.saving || state.committing || state.publishing || state.deleting} onConfirm={remove} />
+          <DeleteDraftPopover disabled={!state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight} onConfirm={remove} />
           <ChangeIdNote />
         </div>
         {showStatusPanel ? (
@@ -674,7 +831,9 @@ export function DraftEditorPage() {
           onInsertMarkdown={insertMarkdown}
           onMarkdownPathReplace={replaceMarkdownPath}
           onSourceAssetDelete={deleteSourceAssetFromDraft}
+          onOperationBusyChange={reportAssetOperationBusy}
           uploadDisabled={!canSaveDraft || Boolean(state.committing || state.publishing || state.deleting)}
+          operationsDisabled={Boolean(state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight)}
         />
         <Field label={t('drafts.markdownLabel')}>
           <ArticleMarkdownWorkspace

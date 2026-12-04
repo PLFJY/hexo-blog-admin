@@ -166,6 +166,7 @@ type EditorConflictResolverDialogProps = {
   cloudMarkdown: string
   localMarkdown: string
   legacy?: boolean
+  notice?: string
   onUseCloud: () => void
   onUseLocal: () => void
   onApplyMerged: (markdown: string) => void
@@ -179,6 +180,7 @@ export function EditorConflictResolverDialog({
   cloudMarkdown,
   localMarkdown,
   legacy,
+  notice,
   onUseCloud,
   onUseLocal,
   onApplyMerged,
@@ -230,6 +232,7 @@ export function EditorConflictResolverDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogContent className={styles.content}>
             <Text>{legacy ? t('conflict.legacySnapshotDescription') : t('conflict.description')}</Text>
+            {notice ? <Text>{notice}</Text> : null}
             {!mergeOpen ? (
               <div className={styles.topActions}>
                 <Button appearance="primary" onClick={onUseCloud}>{t('conflict.useCloud')}</Button>

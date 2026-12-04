@@ -47,6 +47,7 @@ describe('MarkdownAssetPanel document scope', () => {
     const ref = createRef<MarkdownAssetPanelHandle>()
     const oldAssetsChange = vi.fn()
     const oldInsert = vi.fn()
+    const oldBusyChange = vi.fn()
     const nextAssetsChange = vi.fn()
     const nextInsert = vi.fn()
     let resolveUpload!: (value: DraftAssetUploadResponse) => void
@@ -56,7 +57,7 @@ describe('MarkdownAssetPanel document scope', () => {
       throw new Error(`Unexpected asset request: ${path}`)
     })
 
-    const renderPanel = (documentKey: string, relativeId: string, onAssetsChange: (assets: DraftAsset[]) => void, onInsertMarkdown: (markdown: string) => void) =>
+    const renderPanel = (documentKey: string, relativeId: string, onAssetsChange: (assets: DraftAsset[]) => void, onInsertMarkdown: (markdown: string) => void, onOperationBusyChange?: (busy: boolean) => void) =>
       createElement(MarkdownAssetPanel, {
         ref,
         documentKey,
@@ -65,15 +66,18 @@ describe('MarkdownAssetPanel document scope', () => {
         assets: [],
         onAssetsChange,
         onInsertMarkdown,
+        onOperationBusyChange,
       })
 
-    await act(async () => root.render(createElement(StrictMode, null, renderPanel('draft:one', 'first/post', oldAssetsChange, oldInsert))))
+    await act(async () => root.render(createElement(StrictMode, null, renderPanel('draft:one', 'first/post', oldAssetsChange, oldInsert, oldBusyChange))))
 
     let uploadOperation!: Promise<void>
     await act(async () => {
       uploadOperation = ref.current!.handleIncomingImageFiles([new File(['image'], 'cover.png', { type: 'image/png' })], 'paste')
     })
     await vi.waitFor(() => expect(getJson).toHaveBeenCalled(), { timeout: 1000 })
+    expect(ref.current?.isOperationBusy()).toBe(true)
+    expect(oldBusyChange).toHaveBeenLastCalledWith(true)
     expect(getJson).toHaveBeenCalledWith('/assets', expect.objectContaining({ method: 'POST' }))
     const requestBody = JSON.parse(String(vi.mocked(getJson).mock.calls[0]?.[1]?.body)) as { relativeId: string; draftId: string }
     expect(requestBody).toEqual(expect.objectContaining({ relativeId: 'first/post', draftId: 'draft:one-id' }))
@@ -95,5 +99,7 @@ describe('MarkdownAssetPanel document scope', () => {
     expect(nextAssetsChange).not.toHaveBeenCalled()
     expect(nextInsert).not.toHaveBeenCalled()
     expect(getJson).toHaveBeenCalledTimes(1)
+    expect(ref.current?.isOperationBusy()).toBe(false)
+    expect(oldBusyChange).toHaveBeenLastCalledWith(false)
   })
 })

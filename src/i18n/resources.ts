@@ -481,6 +481,8 @@ export const resources = {
         cloudBehindLocal: '云端内容未变化，已保留浏览器本地缓存。',
         safeLocalRestored: '已恢复浏览器本地缓存，因为云端草稿没有变化。',
         conflictDetected: '检测到浏览器本地缓存和云端版本都发生了变化。',
+        recoverySaveFailed: '浏览器无法保存本地恢复记录；请保存草稿后再离开页面。',
+        draftMetadataConflict: '草稿标题或 relativeId 在本地和云端都已修改。选择本地或云端会同时采用对应的 Markdown 和草稿信息。',
       },
       editor: {
         mode: { label: '编辑模式', live: '实时渲染', source: '源码', split: '分栏', preview: '预览' },
@@ -1005,6 +1007,8 @@ export const resources = {
         cloudBehindLocal: 'Cloud content was unchanged, so the browser local cache was kept.',
         safeLocalRestored: 'Browser local cache restored because the cloud draft did not change.',
         conflictDetected: 'Both browser local cache and cloud version changed.',
+        recoverySaveFailed: 'The browser could not save a local recovery copy. Save the draft before leaving this page.',
+        draftMetadataConflict: 'The draft title or relativeId changed both locally and in the cloud. Choosing local or cloud applies that copy’s Markdown and draft details together.',
       },
       editor: {
         mode: { label: 'Editor mode', live: 'Live Preview', source: 'Source', split: 'Split View', preview: 'Preview' },
