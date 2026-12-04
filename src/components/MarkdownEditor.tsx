@@ -361,6 +361,12 @@ export function MarkdownEditor({
     imageNotFoundTemplate: t('editor.imageNotFoundTemplate'),
     publicAsset: t('editor.publicAsset'),
     frontMatter: t('editor.frontMatter'),
+    date: t('editor.frontMatterDate'),
+    updated: t('editor.frontMatterUpdated'),
+    tags: t('editor.frontMatterTags'),
+    categories: t('editor.frontMatterCategories'),
+    published: t('editor.frontMatterPublished'),
+    unpublished: t('editor.frontMatterUnpublished'),
   }), [t])
   const { resolvedMode } = useAppTheme()
   const editorTheme: MarkdownEditorTheme = resolvedMode

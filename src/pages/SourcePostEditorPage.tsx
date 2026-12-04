@@ -579,6 +579,7 @@ export function SourcePostEditorPage() {
         />
         <MarkdownAssetPanel
           ref={assetPanelRef}
+          documentKey={state.post.post.relativeId}
           relativeId={state.post.post.relativeId}
           draftId={state.post.post.relativeId}
           assets={state.assets}

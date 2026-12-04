@@ -3,6 +3,7 @@
 import MarkdownIt from 'markdown-it'
 import { describe, expect, it } from 'vitest'
 import { sanitizeMarkdownHtml, sanitizeMermaidSvg } from './markdownSanitizer'
+import { createMarkdownRenderer } from './markdownRenderer'
 import { hexoNotelPlugin } from '../shared/hexoMarkdown'
 
 describe('Markdown rendering safety and Hexo tags', () => {
@@ -12,6 +13,30 @@ describe('Markdown rendering safety and Hexo tags', () => {
     expect(html).not.toContain('onerror')
     expect(html).not.toContain('javascript:')
     expect(html).toContain('https://example.com')
+  })
+
+  it('allows only app-resolved local blob URLs through Markdown HTML sanitization', () => {
+    const localBlob = 'blob:https://admin.example/1234'
+    const untrusted = sanitizeMarkdownHtml(`<img src="${localBlob}"><img src="blob:https://admin.example/attacker">`)
+    expect(untrusted).not.toContain(localBlob)
+    expect(untrusted).not.toContain('blob:https://admin.example/attacker')
+
+    const trusted = sanitizeMarkdownHtml(`<img src="${localBlob}">`, new Set([localBlob]))
+    expect(trusted).toContain(localBlob)
+  })
+
+  it('passes app-resolved object URLs through the complete preview renderer', () => {
+    const localBlob = 'blob:https://admin.example/asset-1'
+    const md = createMarkdownRenderer(() => ({ url: localBlob, resolved: true, trustedLocalUrl: true }), {
+      publicAsset: 'Public asset',
+      mermaidRendering: 'Rendering diagram',
+    })
+    const trustedBlobUrls = new Set<string>()
+    const rendered = md.render('![Local asset](images/local.png)', { trustedBlobUrls })
+    const sanitized = sanitizeMarkdownHtml(rendered, trustedBlobUrls)
+
+    expect(trustedBlobUrls).toContain(localBlob)
+    expect(sanitized).toContain(`src="${localBlob}"`)
   })
 
   it('sanitizes Mermaid SVG without dropping safe SVG structure', () => {
@@ -29,5 +54,30 @@ describe('Markdown rendering safety and Hexo tags', () => {
     expect(html).toContain('<strong>Heads up</strong>')
     expect(html).toContain('<strong>Keep this.</strong>')
     expect(html).toContain('{% unknown raw %}')
+  })
+
+  it('keeps existing extended Markdown-it syntax available in complete preview', () => {
+    const md = createMarkdownRenderer(undefined, { publicAsset: 'Public asset', mermaidRendering: 'Rendering diagram' })
+    const html = md.render([
+      '*[HTML]: Hyper Text Markup Language',
+      '',
+      'HTML abbreviation.',
+      '',
+      'Term',
+      ': Definition',
+      '',
+      'Footnote reference[^1].',
+      '',
+      '[^1]: Footnote text.',
+      '',
+      '==marked==, H~2~O, and X^2^.',
+    ].join('\n'))
+
+    expect(html).toContain('<abbr title="Hyper Text Markup Language">HTML</abbr>')
+    expect(html).toContain('<dl ')
+    expect(html).toContain('<sup class="footnote-ref">')
+    expect(html).toContain('<mark>marked</mark>')
+    expect(html).toContain('<sub>2</sub>')
+    expect(html).toContain('<sup>2</sup>')
   })
 })

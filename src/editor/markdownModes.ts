@@ -32,6 +32,12 @@ export type MarkdownEditorLabels = {
   imageNotFoundTemplate: string
   publicAsset: string
   frontMatter: string
+  date: string
+  updated: string
+  tags: string
+  categories: string
+  published: string
+  unpublished: string
 }
 
 const defaultEditorLabels: MarkdownEditorLabels = {
@@ -41,6 +47,12 @@ const defaultEditorLabels: MarkdownEditorLabels = {
   imageNotFoundTemplate: 'Image not found: {{source}}',
   publicAsset: 'PUBLIC',
   frontMatter: 'YAML front matter',
+  date: 'Date',
+  updated: 'Updated',
+  tags: 'Tags',
+  categories: 'Categories',
+  published: 'Published',
+  unpublished: 'Unpublished',
 }
 
 type SafeResource = {
@@ -451,7 +463,7 @@ export function createDraftlyPlugins(
     new QuotePlugin(),
     new HRPlugin(),
     new HexoNotelPlugin(resolve),
-    new FrontMatterPlugin(labels.frontMatter),
+    new FrontMatterPlugin(labels),
     ...extensionPlugins,
   ]
 }

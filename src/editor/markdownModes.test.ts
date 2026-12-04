@@ -133,7 +133,7 @@ describe('Draftly editor extensions', () => {
   })
 
   it('summarizes valid Front Matter while keeping malformed YAML visible', () => {
-    const source = '---\r\ntitle: Integration\r\ntags:\r\n  - Markdown\r\n---\r\n\r\nBody'
+    const source = '---\r\ntitle: Integration\r\ndate: 2024-01-02\r\nupdated: 2024-01-03\r\ntags:\r\n  - Markdown\r\ncategories:\r\n  - Hexo\r\npublished: false\r\n---\r\n\r\nBody'
     const plugins = createDraftlyPlugins((src) => src)
     view = new EditorView({
       state: EditorState.create({ doc: source, selection: { anchor: source.replace(/\r\n/g, '\n').length }, extensions: [EditorState.lineSeparator.of('\r\n'), liveMarkdown(plugins)] }),
@@ -141,7 +141,11 @@ describe('Draftly editor extensions', () => {
     })
 
     expect(view.dom.querySelector('.cm-hexo-frontmatter__title')?.textContent).toBe('Integration')
-    expect(view.dom.querySelector('.cm-hexo-frontmatter__tag')?.textContent).toBe('Markdown')
+    expect(view.dom.querySelector('.cm-hexo-frontmatter__date')?.textContent).toBe('Date: 2024-01-02')
+    expect(view.dom.querySelectorAll('.cm-hexo-frontmatter__date')[1]?.textContent).toBe('Updated: 2024-01-03')
+    expect(view.dom.querySelector('.cm-hexo-frontmatter__tag')?.textContent).toBe('Tags: Markdown')
+    expect(Array.from(view.dom.querySelectorAll('.cm-hexo-frontmatter__tag')).map((node) => node.textContent)).toContain('Categories: Hexo')
+    expect(Array.from(view.dom.querySelectorAll('.cm-hexo-frontmatter__tag')).map((node) => node.textContent)).toContain('Unpublished')
     expect(serializeEditorDocument(view.state.doc, '\r\n')).toBe(source)
     view.destroy()
     view = new EditorView({
@@ -174,6 +178,12 @@ describe('Draftly editor extensions', () => {
       imageNotFoundTemplate: '图片无法加载：{{source}}',
       publicAsset: '公开资源',
       frontMatter: 'YAML 元信息',
+      date: '日期',
+      updated: '更新于',
+      tags: '标签',
+      categories: '分类',
+      published: '已发布',
+      unpublished: '未发布',
     }
     const source = '---\ntitle: ""\n---\n\n[站点](https://example.com)\n\n![封面](https://example.com/cover.png)\n\n正文'
     const plugins = createDraftlyPlugins((src) => ({ url: src, resolved: true, publicAsset: src.includes('cover') }), [], labels)

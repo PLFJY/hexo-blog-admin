@@ -17,7 +17,7 @@ import {
   tokens,
 } from '@fluentui/react-components'
 import { CopyRegular, DeleteRegular, ImageAddRegular, OpenRegular, RenameRegular, ResizeImageRegular } from '@fluentui/react-icons'
-import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { buildApiUrl, getJson, sendJson } from '../lib/apiClient'
@@ -176,6 +176,7 @@ const useStyles = makeStyles({
 })
 
 type MarkdownAssetPanelProps = {
+  documentKey?: string
   relativeId: string
   draftId?: string
   assets: DraftAsset[]
@@ -198,6 +199,7 @@ export type MarkdownAssetPanelHandle = {
 type CompressionDecision = 'compress' | 'original' | 'cancel'
 
 export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownAssetPanelProps>(function MarkdownAssetPanel({
+  documentKey,
   relativeId,
   draftId,
   assets,
@@ -214,25 +216,72 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   const pageStyles = usePageStyles()
   const inputRef = useRef<HTMLInputElement>(null)
   const compressionDecisionRef = useRef<((decision: CompressionDecision) => void) | null>(null)
+  const mountedRef = useRef(false)
   const { t } = useTranslation()
   const { assetPublicUrlDebug } = useAdminBackground()
-  const [message, setMessage] = useState<{ kind: 'success' | 'error' | 'info'; text: string } | null>(null)
+  const [message, setMessage] = useState<{ operationToken: object; kind: 'success' | 'error' | 'info'; text: string } | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [sourceRenameAsset, setSourceRenameAsset] = useState<ImageWarehouseSourceAsset | null>(null)
-  const [compressionDialog, setCompressionDialog] = useState<{ file: File; busy?: boolean; busyLabel?: string } | null>(null)
+  const [compressionDialog, setCompressionDialog] = useState<{ operationToken: object; file: File; busy?: boolean; busyLabel?: string } | null>(null)
   const [imagePreview, setImagePreview] = useState<{ src: string; fallbackSrc?: string; alt: string } | null>(null)
   const [publicPreviewFallbackKeys, setPublicPreviewFallbackKeys] = useState<Set<string>>(() => new Set())
+  const operationIdentity = documentKey || relativeId
+  const operationToken = useMemo(() => ({ identity: operationIdentity }), [operationIdentity])
+  const contextRef = useRef({
+    operationToken,
+    relativeId,
+    draftId,
+    assets,
+    onAssetsChange,
+    onDraftIdChange,
+    onInsertMarkdown,
+    onMarkdownPathReplace,
+  })
+  useLayoutEffect(() => {
+    contextRef.current = {
+      operationToken,
+      relativeId,
+      draftId,
+      assets,
+      onAssetsChange,
+      onDraftIdChange,
+      onInsertMarkdown,
+      onMarkdownPathReplace,
+    }
+  }, [assets, draftId, onAssetsChange, onDraftIdChange, onInsertMarkdown, onMarkdownPathReplace, operationToken, relativeId])
+
+  const isCurrentOperation = useCallback((expectedToken: object) => mountedRef.current && contextRef.current.operationToken === expectedToken, [])
+  const setMessageForOperation = useCallback((expectedToken: object, nextMessage: { kind: 'success' | 'error' | 'info'; text: string }) => {
+    if (isCurrentOperation(expectedToken)) setMessage({ ...nextMessage, operationToken: expectedToken })
+  }, [isCurrentOperation])
+
+  useEffect(() => {
+    compressionDecisionRef.current?.('cancel')
+    compressionDecisionRef.current = null
+  }, [operationToken])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      compressionDecisionRef.current?.('cancel')
+      compressionDecisionRef.current = null
+    }
+  }, [])
 
   const warehouseAssets: Array<ImageWarehouseSourceAsset | (DraftAsset & { kind: 'temp' })> = [
     ...sourceAssets.map((asset) => ({ ...asset, kind: 'source' as const })),
     ...assets.map((asset) => ({ ...asset, kind: 'temp' as const })),
   ]
+  const visibleMessage = message?.operationToken === operationToken ? message : null
+  const visibleCompressionDialog = compressionDialog?.operationToken === operationToken ? compressionDialog : null
 
-  const refresh = async (targetDraftId = draftId) => {
+  const refresh = useCallback(async (targetDraftId = draftId, expectedToken = operationToken, targetRelativeId = relativeId) => {
     if (!targetDraftId) return
-    const response = await getJson<DraftAssetListResponse>(`/assets?draftId=${encodeURIComponent(targetDraftId)}&relativeId=${encodeURIComponent(relativeId)}`)
-    onAssetsChange(response.manifest.assets)
-  }
+    const response = await getJson<DraftAssetListResponse>(`/assets?draftId=${encodeURIComponent(targetDraftId)}&relativeId=${encodeURIComponent(targetRelativeId)}`)
+    if (!isCurrentOperation(expectedToken)) return
+    contextRef.current.onAssetsChange(response.manifest.assets)
+  }, [draftId, isCurrentOperation, operationToken, relativeId])
 
   const readFileAsArrayBuffer = (file: File) =>
     new Promise<ArrayBuffer>((resolve, reject) => {
@@ -249,31 +298,37 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     return btoa(binary)
   }
 
-  const upload = useCallback(async (file: File, options?: { insertMarkdown?: boolean }) => {
-    setMessage({ kind: 'info', text: t('assets.uploading') })
+  const upload = useCallback(async (file: File, options?: { insertMarkdown?: boolean }, expectedToken = contextRef.current.operationToken) => {
+    const uploadContext = contextRef.current
+    if (uploadContext.operationToken !== expectedToken) return null
+    setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.uploading') })
     const buffer = await readFileAsArrayBuffer(file)
+    if (!isCurrentOperation(expectedToken)) return null
     const response = await getJson<DraftAssetUploadResponse>('/assets', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        draftId,
-        relativeId,
+        draftId: uploadContext.draftId,
+        relativeId: uploadContext.relativeId,
         filename: file.name,
         contentType: file.type || 'application/octet-stream',
         contentBase64: arrayBufferToBase64(buffer),
       }),
     })
-    onDraftIdChange?.(response.asset.draftId)
-    onAssetsChange(response.manifest.assets)
-    await refresh(response.asset.draftId)
-    if (options?.insertMarkdown !== false) onInsertMarkdown(`![${response.asset.filename}](${response.asset.markdownPath})`)
+    if (!isCurrentOperation(expectedToken)) return response.asset
+    contextRef.current.onDraftIdChange?.(response.asset.draftId)
+    contextRef.current.onAssetsChange(response.manifest.assets)
+    await refresh(response.asset.draftId, expectedToken, uploadContext.relativeId)
+    if (options?.insertMarkdown !== false && isCurrentOperation(expectedToken)) {
+      contextRef.current.onInsertMarkdown(`![${response.asset.filename}](${response.asset.markdownPath})`)
+    }
     return response.asset
-  }, [draftId, onAssetsChange, onDraftIdChange, onInsertMarkdown, relativeId, t])
+  }, [isCurrentOperation, refresh, setMessageForOperation, t])
 
-  const askCompressionDecision = useCallback((file: File) =>
+  const askCompressionDecision = useCallback((file: File, expectedToken: object) =>
     new Promise<CompressionDecision>((resolve) => {
       compressionDecisionRef.current = resolve
-      setCompressionDialog({ file })
+      setCompressionDialog({ operationToken: expectedToken, file })
     }), [])
 
   const resolveCompressionDecision = (decision: CompressionDecision) => {
@@ -282,11 +337,12 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     if (decision !== 'compress') setCompressionDialog(null)
   }
 
-  const handleIncomingImageFiles = useCallback(async (files: File[], source: IncomingImageSource) => {
+  const handleIncomingImageFiles = useCallback(async (files: File[], source: IncomingImageSource, expectedToken = contextRef.current.operationToken) => {
     void source
     for (const file of files) {
+      if (!isCurrentOperation(expectedToken)) return
       if (!file.type.startsWith('image/')) {
-        setMessage({ kind: 'error', text: t('assets.notImage') })
+        setMessageForOperation(expectedToken, { kind: 'error', text: t('assets.notImage') })
         continue
       }
 
@@ -298,37 +354,40 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
       if (file.size > IMAGE_COMPRESSION_THRESHOLD_BYTES) {
         if (!isCompressibleImage(file)) {
           uploadNote = t('assets.compressionNotSupported')
-          setMessage({ kind: 'info', text: uploadNote })
+          setMessageForOperation(expectedToken, { kind: 'info', text: uploadNote })
         } else {
-          const decision = await askCompressionDecision(file)
+          const decision = await askCompressionDecision(file, expectedToken)
+          if (!isCurrentOperation(expectedToken)) return
           if (decision === 'cancel') continue
           if (decision === 'compress') {
             try {
-              setCompressionDialog({ file, busy: true, busyLabel: t('assets.compressing') })
-              setMessage({ kind: 'info', text: t('assets.compressing') })
+              setCompressionDialog({ operationToken: expectedToken, file, busy: true, busyLabel: t('assets.compressing') })
+              setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.compressing') })
               const result = await compressImageToWebp(file)
+              if (!isCurrentOperation(expectedToken)) return
               if (result.compressedSize >= result.originalSize) {
                 uploadNote = t('assets.compressionNotUseful')
-                setMessage({ kind: 'info', text: uploadNote })
+                setMessageForOperation(expectedToken, { kind: 'info', text: uploadNote })
               } else {
                 uploadFile = result.file
                 compressed = true
               }
             } catch (error) {
-              setMessage({ kind: 'error', text: `${t('assets.compressionFailed')}: ${error instanceof Error ? error.message : 'Unknown error'}` })
-              setCompressionDialog(null)
+              setMessageForOperation(expectedToken, { kind: 'error', text: `${t('assets.compressionFailed')}: ${error instanceof Error ? error.message : 'Unknown error'}` })
+              if (isCurrentOperation(expectedToken)) setCompressionDialog(null)
               continue
             } finally {
-              setCompressionDialog(null)
+              if (isCurrentOperation(expectedToken)) setCompressionDialog(null)
             }
           }
         }
       }
 
       try {
-        setMessage({ kind: 'info', text: t('assets.uploading') })
-        const asset = await upload(uploadFile)
-        setMessage({
+        setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.uploading') })
+        const asset = await upload(uploadFile, undefined, expectedToken)
+        if (!asset || !isCurrentOperation(expectedToken)) return
+        setMessageForOperation(expectedToken, {
           kind: 'success',
           text: `${uploadNote ? `${uploadNote} ` : ''}${t('assets.uploadSuccessDetail', {
             filename: asset.filename,
@@ -338,73 +397,82 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
           })}`,
         })
       } catch (error) {
-        setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' })
+        setMessageForOperation(expectedToken, { kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' })
       }
     }
-  }, [askCompressionDecision, t, upload])
+  }, [askCompressionDecision, isCurrentOperation, setMessageForOperation, t, upload])
 
   useImperativeHandle(ref, () => ({ handleIncomingImageFiles }), [handleIncomingImageFiles])
 
   const uploadFromClipboard = async () => {
+    const expectedToken = contextRef.current.operationToken
     try {
       const files = await readImagesFromClipboard()
+      if (!isCurrentOperation(expectedToken)) return
       if (files.length === 0) {
-        setMessage({ kind: 'error', text: t('assets.clipboardNoImage') })
+        setMessageForOperation(expectedToken, { kind: 'error', text: t('assets.clipboardNoImage') })
         return
       }
-      await handleIncomingImageFiles(files, 'clipboard-button')
+      await handleIncomingImageFiles(files, 'clipboard-button', expectedToken)
     } catch (error) {
       const text = error instanceof Error && error.message === 'CLIPBOARD_READ_UNSUPPORTED'
         ? t('assets.clipboardUnsupported')
         : t('assets.clipboardReadFailed')
-      setMessage({ kind: 'error', text })
+      setMessageForOperation(expectedToken, { kind: 'error', text })
     }
   }
 
   const removeTemp = (asset: DraftAsset) => {
+    const expectedKey = contextRef.current.operationToken
     setBusyKey(asset.key)
     void sendJson<{ deleted: boolean }>(`/assets?key=${encodeURIComponent(asset.key)}`, 'DELETE')
       .then(() => {
-        onAssetsChange(assets.filter((item) => item.key !== asset.key))
-        setMessage({ kind: 'success', text: t('assets.deleted') })
+        if (!isCurrentOperation(expectedKey)) return
+        contextRef.current.onAssetsChange(contextRef.current.assets.filter((item) => item.key !== asset.key))
+        setMessageForOperation(expectedKey, { kind: 'success', text: t('assets.deleted') })
       })
-      .catch((error: unknown) => setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' }))
-      .finally(() => setBusyKey(null))
+      .catch((error: unknown) => setMessageForOperation(expectedKey, { kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' }))
+      .finally(() => { if (isCurrentOperation(expectedKey)) setBusyKey(null) })
   }
 
   const compressTemp = async (asset: DraftAsset) => {
+    const expectedKey = contextRef.current.operationToken
     setBusyKey(asset.key)
     try {
       if (!asset.contentType.startsWith('image/')) {
-        setMessage({ kind: 'error', text: t('assets.notImage') })
+        setMessageForOperation(expectedKey, { kind: 'error', text: t('assets.notImage') })
         return
       }
       const response = await fetch(buildApiUrl(`/assets/blob?key=${encodeURIComponent(asset.key)}`), { credentials: 'include' })
+      if (!isCurrentOperation(expectedKey)) return
       if (!response.ok) throw new Error(`Failed to read cached image: ${response.status}`)
       const blob = await response.blob()
+      if (!isCurrentOperation(expectedKey)) return
       const file = new File([blob], asset.filename, { type: asset.contentType || blob.type || 'application/octet-stream' })
       if (!isCompressibleImage(file)) {
-        setMessage({ kind: 'info', text: t('assets.compressionNotSupported') })
+        setMessageForOperation(expectedKey, { kind: 'info', text: t('assets.compressionNotSupported') })
         return
       }
 
-      setMessage({ kind: 'info', text: t('assets.compressing') })
+      setMessageForOperation(expectedKey, { kind: 'info', text: t('assets.compressing') })
       const result = await compressImageToWebp(file)
+      if (!isCurrentOperation(expectedKey)) return
       if (result.compressedSize >= result.originalSize) {
-        setMessage({ kind: 'info', text: t('assets.compressionNotUseful') })
+        setMessageForOperation(expectedKey, { kind: 'info', text: t('assets.compressionNotUseful') })
         return
       }
 
-      setMessage({ kind: 'info', text: t('assets.uploading') })
-      const nextAsset = await upload(result.file, { insertMarkdown: false })
+      setMessageForOperation(expectedKey, { kind: 'info', text: t('assets.uploading') })
+      const nextAsset = await upload(result.file, { insertMarkdown: false }, expectedKey)
+      if (!nextAsset || !isCurrentOperation(expectedKey)) return
       if (nextAsset.markdownPath !== asset.markdownPath || nextAsset.filename !== asset.filename) {
-        onMarkdownPathReplace?.(asset.markdownPath, nextAsset.markdownPath, asset.filename, nextAsset.filename)
+        contextRef.current.onMarkdownPathReplace?.(asset.markdownPath, nextAsset.markdownPath, asset.filename, nextAsset.filename)
       }
       if (nextAsset.key !== asset.key) {
         await sendJson<{ deleted: boolean }>(`/assets?key=${encodeURIComponent(asset.key)}`, 'DELETE')
-        await refresh(nextAsset.draftId)
+        await refresh(nextAsset.draftId, expectedKey)
       }
-      setMessage({
+      setMessageForOperation(expectedKey, {
         kind: 'success',
         text: t('assets.compressCacheSuccess', {
           filename: nextAsset.filename,
@@ -413,26 +481,28 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
         }),
       })
     } catch (error) {
-      setMessage({ kind: 'error', text: `${t('assets.compressionFailed')}: ${error instanceof Error ? error.message : 'Unknown error'}` })
+      setMessageForOperation(expectedKey, { kind: 'error', text: `${t('assets.compressionFailed')}: ${error instanceof Error ? error.message : 'Unknown error'}` })
     } finally {
-      setBusyKey(null)
+      if (isCurrentOperation(expectedKey)) setBusyKey(null)
     }
   }
 
   const renameTemp = (asset: DraftAsset, filename: string) => {
     if (assets.some((item) => item.key !== asset.key && item.filename === filename.trim())) {
-      setMessage({ kind: 'error', text: t('assets.filenameDuplicate') })
+      setMessageForOperation(operationToken, { kind: 'error', text: t('assets.filenameDuplicate') })
       return
     }
+    const expectedKey = contextRef.current.operationToken
     setBusyKey(asset.key)
     void sendJson<RenameDraftAssetResponse>('/assets/rename', 'POST', { key: asset.key, filename })
       .then((response) => {
-        onAssetsChange(response.manifest.assets)
-        onMarkdownPathReplace?.(asset.markdownPath, response.asset.markdownPath, asset.filename, response.asset.filename)
-        setMessage({ kind: 'success', text: t('assets.renameSuccess') })
+        if (!isCurrentOperation(expectedKey)) return
+        contextRef.current.onAssetsChange(response.manifest.assets)
+        contextRef.current.onMarkdownPathReplace?.(asset.markdownPath, response.asset.markdownPath, asset.filename, response.asset.filename)
+        setMessageForOperation(expectedKey, { kind: 'success', text: t('assets.renameSuccess') })
       })
-      .catch((error: unknown) => setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' }))
-      .finally(() => setBusyKey(null))
+      .catch((error: unknown) => setMessageForOperation(expectedKey, { kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' }))
+      .finally(() => { if (isCurrentOperation(expectedKey)) setBusyKey(null) })
   }
 
   const assetKey = (asset: ImageWarehouseSourceAsset | (DraftAsset & { kind: 'temp' })) => asset.kind === 'source' ? asset.repoPath : asset.key
@@ -451,7 +521,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
 
   const copyPath = (path: string) => {
     void navigator.clipboard?.writeText(path)
-    setMessage({ kind: 'success', text: t('assets.pathCopied') })
+    setMessageForOperation(operationToken, { kind: 'success', text: t('assets.pathCopied') })
   }
 
   const openPreview = (asset: ImageWarehouseSourceAsset | (DraftAsset & { kind: 'temp' })) => {
@@ -491,9 +561,9 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
           })
         }}
       />
-      {message ? (
-        <div className={mergeClasses(styles.message, message.kind === 'success' ? styles.successMessage : message.kind === 'error' ? styles.errorMessage : undefined)}>
-          <Text>{message.text}</Text>
+      {visibleMessage ? (
+        <div className={mergeClasses(styles.message, visibleMessage.kind === 'success' ? styles.successMessage : visibleMessage.kind === 'error' ? styles.errorMessage : undefined)}>
+          <Text>{visibleMessage.text}</Text>
         </div>
       ) : null}
       <ul className={styles.assetList}>
@@ -565,10 +635,10 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
         />
       ) : null}
       <ImageCompressionDialog
-        open={Boolean(compressionDialog)}
-        file={compressionDialog?.file ?? null}
-        busy={compressionDialog?.busy}
-        busyLabel={compressionDialog?.busyLabel}
+        open={Boolean(visibleCompressionDialog)}
+        file={visibleCompressionDialog?.file ?? null}
+        busy={visibleCompressionDialog?.busy}
+        busyLabel={visibleCompressionDialog?.busyLabel}
         onCompress={() => resolveCompressionDecision('compress')}
         onUploadOriginal={() => resolveCompressionDecision('original')}
         onCancel={() => resolveCompressionDecision('cancel')}

@@ -664,6 +664,7 @@ export function DraftEditorPage() {
         </Field>
         <MarkdownAssetPanel
           ref={assetPanelRef}
+          documentKey={editorDocumentKeyRef.current || state.draft.id || state.baseRelativeId || 'draft:new'}
           relativeId={state.draft.relativeId}
           draftId={state.draft.id}
           assets={state.assets}

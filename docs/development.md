@@ -160,9 +160,9 @@ KV 保存：
 - `MarkdownEditor` 保留一个 CodeMirror `EditorView` / `EditorState`，用 `Compartment` 更新模式、主题和发布期间的只读状态。只有 `documentKey` 变化或真正重置文档时才重建实例。
 - Live 模式通过 `src/editor/markdownModes.ts` 把 Draftly 3.0.1 作为扩展接入。插件由编辑器会话工厂创建；`TablePlugin` 保留解析、装饰和显式命令，但禁用会自动规范化文档的视图生命周期回调。
 - CodeMirror basic setup 独占 history 和默认按键；应用快捷键使用最高优先级。Draftly 的 Markdown keymap、HTML 补全和粘贴 URL 转链接仍由其 Markdown 支持提供。
-- Live 图片与链接使用 Lezer 节点和应用资源解析器；不安全或无法解析的地址保留为可编辑源码。Front Matter 只在文档开头且 YAML 有效时折叠为摘要，点击可回到原文；Redefine 的 `{% notel ... %}` 通过受限解析器渲染，未知 Tag 保留源码。
+- Live 图片与链接使用 Lezer 节点和应用资源解析器；不安全或无法解析的地址保留为可编辑源码。Front Matter 只在文档开头且 YAML 有效时折叠为摘要，显示 `title`、`date`、`updated`、`tags`、`categories` 和 `published`，点击可回到原文；Redefine 的 `{% notel ... %}` 通过受限解析器渲染，未知 Tag 保留源码。
 - 数学和 Mermaid 插件按文档内容动态加载，不重建 EditorView。编辑器 Mermaid、完整预览和发布检查共用 `src/lib/mermaidService.ts` 的串行初始化、严格安全配置和缓存。文档发布校验独立于可见预览，并与实际提交版本对应；预览渲染错误单独报告。
-- `MarkdownPreview` 保留 markdown-it、KaTeX、脚注、缩写、定义列表、上/下标和高亮插件。完整预览和自定义 Tag 最终都经过 `src/lib/markdownSanitizer.ts` 的 DOMPurify 清理；Mermaid SVG 也经过 SVG sanitizer。尚未实现 Draftly 原位渲染的扩展语法仍由源码和完整预览保留。
+- `src/lib/markdownRenderer.ts` 集中配置 markdown-it、KaTeX、脚注、缩写、定义列表、上/下标、高亮和 Hexo Tag 插件。完整预览和自定义 Tag 最终都经过 `src/lib/markdownSanitizer.ts` 的 DOMPurify 清理；本地 Blob URL 只有在应用资源解析器明确标记后才允许通过。Mermaid SVG 也经过 SVG sanitizer。尚未实现 Draftly 原位渲染的扩展语法仍由源码和完整预览保留。
 - 编辑文档按原行分隔符序列化，模式 / 主题切换不产生文档 transaction；Split 滚动同步只在 Split 模式运行，离开时取消定时器、动画帧和观察器。
 
 `src/lib/editorRecovery.ts` 管理同步快照写出回调。编辑页在离开、认证过期和动态模块加载失败时使用相同快照格式；不改变现有 localStorage 快照结构或 Worker API。
@@ -173,6 +173,7 @@ KV 保存：
 
 - 源站图片来自 `/api/posts/assets?relativeId=...`，Worker 会读取 v3 的 `post.assetIndexPath` 对应 shard；旧 v2 `post.assets` 仅作短期兼容。
 - 暂存图片来自 `/api/assets`，blob 在 R2，metadata 在 D1。
+- 异步上传、压缩、改名和删除都绑定到当前 `documentKey` 会话；切换文章后，旧请求不会更新新文章的资源或插入 Markdown。
 - 如果 Worker 配置了 `BLOG_ASSET_PUBLIC_URL`，暂存图片会带 `publicUrl`，预览和缩略图优先使用公开 R2 URL；未配置时回退到 `/api/assets/blob`。
 - 上传大图时，浏览器端可先转 WebP 并压缩。
 - 上传、粘贴、剪贴板读取共用同一套 incoming image flow。

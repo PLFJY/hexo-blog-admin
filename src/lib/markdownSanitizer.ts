@@ -1,10 +1,20 @@
 import DOMPurify from 'dompurify'
 
-const allowedMarkdownUri = /^(?:(?:https?|mailto|tel|blob):[^\s]*|data:image\/(?:avif|gif|jpeg|png|webp);base64,[a-z0-9+/]+=*|(?!(?:[a-z][a-z\d+.-]*):)[^\s]*)$/i
+const allowedMarkdownUri = /^(?:(?:https?|mailto|tel):[^\s]*|data:image\/(?:avif|gif|jpeg|png|webp);base64,[a-z0-9+/]+=*|(?!(?:[a-z][a-z\d+.-]*):)[^\s]*)$/i
 
-export function sanitizeMarkdownHtml(html: string) {
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function markdownUriPattern(trustedBlobUrls: ReadonlySet<string>) {
+  const trustedBlobAlternatives = [...trustedBlobUrls]
+    .filter((url) => /^blob:/i.test(url))
+    .map(escapeRegExp)
+  if (trustedBlobAlternatives.length === 0) return allowedMarkdownUri
+  return new RegExp(`^(?:${allowedMarkdownUri.source.slice(4, -2)}|${trustedBlobAlternatives.join('|')})$`, 'i')
+}
+
+export function sanitizeMarkdownHtml(html: string, trustedBlobUrls: ReadonlySet<string> = new Set()) {
   return DOMPurify.sanitize(html, {
-    ALLOWED_URI_REGEXP: allowedMarkdownUri,
+    ALLOWED_URI_REGEXP: markdownUriPattern(trustedBlobUrls),
     ADD_ATTR: ['target', 'rel', 'data-source-line', 'data-source-end-line', 'data-image-preview', 'data-public-url-fallback', 'data-mermaid-status', 'data-mermaid-source', 'role', 'tabindex'],
   })
 }

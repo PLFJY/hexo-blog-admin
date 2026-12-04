@@ -1,11 +1,3 @@
-import MarkdownIt from 'markdown-it'
-import markdownItAbbr from 'markdown-it-abbr'
-import markdownItDeflist from 'markdown-it-deflist'
-import markdownItFootnote from 'markdown-it-footnote'
-import markdownItKatex from 'markdown-it-katex'
-import markdownItMark from 'markdown-it-mark'
-import markdownItSub from 'markdown-it-sub'
-import markdownItSup from 'markdown-it-sup'
 import { makeStyles, tokens } from '@fluentui/react-components'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -15,8 +7,8 @@ import { extractFrontMatterTitle, stripFrontMatter } from '../shared/frontMatter
 import type { ResolvedMarkdownResourceUrl } from '../lib/markdownResource'
 import type { MermaidRenderError } from '../lib/mermaidValidation'
 import { validateAndRenderMermaid } from '../lib/mermaidService'
+import { createMarkdownRenderer, escapeHtml } from '../lib/markdownRenderer'
 import { sanitizeMarkdownHtml } from '../lib/markdownSanitizer'
-import { hexoNotelPlugin } from '../shared/hexoMarkdown'
 export type { MermaidRenderError } from '../lib/mermaidValidation'
 import { ImagePreviewDialog } from './ImagePreviewDialog'
 
@@ -276,17 +268,6 @@ const areMermaidRenderErrorsEqual = (left: MermaidRenderError[], right: MermaidR
     return error.index === other.index && error.line === other.line && error.kind === other.kind && error.message === other.message
   })
 
-const normalizeResolvedResourceUrl = (resolved: ResolvedMarkdownResourceUrl | undefined, fallback: string) => {
-  if (!resolved) return { url: fallback, publicAsset: false }
-  return typeof resolved === 'string'
-    ? { url: resolved, publicAsset: false, fallbackUrl: undefined }
-    : { url: resolved.url, publicAsset: Boolean(resolved.publicAsset), fallbackUrl: resolved.fallbackUrl }
-}
-
-const escapeHtml = (value: string) => MarkdownIt().utils.escapeHtml(value)
-const renderTokenAttrs = (attrs: [string, string][]) =>
-  attrs.map(([name, value]) => ` ${escapeHtml(name)}="${escapeHtml(value)}"`).join('')
-
 const renderMermaidErrorBlock = (
   block: HTMLElement,
   {
@@ -319,85 +300,6 @@ const renderMermaidErrorBlock = (
     </div>
     <pre class="hba-mermaid__source">${escapeHtml(source)}</pre>
   `
-}
-
-function createMarkdownRenderer(
-  resolveResourceUrl: ((src: string) => ResolvedMarkdownResourceUrl) | undefined,
-  labels: { publicAsset: string; mermaidRendering: string },
-) {
-  const md = new MarkdownIt({
-    html: true,
-    linkify: true,
-    typographer: false,
-    breaks: false,
-  })
-    .use(markdownItAbbr)
-    .use(markdownItDeflist)
-    .use(markdownItFootnote)
-    .use(markdownItKatex)
-    .use(markdownItMark)
-    .use(markdownItSub)
-    .use(markdownItSup)
-    .use(hexoNotelPlugin)
-
-  const defaultImageRenderer = md.renderer.rules.image
-  md.renderer.rules.image = (tokens, index, options, env, self) => {
-    const token = tokens[index]
-    const src = token.attrGet('src')
-    let publicAsset = false
-    if (src) {
-      const resolved = normalizeResolvedResourceUrl(resolveResourceUrl?.(src), src)
-      token.attrSet('src', resolved.url)
-      if (resolved.fallbackUrl && resolved.fallbackUrl !== resolved.url) token.attrSet('data-public-url-fallback', resolved.fallbackUrl)
-      publicAsset = resolved.publicAsset
-    }
-    token.attrSet('data-image-preview', 'true')
-    token.attrSet('role', 'button')
-    token.attrSet('tabindex', '0')
-    const imageHtml = defaultImageRenderer ? defaultImageRenderer(tokens, index, options, env, self) : self.renderToken(tokens, index, options)
-    return publicAsset
-      ? `<span class="hba-public-url-image">${imageHtml}<span class="hba-public-url-image__badge">${escapeHtml(labels.publicAsset)}</span></span>`
-      : imageHtml
-  }
-
-  const defaultFenceRenderer = md.renderer.rules.fence
-  md.renderer.rules.fence = (tokens, index, options, env, self) => {
-    const token = tokens[index]
-    const language = token.info.trim().split(/\s+/)[0]?.toLowerCase()
-    if (language !== 'mermaid') {
-      return defaultFenceRenderer ? defaultFenceRenderer(tokens, index, options, env, self) : self.renderToken(tokens, index, options)
-    }
-
-    token.attrJoin('class', 'hba-mermaid')
-    token.attrSet('data-mermaid-status', 'pending')
-    token.attrSet('data-mermaid-source', token.content)
-    const attrs = renderTokenAttrs(token.attrs ?? [])
-    return `<div${attrs}><pre class="hba-mermaid__source" hidden>${escapeHtml(token.content)}</pre><div class="hba-mermaid__placeholder">${escapeHtml(labels.mermaidRendering)}</div></div>`
-  }
-
-  const defaultLinkOpenRenderer = md.renderer.rules.link_open
-  md.renderer.rules.link_open = (tokens, index, options, env, self) => {
-    const token = tokens[index]
-    const href = token.attrGet('href')
-    if (href) token.attrSet('href', normalizeResolvedResourceUrl(resolveResourceUrl?.(href), href).url)
-    token.attrSet('target', '_blank')
-    token.attrSet('rel', 'noreferrer')
-    return defaultLinkOpenRenderer ? defaultLinkOpenRenderer(tokens, index, options, env, self) : self.renderToken(tokens, index, options)
-  }
-
-  md.core.ruler.push('source_line_attrs', (state) => {
-    const lineForRenderedLine = state.env.lineForRenderedLine as ((line: number) => number) | undefined
-    // Store source line numbers on block tokens so editor cursor movement can scroll the preview.
-    for (const token of state.tokens) {
-      if (!token.map || token.nesting === -1) continue
-      const startLine = lineForRenderedLine?.(token.map[0] + 1) ?? token.map[0] + 1
-      const endLine = lineForRenderedLine?.(token.map[1]) ?? token.map[1]
-      token.attrSet('data-source-line', String(startLine))
-      token.attrSet('data-source-end-line', String(Math.max(startLine, endLine)))
-    }
-  })
-
-  return md
 }
 
 const bodyStartLine = (markdown: string) => {
@@ -438,11 +340,13 @@ export function MarkdownPreview({
     const body = stripFrontMatter(markdown)
     const titleLineCount = title ? 2 : 0
     const startLine = bodyStartLine(markdown)
+    const trustedBlobUrls = new Set<string>()
     const rendered = renderer.render(`${title ? `# ${title}\n\n` : ''}${body}`, {
       lineForRenderedLine: (line: number) => (title && line <= titleLineCount ? 1 : line - titleLineCount + startLine - 1),
+      trustedBlobUrls,
     })
     const lineCount = sourceLineCount(markdown)
-    return `${sanitizeMarkdownHtml(rendered)}<div data-source-line="${lineCount}" data-source-end-line="${lineCount}" class="hba-source-line-sentinel"></div>`
+    return `${sanitizeMarkdownHtml(rendered, trustedBlobUrls)}<div data-source-line="${lineCount}" data-source-end-line="${lineCount}" class="hba-source-line-sentinel"></div>`
   }, [markdown, renderer])
 
   const openImagePreview = (image: HTMLImageElement) => {

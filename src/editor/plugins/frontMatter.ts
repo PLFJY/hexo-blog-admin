@@ -7,21 +7,36 @@ import { DecorationPlugin } from 'draftly/editor'
 import { resolveWidgetRange } from 'draftly/lib'
 import { isMap, parseDocument } from 'yaml'
 
-type Summary = { title: string; date: string; tags: string[] }
+type Summary = { title: string; date: string; updated: string; tags: string[]; categories: string[]; published?: boolean }
+type FrontMatterLabels = { frontMatter: string; date: string; updated: string; tags: string; categories: string; published: string; unpublished: string }
 type FrontMatterField = { decorations: DecorationSet; ranges: { from: number; to: number }[] }
+
+const defaultLabels: FrontMatterLabels = {
+  frontMatter: 'YAML front matter',
+  date: 'Date',
+  updated: 'Updated',
+  tags: 'Tags',
+  categories: 'Categories',
+  published: 'Published',
+  unpublished: 'Unpublished',
+}
 
 function parseSummary(source: string): Summary | undefined {
   const document = parseDocument(source, { uniqueKeys: true })
   if (document.errors.length || !isMap(document.contents)) return undefined
   const title = document.get('title')
-  const date = document.get('date')
-  const tags = document.toJS() as Record<string, unknown>
-  const rawTags = tags.tags
-  const tagList = Array.isArray(rawTags) ? rawTags.map(String) : typeof rawTags === 'string' ? [rawTags] : []
+  const metadata = document.toJS() as Record<string, unknown>
+  const displayValue = (value: unknown) => value instanceof Date
+    ? value.toISOString().slice(0, 10)
+    : typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : ''
+  const listValue = (value: unknown) => Array.isArray(value) ? value.map(displayValue).filter(Boolean) : displayValue(value) ? [displayValue(value)] : []
   return {
     title: typeof title === 'string' ? title : '',
-    date: typeof date === 'string' || date instanceof Date ? String(date) : '',
-    tags: tagList,
+    date: displayValue(metadata.date),
+    updated: displayValue(metadata.updated),
+    tags: listValue(metadata.tags),
+    categories: listValue(metadata.categories),
+    published: typeof metadata.published === 'boolean' ? metadata.published : undefined,
   }
 }
 
@@ -51,40 +66,54 @@ class FrontMatterWidget extends WidgetType {
   readonly summary: Summary
   readonly from: number
   readonly to: number
-  readonly label: string
+  readonly labels: FrontMatterLabels
 
-  constructor(summary: Summary, from: number, to: number, label: string) {
+  constructor(summary: Summary, from: number, to: number, labels: FrontMatterLabels) {
     super()
     this.summary = summary
     this.from = from
     this.to = to
-    this.label = label
+    this.labels = labels
   }
 
   override eq(other: FrontMatterWidget) {
-    return other.from === this.from && other.to === this.to && other.label === this.label && other.summary.title === this.summary.title && other.summary.date === this.summary.date && other.summary.tags.join('\0') === this.summary.tags.join('\0')
+    return other.from === this.from && other.to === this.to && other.labels === this.labels && other.summary.title === this.summary.title && other.summary.date === this.summary.date && other.summary.updated === this.summary.updated && other.summary.published === this.summary.published && other.summary.tags.join('\0') === this.summary.tags.join('\0') && other.summary.categories.join('\0') === this.summary.categories.join('\0')
   }
 
   toDOM(view: EditorView) {
     const panel = document.createElement('div')
     panel.className = 'cm-hexo-frontmatter'
     panel.setAttribute('role', 'group')
-    panel.setAttribute('aria-label', this.summary.title || this.label)
+    panel.setAttribute('aria-label', this.summary.title || this.labels.frontMatter)
     const title = document.createElement('strong')
     title.className = 'cm-hexo-frontmatter__title'
-    title.textContent = this.summary.title || this.label
+    title.textContent = this.summary.title || this.labels.frontMatter
     panel.appendChild(title)
     if (this.summary.date) {
       const date = document.createElement('span')
       date.className = 'cm-hexo-frontmatter__date'
-      date.textContent = this.summary.date
+      date.textContent = `${this.labels.date}: ${this.summary.date}`
       panel.appendChild(date)
     }
-    for (const tag of this.summary.tags) {
-      const chip = document.createElement('span')
-      chip.className = 'cm-hexo-frontmatter__tag'
-      chip.textContent = tag
-      panel.appendChild(chip)
+    if (this.summary.updated) {
+      const updated = document.createElement('span')
+      updated.className = 'cm-hexo-frontmatter__date'
+      updated.textContent = `${this.labels.updated}: ${this.summary.updated}`
+      panel.appendChild(updated)
+    }
+    for (const [label, values] of [[this.labels.tags, this.summary.tags], [this.labels.categories, this.summary.categories]] as const) {
+      for (const value of values) {
+        const chip = document.createElement('span')
+        chip.className = 'cm-hexo-frontmatter__tag'
+        chip.textContent = `${label}: ${value}`
+        panel.appendChild(chip)
+      }
+    }
+    if (this.summary.published !== undefined) {
+      const published = document.createElement('span')
+      published.className = 'cm-hexo-frontmatter__tag'
+      published.textContent = this.summary.published ? this.labels.published : this.labels.unpublished
+      panel.appendChild(published)
     }
     panel.addEventListener('click', (event) => {
       event.preventDefault()
@@ -106,11 +135,11 @@ export class FrontMatterPlugin extends DecorationPlugin {
   readonly version = '1.0.0'
   readonly requiredNodes = ['HexoFrontMatter'] as const
   private readonly field: StateField<FrontMatterField>
-  private readonly label: string
+  private readonly labels: FrontMatterLabels
 
-  constructor(label = 'YAML front matter') {
+  constructor(labels: FrontMatterLabels = defaultLabels) {
     super()
-    this.label = label
+    this.labels = labels
     this.field = StateField.define({
       create: (state) => this.buildField(state),
       update: (value, transaction) => {
@@ -149,7 +178,7 @@ export class FrontMatterPlugin extends DecorationPlugin {
     const ranges = blocks.map(({ from, to }) => ({ from, to }))
     const decorations = blocks.flatMap((block) => this.selectionOverlaps([block], state)
       ? []
-      : [Decoration.replace({ widget: new FrontMatterWidget(block.summary, block.from, block.to, this.label), block: true }).range(block.from, block.to)])
+      : [Decoration.replace({ widget: new FrontMatterWidget(block.summary, block.from, block.to, this.labels), block: true }).range(block.from, block.to)])
     return { decorations: Decoration.set(decorations, true), ranges }
   }
 }
