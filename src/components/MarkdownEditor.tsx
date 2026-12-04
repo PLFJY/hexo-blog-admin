@@ -33,10 +33,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppTheme } from '../app/themeContext'
+import type { DraftlyPlugin } from 'draftly/editor'
 import {
   createDraftlyPlugins,
   createFluentEditorTheme,
   createMarkdownModeExtensions,
+  type MarkdownEditorLabels,
   type MarkdownEditorMode,
   type MarkdownEditorTheme,
   type MarkdownResourceResolver,
@@ -202,6 +204,9 @@ type MarkdownEditorSession = {
   themeCompartment: Compartment
   readOnlyCompartment: Compartment
   plugins: ReturnType<typeof createDraftlyPlugins>
+  loadedOptionalPlugins: Set<string>
+  loadingOptionalPlugins: Set<string>
+  failedOptionalPlugins: Set<string>
   lineSeparator: string
   mode: MarkdownEditorMode
   theme: MarkdownEditorTheme
@@ -218,17 +223,27 @@ function createMutableResourceResolver(initialResolver?: MarkdownResourceResolve
   }
 }
 
+const readOnlyExtensions = (readOnly: boolean) => [
+  EditorState.readOnly.of(readOnly),
+  EditorView.editable.of(!readOnly),
+  EditorState.transactionFilter.of((transaction) => readOnly && transaction.docChanged ? [] : transaction),
+]
+
 const createMarkdownEditorSession = (
   value: string,
   mode: MarkdownEditorMode,
   theme: MarkdownEditorTheme,
   resolveResourceUrl: MarkdownResourceResolver,
   readOnly: boolean,
+  labels: MarkdownEditorLabels,
 ): MarkdownEditorSession => ({
   modeCompartment: new Compartment(),
   themeCompartment: new Compartment(),
   readOnlyCompartment: new Compartment(),
-  plugins: createDraftlyPlugins(resolveResourceUrl),
+  plugins: createDraftlyPlugins(resolveResourceUrl, [], labels),
+  loadedOptionalPlugins: new Set(),
+  loadingOptionalPlugins: new Set(),
+  failedOptionalPlugins: new Set(),
   lineSeparator: value.includes('\r\n') ? '\r\n' : '\n',
   mode,
   theme,
@@ -339,6 +354,14 @@ export function MarkdownEditor({
 }: MarkdownEditorProps) {
   const styles = useStyles()
   const { t } = useTranslation()
+  const editorLabels = useMemo<MarkdownEditorLabels>(() => ({
+    openLink: t('editor.openLink'),
+    linkToTemplate: t('editor.linkToTemplate'),
+    image: t('editor.image'),
+    imageNotFoundTemplate: t('editor.imageNotFoundTemplate'),
+    publicAsset: t('editor.publicAsset'),
+    frontMatter: t('editor.frontMatter'),
+  }), [t])
   const { resolvedMode } = useAppTheme()
   const editorTheme: MarkdownEditorTheme = resolvedMode
   const editorModeRef = useRef<MarkdownEditorMode>(mode)
@@ -361,8 +384,9 @@ export function MarkdownEditor({
         initialTheme,
         sessionResourceResolver.resolve,
         initialReadOnly,
+        editorLabels,
       ),
-    [sessionResourceResolver],
+    [editorLabels, sessionResourceResolver],
   )
   const [editorView, setEditorView] = useState<EditorView | null>(null)
   const [editorSeedValue, setEditorSeedValue] = useState(value)
@@ -610,7 +634,7 @@ export function MarkdownEditor({
   }, [insertCodeBlock, insertQuote, lastTextColor, wrapColorSelection, wrapSelection])
 
   const replaceSelection = useCallback((action: FormatAction, color?: string) => {
-    if (!editorView) return
+    if (!editorView || readOnlyRef.current) return
     replaceSelectionInView(editorView, action, color)
   }, [editorView, replaceSelectionInView])
 
@@ -657,10 +681,7 @@ export function MarkdownEditor({
         createMarkdownModeExtensions(editorSession.mode, editorSession.theme, editorSession.plugins),
       ),
       editorSession.themeCompartment.of(createFluentEditorTheme(editorSession.theme)),
-      editorSession.readOnlyCompartment.of([
-        EditorState.readOnly.of(editorSession.readOnly),
-        EditorView.editable.of(!editorSession.readOnly),
-      ]),
+      editorSession.readOnlyCompartment.of(readOnlyExtensions(editorSession.readOnly)),
     ],
     [editorSession, mobileSafeEditorTheme],
   )
@@ -705,10 +726,7 @@ export function MarkdownEditor({
           createMarkdownModeExtensions(nextMode, nextTheme, editorSession.plugins),
         ),
         editorSession.themeCompartment.reconfigure(createFluentEditorTheme(nextTheme)),
-        editorSession.readOnlyCompartment.reconfigure([
-          EditorState.readOnly.of(nextReadOnly),
-          EditorView.editable.of(!nextReadOnly),
-        ]),
+        editorSession.readOnlyCompartment.reconfigure(readOnlyExtensions(nextReadOnly)),
       ],
       annotations: Transaction.addToHistory.of(false),
     })
@@ -719,13 +737,70 @@ export function MarkdownEditor({
   }, [editorSession, editorView, mode, readOnly, resolveResourceUrl, resolvedMode])
 
   useEffect(() => {
+    if (!editorView || mode !== 'live' || readOnly) return
+    const source = editorView.state.doc.toString()
+    const needsMath = /(^|[^\\])\$(?!\s)(?:\\.|[^$\n])+\$(?!\$)|\\\(/m.test(source)
+    const needsMermaid = /^\s*(?:>\s*)*(?:(?:[-+*]|\d+[.)])\s+)?(?:`{3,}|~{3,})\s*mermaid(?:\s|$)/im.test(source)
+    const requests: { name: string; load: Promise<DraftlyPlugin> }[] = []
+    if (needsMath && !editorSession.loadedOptionalPlugins.has('math') && !editorSession.loadingOptionalPlugins.has('math') && !editorSession.failedOptionalPlugins.has('math')) {
+      editorSession.loadingOptionalPlugins.add('math')
+      requests.push({ name: 'math', load: import('draftly/plugins/math').then(({ MathPlugin }) => new MathPlugin()) })
+    }
+    if (needsMermaid && !editorSession.loadedOptionalPlugins.has('mermaid') && !editorSession.loadingOptionalPlugins.has('mermaid') && !editorSession.failedOptionalPlugins.has('mermaid')) {
+      editorSession.loadingOptionalPlugins.add('mermaid')
+      requests.push({ name: 'mermaid', load: import('../editor/plugins/hexoMermaid').then(({ HexoMermaidPlugin }) => new HexoMermaidPlugin({
+        renderingLabel: t('editor.mermaidRendering'),
+        syntaxErrorLabel: t('editor.mermaidSyntaxError'),
+        renderErrorLabel: t('editor.mermaidRenderError'),
+        diagramLabel: t('editor.mermaidDiagram'),
+      })) })
+    }
+    if (requests.length === 0) return
+
+    void Promise.all(requests.map(async (request) => {
+      try {
+        return { name: request.name, plugin: await request.load }
+      } catch (error) {
+        editorSession.failedOptionalPlugins.add(request.name)
+        console.error(`Unable to load Draftly ${request.name} rendering`, error)
+        return { name: request.name, plugin: undefined }
+      }
+    })).then(async (loaded) => {
+      if (composingRef.current) {
+        await new Promise<void>((resolve) => {
+          editorView.dom.addEventListener('compositionend', () => {
+            window.requestAnimationFrame(() => resolve())
+          }, { once: true })
+        })
+      }
+      if (editorViewRef.current !== editorView || activeEditorSessionRef.current !== editorSession || editorModeRef.current !== 'live') return
+      let changed = false
+      for (const item of loaded) {
+        if (!item.plugin || editorSession.loadedOptionalPlugins.has(item.name)) continue
+        editorSession.plugins.push(item.plugin)
+        editorSession.loadedOptionalPlugins.add(item.name)
+        changed = true
+      }
+      if (!changed) return
+      editorView.dispatch({
+        effects: editorSession.modeCompartment.reconfigure(
+          createMarkdownModeExtensions(editorModeRef.current, editorThemeRef.current, editorSession.plugins),
+        ),
+        annotations: Transaction.addToHistory.of(false),
+      })
+    }).finally(() => {
+      for (const request of requests) editorSession.loadingOptionalPlugins.delete(request.name)
+    })
+  }, [editorSession, editorView, mode, readOnly, t, value])
+
+  useEffect(() => {
     if (!editorView || mode === 'preview') return undefined
     const frame = window.requestAnimationFrame(() => editorView.requestMeasure())
     return () => window.cancelAnimationFrame(frame)
   }, [editorView, mode, resolvedMode])
 
   const runNativeHistory = (command: 'undo' | 'redo') => {
-    if (!editorView) return
+    if (!editorView || readOnlyRef.current) return
     editorView.focus()
     if (command === 'undo') undo(editorView)
     else redo(editorView)
@@ -807,6 +882,7 @@ export function MarkdownEditor({
   useEffect(() => {
     if (!editorView || !onPasteImages) return undefined
     const handlePaste = (event: ClipboardEvent) => {
+      if (readOnlyRef.current) return
       const files = extractImageFilesFromPasteEvent(event)
       if (files.length === 0) return
       event.preventDefault()

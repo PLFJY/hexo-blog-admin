@@ -24,6 +24,9 @@ export function AuthGate() {
 
   useEffect(() => {
     queueMicrotask(load)
+    const authExpired = () => setState({ status: 'ready', authenticated: false })
+    window.addEventListener('hba:auth-expired', authExpired)
+    return () => window.removeEventListener('hba:auth-expired', authExpired)
   }, [])
 
   if (state.status === 'loading') return <LoadingState />

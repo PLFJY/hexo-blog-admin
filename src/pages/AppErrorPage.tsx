@@ -1,7 +1,10 @@
 import { Button, Text, Title2, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowClockwiseRegular } from '@fluentui/react-icons'
+import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isRouteErrorResponse, useRouteError } from 'react-router'
+import { isRouteErrorResponse, useRevalidator, useRouteError } from 'react-router'
+import { flushEditorSnapshots } from '../lib/editorRecovery'
+import { isHotUpdateRecoveryPending, subscribeHotUpdateRecovery } from '../lib/hotUpdateRecovery'
 
 const useStyles = makeStyles({
   root: {
@@ -40,6 +43,8 @@ export function AppErrorPage() {
   const styles = useStyles()
   const error = useRouteError()
   const { t } = useTranslation()
+  const revalidator = useRevalidator()
+  const updatePending = useSyncExternalStore(subscribeHotUpdateRecovery, isHotUpdateRecoveryPending, () => false)
   const message = getErrorMessage(error)
 
   return (
@@ -47,8 +52,16 @@ export function AppErrorPage() {
       <section className={styles.panel}>
         <Title2>{t('states.error')}</Title2>
         {message ? <Text>{message}</Text> : null}
-        <Button appearance="primary" icon={<ArrowClockwiseRegular />} onClick={() => window.location.reload()}>
-          {t('actions.retry')}
+        {updatePending ? <Text>{t('states.updatedApp')}</Text> : null}
+        <Button appearance="primary" icon={<ArrowClockwiseRegular />} onClick={() => {
+          if (updatePending) {
+            flushEditorSnapshots()
+            window.location.reload()
+          } else {
+            revalidator.revalidate()
+          }
+        }}>
+          {updatePending ? t('actions.refresh') : t('actions.retry')}
         </Button>
       </section>
     </main>

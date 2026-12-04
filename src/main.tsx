@@ -5,6 +5,9 @@ import { AppThemeProvider } from './app/ThemeProvider'
 import './i18n'
 import { router } from './routes'
 import './styles/global.css'
+import { installHotUpdateRecovery } from './lib/hotUpdateRecovery'
+
+installHotUpdateRecovery()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

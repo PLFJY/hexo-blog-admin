@@ -58,6 +58,7 @@ pnpm dev
 ```bash
 pnpm typecheck
 pnpm lint
+pnpm test
 pnpm build
 ```
 
@@ -150,7 +151,7 @@ KV 保存：
 - `getJson<T>()`：自动带 `credentials: include`，解析 JSON 或文本错误。
 - `sendJson<T>()`：封装 POST/PUT/DELETE JSON 请求。
 
-401 响应会触发页面刷新，让 `AuthGate` 重新判断登录态。
+401 响应会先同步写出编辑器快照，再通知 `AuthGate` 跳转登录页。Vite 动态 chunk 加载失败时也会先保存快照，并由错误页提供用户主动恢复入口；应用不会自动刷新带有未保存内容的页面。
 
 ### Markdown 编辑工作区
 
@@ -159,9 +160,12 @@ KV 保存：
 - `MarkdownEditor` 保留一个 CodeMirror `EditorView` / `EditorState`，用 `Compartment` 更新模式、主题和发布期间的只读状态。只有 `documentKey` 变化或真正重置文档时才重建实例。
 - Live 模式通过 `src/editor/markdownModes.ts` 把 Draftly 3.0.1 作为扩展接入。插件由编辑器会话工厂创建；`TablePlugin` 保留解析、装饰和显式命令，但禁用会自动规范化文档的视图生命周期回调。
 - CodeMirror basic setup 独占 history 和默认按键；应用快捷键使用最高优先级。Draftly 的 Markdown keymap、HTML 补全和粘贴 URL 转链接仍由其 Markdown 支持提供。
-- Live 图片与链接由应用资源解析器处理。未能安全解析的相对路径保留为可编辑源码；HTML 继续使用 Draftly 的 DOMPurify 清理。
-- `MarkdownPreview` 使用现有 markdown-it、KaTeX 和 Mermaid 完整预览。Mermaid 发布校验由 `src/lib/mermaidValidation.ts` 对待发布正文独立解析，不依赖预览是否挂载；预览与校验均按需加载。
+- Live 图片与链接使用 Lezer 节点和应用资源解析器；不安全或无法解析的地址保留为可编辑源码。Front Matter 只在文档开头且 YAML 有效时折叠为摘要，点击可回到原文；Redefine 的 `{% notel ... %}` 通过受限解析器渲染，未知 Tag 保留源码。
+- 数学和 Mermaid 插件按文档内容动态加载，不重建 EditorView。编辑器 Mermaid、完整预览和发布检查共用 `src/lib/mermaidService.ts` 的串行初始化、严格安全配置和缓存。文档发布校验独立于可见预览，并与实际提交版本对应；预览渲染错误单独报告。
+- `MarkdownPreview` 保留 markdown-it、KaTeX、脚注、缩写、定义列表、上/下标和高亮插件。完整预览和自定义 Tag 最终都经过 `src/lib/markdownSanitizer.ts` 的 DOMPurify 清理；Mermaid SVG 也经过 SVG sanitizer。尚未实现 Draftly 原位渲染的扩展语法仍由源码和完整预览保留。
 - 编辑文档按原行分隔符序列化，模式 / 主题切换不产生文档 transaction；Split 滚动同步只在 Split 模式运行，离开时取消定时器、动画帧和观察器。
+
+`src/lib/editorRecovery.ts` 管理同步快照写出回调。编辑页在离开、认证过期和动态模块加载失败时使用相同快照格式；不改变现有 localStorage 快照结构或 Worker API。
 
 ### 图片仓
 

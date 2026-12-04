@@ -1,3 +1,5 @@
+import { flushEditorSnapshots } from './editorRecovery'
+
 export class ApiError extends Error {
   readonly status: number
   readonly payload: unknown
@@ -41,7 +43,8 @@ export async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     if (response.status === 401 && !path.includes('/auth/status')) {
-      window.location.reload()
+      flushEditorSnapshots()
+      window.dispatchEvent(new Event('hba:auth-expired'))
     }
     const message =
       typeof payload === 'object' &&

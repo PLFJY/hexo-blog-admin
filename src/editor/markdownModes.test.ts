@@ -118,6 +118,80 @@ describe('Draftly editor extensions', () => {
     expect(first[0]).not.toBe(second[0])
   })
 
+  it('renders the supported Hexo notel tag without changing its source', () => {
+    const source = '{% notel blue fa-circle-info Heads up %}\nWarning body.\n{% endnotel %}\nAfter'
+    const plugins = createDraftlyPlugins((src) => src)
+    view = new EditorView({
+      state: EditorState.create({ doc: source, selection: { anchor: source.length }, extensions: [liveMarkdown(plugins)] }),
+      parent: document.body,
+    })
+
+    expect(view.dom.querySelector('.cm-hexo-notel')).not.toBeNull()
+    expect(view.state.doc.toString()).toBe(source)
+    view.dispatch({ selection: { anchor: source.indexOf('Warning') } })
+    expect(view.state.doc.toString()).toBe(source)
+  })
+
+  it('summarizes valid Front Matter while keeping malformed YAML visible', () => {
+    const source = '---\r\ntitle: Integration\r\ntags:\r\n  - Markdown\r\n---\r\n\r\nBody'
+    const plugins = createDraftlyPlugins((src) => src)
+    view = new EditorView({
+      state: EditorState.create({ doc: source, selection: { anchor: source.replace(/\r\n/g, '\n').length }, extensions: [EditorState.lineSeparator.of('\r\n'), liveMarkdown(plugins)] }),
+      parent: document.body,
+    })
+
+    expect(view.dom.querySelector('.cm-hexo-frontmatter__title')?.textContent).toBe('Integration')
+    expect(view.dom.querySelector('.cm-hexo-frontmatter__tag')?.textContent).toBe('Markdown')
+    expect(serializeEditorDocument(view.state.doc, '\r\n')).toBe(source)
+    view.destroy()
+    view = new EditorView({
+      state: EditorState.create({ doc: '---\ntitle: [broken\n---\n\nBody', extensions: [liveMarkdown(plugins)] }),
+      parent: document.body,
+    })
+    expect(view.dom.querySelector('.cm-hexo-frontmatter')).toBeNull()
+    expect(view.state.doc.toString()).toBe('---\ntitle: [broken\n---\n\nBody')
+  })
+
+  it('renders nested link labels and reference links and images from syntax nodes', () => {
+    const source = '[**Nested** label](https://example.com/a/(b).md "title")\n\n[Reference][post]\n\n![Diagram][image]\n\n[post]: https://example.com/post/ "post"\n[image]: https://example.com/image.png'
+    const plugins = createDraftlyPlugins((src) => ({ url: src, resolved: true }))
+    view = new EditorView({
+      state: EditorState.create({ doc: source, selection: { anchor: source.length }, extensions: [liveMarkdown(plugins)] }),
+      parent: document.body,
+    })
+
+    expect(view.dom.querySelectorAll('.cm-draftly-link-open')).toHaveLength(2)
+    expect(view.dom.querySelector('.cm-draftly-link-label strong')?.textContent).toBe('Nested')
+    expect(view.dom.querySelector('.cm-draftly-image')).not.toBeNull()
+    expect(view.state.doc.toString()).toBe(source)
+  })
+
+  it('uses localized labels for editor resource widgets', () => {
+    const labels = {
+      openLink: '访问链接',
+      linkToTemplate: '链接目标：{{url}}',
+      image: '图片',
+      imageNotFoundTemplate: '图片无法加载：{{source}}',
+      publicAsset: '公开资源',
+      frontMatter: 'YAML 元信息',
+    }
+    const source = '---\ntitle: ""\n---\n\n[站点](https://example.com)\n\n![封面](https://example.com/cover.png)\n\n正文'
+    const plugins = createDraftlyPlugins((src) => ({ url: src, resolved: true, publicAsset: src.includes('cover') }), [], labels)
+    view = new EditorView({
+      state: EditorState.create({ doc: source, selection: { anchor: source.length }, extensions: [liveMarkdown(plugins)] }),
+      parent: document.body,
+    })
+
+    expect(view.dom.querySelector('.cm-draftly-link-open')?.getAttribute('aria-label')).toBe('访问链接: https://example.com')
+    expect(view.dom.querySelector('.cm-draftly-link-styled')?.getAttribute('aria-label')).toBe('链接目标：https://example.com')
+    expect(view.dom.querySelector('.cm-draftly-image-public-badge')?.textContent).toBe('公开资源')
+    const image = view.dom.querySelector<HTMLImageElement>('.cm-draftly-image')
+    image?.dispatchEvent(new Event('error'))
+    expect(view.dom.querySelector('.cm-draftly-image-error')?.textContent).toBe('图片无法加载：封面')
+    expect(view.dom.querySelector('.cm-hexo-frontmatter__title')?.textContent).toBe('YAML 元信息')
+    expect(view.state.doc.toString()).toBe(source)
+  })
+
   it('validates Mermaid fences independently of a mounted Markdown preview', async () => {
     expect(await validateMermaidMarkdown('# No chart')).toEqual([])
 

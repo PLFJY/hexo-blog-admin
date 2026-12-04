@@ -374,6 +374,7 @@ type ArticleMarkdownWorkspaceProps = {
   onPasteImages?: (files: File[]) => void;
   onSaveShortcut?: () => void;
   onMermaidRenderErrorsChange?: (errors: MermaidRenderError[]) => void;
+  onMermaidValidationErrorsChange?: (errors: MermaidRenderError[]) => void;
   documentKey?: string;
   readOnly?: boolean;
 };
@@ -723,6 +724,7 @@ export function ArticleMarkdownWorkspace({
   onPasteImages,
   onSaveShortcut,
   onMermaidRenderErrorsChange,
+  onMermaidValidationErrorsChange,
   documentKey,
   readOnly = false,
 }: ArticleMarkdownWorkspaceProps) {
@@ -742,6 +744,7 @@ export function ArticleMarkdownWorkspace({
 
   const onAssetObjectUrlsChangeRef = useRef(onAssetObjectUrlsChange);
   const onMermaidRenderErrorsChangeRef = useRef(onMermaidRenderErrorsChange);
+  const onMermaidValidationErrorsChangeRef = useRef(onMermaidValidationErrorsChange);
   const mermaidValidationRunRef = useRef(0);
   const editorViewRef = useRef<EditorView | null>(null);
   const previewRootRef = useRef<HTMLDivElement | null>(null);
@@ -1774,20 +1777,25 @@ export function ArticleMarkdownWorkspace({
   }, [onMermaidRenderErrorsChange]);
 
   useEffect(() => {
+    onMermaidValidationErrorsChangeRef.current = onMermaidValidationErrorsChange;
+  }, [onMermaidValidationErrorsChange]);
+
+  useEffect(() => {
     const validationRun = ++mermaidValidationRunRef.current;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void validateMermaidMarkdown(markdown)
         .then((errors) => {
           if (!cancelled && mermaidValidationRunRef.current === validationRun) {
-            onMermaidRenderErrorsChangeRef.current?.(errors);
+            onMermaidValidationErrorsChangeRef.current?.(errors);
           }
         })
         .catch((error: unknown) => {
           if (cancelled || mermaidValidationRunRef.current !== validationRun) return;
-          onMermaidRenderErrorsChangeRef.current?.([
+          onMermaidValidationErrorsChangeRef.current?.([
             {
               index: -1,
+              kind: 'syntax',
               message: error instanceof Error ? `Mermaid 校验失败：${error.message}` : "Mermaid 校验失败",
             },
           ]);

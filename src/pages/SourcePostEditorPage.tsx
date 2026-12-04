@@ -18,6 +18,7 @@ import { ApiError, getJson, sendJson } from '../lib/apiClient'
 import { decideEditorConflict } from '../lib/editorConflict'
 import { deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from '../lib/editorSnapshot'
 import { resolveMarkdownResourceUrl } from '../lib/markdownResource'
+import { registerEditorSnapshotFlusher } from '../lib/editorRecovery'
 import { validateMermaidMarkdown } from '../lib/mermaidValidation'
 import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
@@ -120,6 +121,7 @@ type State =
       assetObjectUrls: Record<string, string>
       changingId?: boolean
       committing?: boolean
+      savingDraft?: boolean
       publishingDirectly?: boolean
       directPublishConfirmOpen?: boolean
       conflict?: {
@@ -139,12 +141,41 @@ export function SourcePostEditorPage() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const relativeId = params.get('relativeId') ?? ''
+  const activeRelativeIdRef = useRef(relativeId)
+  activeRelativeIdRef.current = relativeId
   const renamedFrom = params.get('renamedFrom') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
   const [mermaidErrors, setMermaidErrors] = useState<MermaidRenderError[]>([])
+  const [mermaidRenderErrors, setMermaidRenderErrors] = useState<MermaidRenderError[]>([])
   const markdownRef = useRef('')
   markdownRef.current = state.status === 'ready' ? state.markdown : ''
   const assetPanelRef = useRef<MarkdownAssetPanelHandle>(null)
+  const saveDraftInFlightRef = useRef(false)
+  const operationInFlightRef = useRef(false)
+  const recoverySnapshotRef = useRef<Parameters<typeof writeEditorSnapshot>[0] | null>(null)
+  recoverySnapshotRef.current = state.status === 'ready' && !state.conflict
+    ? {
+        scope: `source:${state.post.post.relativeId}`,
+        source: 'source',
+        markdown: state.markdown,
+        baseMarkdown: state.baseMarkdown,
+        baseRevision: state.baseRevision,
+      }
+    : null
+
+  useEffect(() => {
+    const flush = () => {
+    const snapshot = recoverySnapshotRef.current
+      if (!snapshot) return
+      if (snapshot.markdown === snapshot.baseMarkdown) deleteEditorSnapshot(snapshot.scope)
+      else writeEditorSnapshot(snapshot)
+    }
+    const unregister = registerEditorSnapshotFlusher(flush)
+    return () => {
+      flush()
+      unregister()
+    }
+  }, [])
 
   useEffect(() => {
     let disposed = false
@@ -163,6 +194,7 @@ export function SourcePostEditorPage() {
         getJson<PostAssetIndexResponse>(`/posts/assets?relativeId=${encodeURIComponent(relativeId)}`).catch(() => ({ relativeId, assets: [] })),
       ])
         .then(([post, publicConfig, assetResponse, sourceAssetResponse]) => {
+          if (disposed) return
           const snapshotScope = `source:${relativeId}`
           const decision = decideEditorConflict({ cloudMarkdown: post.markdown, snapshot: readEditorSnapshot(snapshotScope) })
           let markdown = post.markdown
@@ -196,6 +228,7 @@ export function SourcePostEditorPage() {
           })
         })
         .catch((error: unknown) => {
+          if (disposed) return
           if (error instanceof ApiError && error.status === 404) {
             setState({ status: 'missing', relativeId })
           } else {
@@ -210,7 +243,11 @@ export function SourcePostEditorPage() {
   }, [relativeId])
 
   useEffect(() => {
-    if (state.status !== 'ready' || state.conflict || state.savedDraft) return
+    if (state.status !== 'ready' || state.post.post.relativeId !== relativeId || state.conflict) return
+    if (state.markdown === state.baseMarkdown) {
+      deleteEditorSnapshot(`source:${relativeId}`)
+      return
+    }
     const timer = window.setTimeout(() => writeEditorSnapshot({
       scope: `source:${relativeId}`,
       source: 'source',
@@ -268,9 +305,10 @@ export function SourcePostEditorPage() {
   }
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={() => window.location.reload()} />
 
-  const setMarkdown = (markdown: string) => setState((current) => (current.status === 'ready' ? { ...current, markdown } : current))
-  const insertMarkdown = (text: string) => setState((current) => (current.status === 'ready' ? { ...current, editRequest: { id: Date.now(), kind: 'insert', text } } : current))
+  const setMarkdown = (markdown: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, markdown } : current))
+  const insertMarkdown = (text: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, editRequest: { id: Date.now(), kind: 'insert', text } } : current))
   const replaceMarkdownPath = (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => {
+    if (operationInFlightRef.current) return
     const replacements = createMarkdownAssetReplacements(oldPath, newPath, oldFilename, newFilename)
     setState((current) => (current.status === 'ready'
       ? {
@@ -281,83 +319,105 @@ export function SourcePostEditorPage() {
       : current))
   }
   const renameSourceAsset = (asset: PostAsset, filename: string) => {
-    setState({ ...state, committing: true, message: t('assets.submittingRename') })
+    if (operationInFlightRef.current || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
+    operationInFlightRef.current = true
+    const operationRelativeId = state.post.post.relativeId
+    const submittedMarkdown = markdownRef.current
+    setState((current) => current.status === 'ready' ? { ...current, committing: true, message: t('assets.submittingRename') } : current)
     void sendJson<{ commitSha: string; markdown: string; asset: PostAsset }>('/posts/asset/rename', 'POST', {
-      relativeId: state.post.post.relativeId,
+      relativeId: operationRelativeId,
       repoPath: asset.repoPath,
       filename,
-      markdown: state.markdown,
+      markdown: submittedMarkdown,
     })
-      .then((response) =>
-        setState({
-          ...state,
-          markdown: response.markdown,
-          sourceAssets: state.sourceAssets.map((item) => (item.repoPath === asset.repoPath ? response.asset : item)),
-          committing: false,
-          message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }),
-        }),
-      )
-      .catch((error: unknown) => setState({ ...state, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+        ? { ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }
+        : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+        ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
+        : current))
+      .finally(() => { operationInFlightRef.current = false })
   }
   const deleteSourceAsset = (asset: PostAsset) => {
-    setState({ ...state, committing: true, message: t('assets.submittingDelete') })
+    if (operationInFlightRef.current || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
+    operationInFlightRef.current = true
+    const operationRelativeId = state.post.post.relativeId
+    const submittedMarkdown = markdownRef.current
+    setState((current) => current.status === 'ready' ? { ...current, committing: true, message: t('assets.submittingDelete') } : current)
     void sendJson<{ commitSha: string; markdown: string }>('/posts/asset/delete', 'POST', {
-      relativeId: state.post.post.relativeId,
+      relativeId: operationRelativeId,
       repoPath: asset.repoPath,
       markdownPath: asset.markdownPath,
-      markdown: state.markdown,
+      markdown: submittedMarkdown,
     })
-      .then((response) =>
-        setState({
-          ...state,
-          markdown: response.markdown,
-          sourceAssets: state.sourceAssets.filter((item) => item.repoPath !== asset.repoPath),
-          committing: false,
-          message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }),
-        }),
-      )
-      .catch((error: unknown) => setState({ ...state, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+        ? { ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }
+        : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+        ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
+        : current))
+      .finally(() => { operationInFlightRef.current = false })
   }
   const saveAsDraft = () => {
+    if (saveDraftInFlightRef.current || operationInFlightRef.current || state.savingDraft || state.committing || state.publishingDirectly || state.changingId) return
+    saveDraftInFlightRef.current = true
+    const operationRelativeId = state.post.post.relativeId
+    const submittedMarkdown = markdownRef.current
+    const snapshotBase = state.baseMarkdown
+    const snapshotRevision = state.baseRevision
+    setState((current) => current.status === 'ready' ? { ...current, savingDraft: true, message: undefined } : current)
     void sendJson<DraftRecord>('/drafts', 'POST', {
-      relativeId: state.post.post.relativeId,
-      sourceRelativeId: state.post.post.relativeId,
-      title: extractFrontMatterTitle(state.markdown),
-      markdown: state.markdown,
+      relativeId: operationRelativeId,
+      sourceRelativeId: operationRelativeId,
+      title: extractFrontMatterTitle(submittedMarkdown),
+      markdown: submittedMarkdown,
     })
       .then((draft) => {
-        deleteEditorSnapshot(`source:${relativeId}`)
-        setState({ ...state, savedDraft: draft, message: t('drafts.saved'), assets: state.assets.map((asset) => ({ ...asset, draftId: draft.id })) })
+        saveDraftInFlightRef.current = false
+        if (activeRelativeIdRef.current !== operationRelativeId) return
+        if (markdownRef.current === submittedMarkdown) deleteEditorSnapshot(`source:${relativeId}`)
+        else writeEditorSnapshot({ scope: `source:${relativeId}`, source: 'source', markdown: markdownRef.current, baseMarkdown: snapshotBase, baseRevision: snapshotRevision })
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? { ...current, savedDraft: draft, savingDraft: false, message: t('drafts.saved'), assets: current.assets.map((asset) => ({ ...asset, draftId: draft.id })) }
+          : current)
       })
-      .catch((error: unknown) => setState({ ...state, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => {
+        saveDraftInFlightRef.current = false
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? { ...current, savingDraft: false, message: error instanceof Error ? error.message : 'Unknown error' }
+          : current)
+      })
   }
   const publishDirectly = async () => {
-    if (state.status !== 'ready' || state.publishingDirectly) return
+    if (state.status !== 'ready' || state.publishingDirectly || state.committing || state.changingId || state.savingDraft || operationInFlightRef.current || saveDraftInFlightRef.current) return
+    const operationRelativeId = state.post.post.relativeId
     const markdown = state.markdown
+    operationInFlightRef.current = true
     setState((current) => current.status === 'ready'
       ? { ...current, publishingDirectly: true, directPublishConfirmOpen: false, message: t('posts.directPublishing') }
       : current)
     try {
       const errors = await validateMermaidMarkdown(markdown)
+      if (activeRelativeIdRef.current !== operationRelativeId) return
       if (markdownRef.current !== markdown) {
-        setState((current) => current.status === 'ready'
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
           ? { ...current, publishingDirectly: false, directPublishConfirmOpen: false, message: t('posts.mermaidPublishRetry') }
           : current)
         return
       }
       setMermaidErrors(errors)
       if (errors.length > 0) {
-        setState((current) => current.status === 'ready'
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
           ? { ...current, publishingDirectly: false, directPublishConfirmOpen: false, message: t('posts.mermaidPublishBlocked') }
           : current)
         return
       }
       const response = await sendJson<PublishPostResponse>('/posts/publish', 'POST', {
-        relativeId: state.post.post.relativeId,
+        relativeId: operationRelativeId,
         markdown,
       })
-      deleteEditorSnapshot(`source:${relativeId}`)
-      setState((current) => current.status === 'ready'
+      deleteEditorSnapshot(`source:${operationRelativeId}`)
+      setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? {
             ...current,
             markdown: response.markdown,
@@ -371,7 +431,7 @@ export function SourcePostEditorPage() {
           }
         : current)
     } catch (error) {
-      setState((current) => current.status === 'ready'
+      setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? {
             ...current,
             publishingDirectly: false,
@@ -379,16 +439,27 @@ export function SourcePostEditorPage() {
             message: error instanceof Error ? error.message : 'Unknown error',
           }
         : current)
+    } finally {
+      operationInFlightRef.current = false
     }
   }
   const deletePost = () => {
+    if (operationInFlightRef.current || saveDraftInFlightRef.current || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
+    operationInFlightRef.current = true
+    const operationRelativeId = state.post.post.relativeId
     void sendJson<{ commitSha: string }>('/posts/delete', 'POST', { relativeId: state.post.post.relativeId })
       .then((response) => {
+        if (activeRelativeIdRef.current !== operationRelativeId) return
         deleteEditorSnapshot(`source:${relativeId}`)
-        setState({ ...state, message: t('posts.deleteSuccess', { commitSha: response.commitSha }) })
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? { ...current, message: t('posts.deleteSuccess', { commitSha: response.commitSha }) }
+          : current)
         navigate('/posts')
       })
-      .catch((error: unknown) => setState({ ...state, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+        ? { ...current, message: error instanceof Error ? error.message : 'Unknown error' }
+        : current))
+      .finally(() => { operationInFlightRef.current = false })
   }
   const resolveConflictWithCloud = () => {
     deleteEditorSnapshot(`source:${relativeId}`)
@@ -406,11 +477,11 @@ export function SourcePostEditorPage() {
   }
   return (
     <section className={styles.page}>
-      {mermaidErrors.length > 0 ? (
+      {mermaidErrors.length + mermaidRenderErrors.length > 0 ? (
         <section className={styles.pageBanner} role="alert" aria-live="polite">
-          <Text weight="semibold">Mermaid 流程图渲染失败</Text>
-          {mermaidErrors.map((error) => (
-            <Text key={`${error.index}-${error.line ?? 'unknown'}`}>
+          <Text weight="semibold">{t('editor.mermaidStatus')}</Text>
+          {[...mermaidErrors, ...mermaidRenderErrors].map((error, index) => (
+            <Text key={`${error.kind}-${error.index}-${error.line ?? 'unknown'}-${index}`}>
               {error.line ? `第 ${error.line} 行：` : ''}{error.message}
             </Text>
           ))}
@@ -459,12 +530,12 @@ export function SourcePostEditorPage() {
       ) : null}
       <section className={styles.card}>
         <div className={styles.row}>
-          <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId}>{t('posts.createDraft')}</Button>
+          <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>
           <Button
             appearance="primary"
             icon={<RocketRegular />}
             onClick={() => setState({ ...state, directPublishConfirmOpen: true })}
-            disabled={state.committing || state.publishingDirectly || state.changingId || mermaidErrors.length > 0}
+            disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || mermaidErrors.length > 0}
           >
             {state.publishingDirectly ? t('actions.publishing') : t('posts.directPublish')}
           </Button>
@@ -472,16 +543,32 @@ export function SourcePostEditorPage() {
           <ChangeIdDialog
             currentRelativeId={state.post.post.relativeId}
             markdown={state.markdown}
-            disabled={state.committing}
+            disabled={state.committing || state.publishingDirectly || state.savingDraft || state.changingId}
+            onStart={() => {
+              if (operationInFlightRef.current || saveDraftInFlightRef.current || state.committing || state.publishingDirectly || state.savingDraft) return false
+              operationInFlightRef.current = true
+              setState((current) => current.status === 'ready' && current.post.post.relativeId === state.post.post.relativeId
+                ? { ...current, changingId: true }
+                : current)
+              return true
+            }}
             onDone={(relativeId, markdown, commitSha) => {
-              setState({ ...state, markdown, message: t('posts.renameSuccess', { relativeId, commitSha }) })
+              operationInFlightRef.current = false
+              setState((current) => current.status === 'ready' && current.post.post.relativeId === state.post.post.relativeId
+                ? { ...current, markdown, baseMarkdown: markdown, changingId: false, message: t('posts.renameSuccess', { relativeId, commitSha }) }
+                : current)
               navigate('/posts', {
                 state: {
                   message: t('posts.renameSuccess', { relativeId, commitSha }),
                 },
               })
             }}
-            onError={(message) => setState({ ...state, message })}
+            onError={(message) => {
+              operationInFlightRef.current = false
+              setState((current) => current.status === 'ready' && current.post.post.relativeId === state.post.post.relativeId
+                ? { ...current, changingId: false, message }
+                : current)
+            }}
           />
         </div>
         <DirectPublishDialog
@@ -497,6 +584,7 @@ export function SourcePostEditorPage() {
           assets={state.assets}
           sourceAssets={state.sourceAssets}
           onAssetsChange={(assets) => setState((current) => (current.status === 'ready' ? { ...current, assets } : current))}
+          uploadDisabled={Boolean(state.savingDraft || state.committing || state.publishingDirectly || state.changingId)}
           onInsertMarkdown={insertMarkdown}
           onMarkdownPathReplace={replaceMarkdownPath}
           onSourceAssetRename={renameSourceAsset}
@@ -515,11 +603,12 @@ export function SourcePostEditorPage() {
             onEditConsumed={(id) =>
               setState((current) => (current.status === 'ready' && current.editRequest?.id === id ? { ...current, editRequest: undefined } : current))
             }
-            onPasteImages={(files) => void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste')}
+            onPasteImages={(files) => { if (!state.committing && !state.publishingDirectly && !state.savingDraft) void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste') }}
             onSaveShortcut={saveAsDraft}
-            onMermaidRenderErrorsChange={setMermaidErrors}
+            onMermaidRenderErrorsChange={setMermaidRenderErrors}
+            onMermaidValidationErrorsChange={setMermaidErrors}
             documentKey={state.post.post.relativeId}
-            readOnly={Boolean(state.publishingDirectly)}
+            readOnly={Boolean(state.publishingDirectly || state.committing || state.changingId)}
           />
         </Field>
       </section>
@@ -641,12 +730,14 @@ function ChangeIdDialog({
   currentRelativeId,
   markdown,
   disabled,
+  onStart,
   onDone,
   onError,
 }: {
   currentRelativeId: string
   markdown: string
   disabled?: boolean
+  onStart: () => boolean
   onDone: (relativeId: string, markdown: string, commitSha: string) => void
   onError: (message: string) => void
 }) {
@@ -656,6 +747,7 @@ function ChangeIdDialog({
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const submit = () => {
+    if (disabled || busy || !onStart()) return
     setBusy(true)
     void sendJson<{ commitSha: string; relativeId: string; markdown: string }>('/posts/rename', 'POST', {
       relativeId: currentRelativeId,
@@ -685,7 +777,7 @@ function ChangeIdDialog({
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={() => setOpen(false)} disabled={busy}>{t('actions.cancel')}</Button>
-              <Button appearance="primary" onClick={submit} disabled={busy || !value.trim() || value.trim() === currentRelativeId}>
+              <Button appearance="primary" onClick={submit} disabled={disabled || busy || !value.trim() || value.trim() === currentRelativeId}>
                 {busy ? t('actions.submitting') : t('actions.confirm')}
               </Button>
             </DialogActions>

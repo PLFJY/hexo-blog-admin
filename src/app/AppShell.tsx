@@ -75,7 +75,7 @@ export function AppShell() {
           <AppNav type="inline" collapsed={navCollapsed} onCollapsedChange={setNavCollapsed} />
         </aside>
         <main className={styles.main}>
-          <div key={location.key} className={styles.pageContainer}>
+          <div key={location.pathname} className={styles.pageContainer}>
             <Outlet />
           </div>
         </main>

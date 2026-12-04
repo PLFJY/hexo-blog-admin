@@ -8,11 +8,15 @@ import markdownItSub from 'markdown-it-sub'
 import markdownItSup from 'markdown-it-sup'
 import { makeStyles, tokens } from '@fluentui/react-components'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useTranslation } from 'react-i18next'
 import 'katex/dist/katex.min.css'
 import { useAppTheme } from '../app/themeContext'
 import { extractFrontMatterTitle, stripFrontMatter } from '../shared/frontMatter'
 import type { ResolvedMarkdownResourceUrl } from '../lib/markdownResource'
 import type { MermaidRenderError } from '../lib/mermaidValidation'
+import { validateAndRenderMermaid } from '../lib/mermaidService'
+import { sanitizeMarkdownHtml } from '../lib/markdownSanitizer'
+import { hexoNotelPlugin } from '../shared/hexoMarkdown'
 export type { MermaidRenderError } from '../lib/mermaidValidation'
 import { ImagePreviewDialog } from './ImagePreviewDialog'
 
@@ -224,6 +228,36 @@ const useStyles = makeStyles({
       overflow: 'hidden',
       pointerEvents: 'none',
     },
+    '& .hba-hexo-notel': {
+      margin: `${tokens.spacingVerticalM} 0`,
+      padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalL}`,
+      borderLeft: `4px solid ${tokens.colorBrandStroke1}`,
+      borderRadius: tokens.borderRadiusMedium,
+      backgroundColor: tokens.colorNeutralBackground2,
+    },
+    '& .hba-hexo-notel header': {
+      display: 'flex',
+      alignItems: 'center',
+      gap: tokens.spacingHorizontalS,
+      marginBottom: tokens.spacingVerticalS,
+    },
+    '& .hba-hexo-notel__icon': {
+      color: tokens.colorBrandForeground1,
+      fontSize: tokens.fontSizeBase300,
+    },
+    '& .hba-hexo-notel p:last-child': { marginBottom: 0 },
+    '& .hba-hexo-notel--warning': {
+      borderLeftColor: tokens.colorPaletteYellowBorder2,
+      backgroundColor: tokens.colorPaletteYellowBackground1,
+    },
+    '& .hba-hexo-notel--danger, & .hba-hexo-notel--red': {
+      borderLeftColor: tokens.colorPaletteRedBorder2,
+      backgroundColor: tokens.colorPaletteRedBackground1,
+    },
+    '& .hba-hexo-notel--success, & .hba-hexo-notel--green': {
+      borderLeftColor: tokens.colorPaletteGreenBorder2,
+      backgroundColor: tokens.colorPaletteGreenBackground1,
+    },
   },
 })
 
@@ -235,16 +269,11 @@ type MarkdownPreviewProps = {
   onMermaidRenderErrorsChange?: (errors: MermaidRenderError[]) => void
 }
 
-type MermaidRenderCacheEntry = {
-  svg: string
-  height?: number
-}
-
 const areMermaidRenderErrorsEqual = (left: MermaidRenderError[], right: MermaidRenderError[]) =>
   left.length === right.length &&
   left.every((error, index) => {
     const other = right[index]
-    return error.index === other.index && error.line === other.line && error.message === other.message
+    return error.index === other.index && error.line === other.line && error.kind === other.kind && error.message === other.message
   })
 
 const normalizeResolvedResourceUrl = (resolved: ResolvedMarkdownResourceUrl | undefined, fallback: string) => {
@@ -258,28 +287,6 @@ const escapeHtml = (value: string) => MarkdownIt().utils.escapeHtml(value)
 const renderTokenAttrs = (attrs: [string, string][]) =>
   attrs.map(([name, value]) => ` ${escapeHtml(name)}="${escapeHtml(value)}"`).join('')
 
-const hashString = (value: string) => {
-  let hash = 0
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash * 31 + value.charCodeAt(index)) | 0
-  }
-  return Math.abs(hash).toString(36)
-}
-
-const getMermaidCacheKey = (source: string, theme: string) => `${theme}:${hashString(source)}`
-
-const escapeCssIdentifier = (value: string) => {
-  if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(value)
-  return value.replace(/[^a-zA-Z0-9_-]/g, '\\$&')
-}
-
-const cleanupMermaidArtifacts = (root: HTMLElement | null, id: string) => {
-  const escapedId = escapeCssIdentifier(id)
-  document.querySelectorAll<Element>(`#${escapedId}, [id^="${escapedId}-"]`).forEach((node) => {
-    if (!root?.contains(node)) node.remove()
-  })
-}
-
 const renderMermaidErrorBlock = (
   block: HTMLElement,
   {
@@ -287,14 +294,18 @@ const renderMermaidErrorBlock = (
     line,
     title,
     message,
+    lineHint,
+    checkHint,
   }: {
     source: string
     line?: number
     title: string
     message: string
+    lineHint: string
+    checkHint: string
   },
 ) => {
-  const meta = line ? `第 ${line} 行附近` : '请检查该 Mermaid 代码块'
+  const meta = line ? lineHint.replace('{{line}}', String(line)) : checkHint
   block.dataset.mermaidSource = source
   block.dataset.mermaidStatus = 'error'
   block.innerHTML = `
@@ -310,26 +321,9 @@ const renderMermaidErrorBlock = (
   `
 }
 
-const createMermaidScratchContainer = (block: HTMLElement) => {
-  const scratch = document.createElement('div')
-  scratch.className = 'hba-mermaid__scratch'
-  scratch.setAttribute('aria-hidden', 'true')
-
-  scratch.style.position = 'absolute'
-  scratch.style.left = '-100000px'
-  scratch.style.top = '0'
-  scratch.style.width = `${Math.max(block.clientWidth, 320)}px`
-  scratch.style.pointerEvents = 'none'
-  scratch.style.visibility = 'hidden'
-  scratch.style.overflow = 'hidden'
-
-  block.appendChild(scratch)
-  return scratch
-}
-
 function createMarkdownRenderer(
   resolveResourceUrl: ((src: string) => ResolvedMarkdownResourceUrl) | undefined,
-  getCachedMermaidSvg?: (source: string) => string | undefined,
+  labels: { publicAsset: string; mermaidRendering: string },
 ) {
   const md = new MarkdownIt({
     html: true,
@@ -344,6 +338,7 @@ function createMarkdownRenderer(
     .use(markdownItMark)
     .use(markdownItSub)
     .use(markdownItSup)
+    .use(hexoNotelPlugin)
 
   const defaultImageRenderer = md.renderer.rules.image
   md.renderer.rules.image = (tokens, index, options, env, self) => {
@@ -361,7 +356,7 @@ function createMarkdownRenderer(
     token.attrSet('tabindex', '0')
     const imageHtml = defaultImageRenderer ? defaultImageRenderer(tokens, index, options, env, self) : self.renderToken(tokens, index, options)
     return publicAsset
-      ? `<span class="hba-public-url-image">${imageHtml}<span class="hba-public-url-image__badge">PUBLIC</span></span>`
+      ? `<span class="hba-public-url-image">${imageHtml}<span class="hba-public-url-image__badge">${escapeHtml(labels.publicAsset)}</span></span>`
       : imageHtml
   }
 
@@ -373,18 +368,11 @@ function createMarkdownRenderer(
       return defaultFenceRenderer ? defaultFenceRenderer(tokens, index, options, env, self) : self.renderToken(tokens, index, options)
     }
 
-    const cachedSvg = getCachedMermaidSvg?.(token.content)
-    if (cachedSvg) {
-      token.attrJoin('class', 'hba-mermaid')
-      token.attrSet('data-mermaid-status', 'rendered')
-      const attrs = renderTokenAttrs(token.attrs ?? [])
-      return `<div${attrs}>${cachedSvg}</div>`
-    }
-
     token.attrJoin('class', 'hba-mermaid')
     token.attrSet('data-mermaid-status', 'pending')
+    token.attrSet('data-mermaid-source', token.content)
     const attrs = renderTokenAttrs(token.attrs ?? [])
-    return `<div${attrs}><pre class="hba-mermaid__source" hidden>${escapeHtml(token.content)}</pre><div class="hba-mermaid__placeholder">Rendering Mermaid diagram...</div></div>`
+    return `<div${attrs}><pre class="hba-mermaid__source" hidden>${escapeHtml(token.content)}</pre><div class="hba-mermaid__placeholder">${escapeHtml(labels.mermaidRendering)}</div></div>`
   }
 
   const defaultLinkOpenRenderer = md.renderer.rules.link_open
@@ -431,6 +419,7 @@ export function MarkdownPreview({
   onMermaidRenderErrorsChange,
 }: MarkdownPreviewProps) {
   const styles = useStyles()
+  const { t } = useTranslation()
   const { resolvedMode } = useAppTheme()
   const rootRef = useRef<HTMLDivElement>(null)
   const [imagePreview, setImagePreview] = useState<{ src: string; fallbackSrc?: string; alt: string } | null>(null)
@@ -439,16 +428,11 @@ export function MarkdownPreview({
   const onMermaidRenderErrorsChangeRef = useRef(onMermaidRenderErrorsChange)
   const lastMermaidRenderErrorsRef = useRef<MermaidRenderError[]>([])
   const mermaidRenderRunRef = useRef(0)
-  const mermaidRenderCache = useMemo(() => new Map<string, MermaidRenderCacheEntry>(), [])
   const mermaidTheme = resolvedMode === 'dark' ? 'dark' : 'default'
-  const renderer = useMemo(
-    () =>
-      createMarkdownRenderer(resolveResourceUrl, (source) => {
-        const cacheKey = getMermaidCacheKey(source, mermaidTheme)
-        return mermaidRenderCache.get(cacheKey)?.svg
-      }),
-    [mermaidRenderCache, resolveResourceUrl, mermaidTheme],
-  )
+  const renderer = useMemo(() => createMarkdownRenderer(resolveResourceUrl, {
+    publicAsset: t('editor.publicAsset'),
+    mermaidRendering: t('editor.mermaidRendering'),
+  }), [resolveResourceUrl, t])
   const html = useMemo(() => {
     const title = extractFrontMatterTitle(markdown)
     const body = stripFrontMatter(markdown)
@@ -458,7 +442,7 @@ export function MarkdownPreview({
       lineForRenderedLine: (line: number) => (title && line <= titleLineCount ? 1 : line - titleLineCount + startLine - 1),
     })
     const lineCount = sourceLineCount(markdown)
-    return `${rendered}<div data-source-line="${lineCount}" data-source-end-line="${lineCount}" class="hba-source-line-sentinel"></div>`
+    return `${sanitizeMarkdownHtml(rendered)}<div data-source-line="${lineCount}" data-source-end-line="${lineCount}" class="hba-source-line-sentinel"></div>`
   }, [markdown, renderer])
 
   const openImagePreview = (image: HTMLImageElement) => {
@@ -538,18 +522,6 @@ export function MarkdownPreview({
       })
     }
     const renderMermaidBlocks = async () => {
-      const mermaid = (await import('mermaid')).default
-      if (cancelled || mermaidRenderRunRef.current !== renderRun) return
-
-      const mermaidConfig = {
-        startOnLoad: false,
-        securityLevel: 'strict',
-        theme: mermaidTheme,
-        suppressErrorRendering: true,
-      } satisfies Parameters<typeof mermaid.initialize>[0] & { suppressErrorRendering: boolean }
-
-      mermaid.initialize(mermaidConfig)
-
       const currentElement = rootRef.current
       if (!currentElement) return
       const blocks = Array.from(
@@ -568,84 +540,24 @@ export function MarkdownPreview({
 
         const line = Number.isFinite(Number(block.dataset.sourceLine)) ? Number(block.dataset.sourceLine) : undefined
 
-        const cacheKey = getMermaidCacheKey(source, mermaidTheme)
-        const cached = mermaidRenderCache.get(cacheKey)
-        if (cached) {
-          block.dataset.mermaidSource = source
-          block.innerHTML = cached.svg
-          block.dataset.mermaidStatus = 'rendered'
-          continue
-        }
-
-        let parsed: boolean
-
-        try {
-          parsed = Boolean(await mermaid.parse(source, { suppressErrors: true }))
-        } catch (error) {
-          if (cancelled || mermaidRenderRunRef.current !== renderRun || !block.isConnected) return
-          const message = error instanceof Error ? error.message : 'Mermaid 语法错误'
+        const result = await validateAndRenderMermaid(source, mermaidTheme)
+        if (cancelled || mermaidRenderRunRef.current !== renderRun || !block.isConnected) return
+        if (result.failure) {
+          const title = result.failure.kind === 'syntax' ? t('editor.mermaidSyntaxError') : t('editor.mermaidRenderError')
           renderMermaidErrorBlock(block, {
             source,
             line,
-            title: 'Mermaid 语法错误',
-            message,
+            title,
+            message: result.failure.message,
+            lineHint: t('editor.mermaidLineHint'),
+            checkHint: t('editor.mermaidCheckHint'),
           })
-          errors.push({
-            index,
-            line,
-            message,
-          })
+          errors.push({ index, line, ...result.failure })
           continue
         }
-
-        if (!parsed) {
-          const message = 'Mermaid 语法错误'
-          renderMermaidErrorBlock(block, {
-            source,
-            line,
-            title: 'Mermaid 语法错误',
-            message,
-          })
-          errors.push({ index, line, message })
-          continue
-        }
-
-        const id = `hba-mermaid-${renderRun}-${index}`
-        const renderContainer = createMermaidScratchContainer(block)
-
-        try {
-          const { svg, bindFunctions } = await mermaid.render(id, source, renderContainer)
-          if (cancelled || mermaidRenderRunRef.current !== renderRun || !block.isConnected) return
-          block.dataset.mermaidSource = source
-          block.innerHTML = svg
-          mermaidRenderCache.set(cacheKey, {
-            svg,
-            height: block.offsetHeight,
-          })
-          if (mermaidRenderCache.size > 50) {
-            const oldestKey = mermaidRenderCache.keys().next().value
-            if (oldestKey) mermaidRenderCache.delete(oldestKey)
-          }
-          block.dataset.mermaidStatus = 'rendered'
-          bindFunctions?.(block)
-        } catch (error) {
-          if (cancelled || mermaidRenderRunRef.current !== renderRun || !block.isConnected) return
-          const message = error instanceof Error ? error.message : 'Mermaid 渲染失败'
-          renderMermaidErrorBlock(block, {
-            source,
-            line,
-            title: 'Mermaid 渲染失败',
-            message,
-          })
-          errors.push({
-            index,
-            line,
-            message,
-          })
-        } finally {
-          renderContainer.remove()
-          cleanupMermaidArtifacts(rootRef.current, id)
-        }
+        block.dataset.mermaidSource = source
+        block.innerHTML = result.svg
+        block.dataset.mermaidStatus = 'rendered'
       }
 
       if (!cancelled && mermaidRenderRunRef.current === renderRun) {
@@ -663,7 +575,7 @@ export function MarkdownPreview({
       if (frame !== undefined) window.cancelAnimationFrame(frame)
       if (settleFrame !== undefined) window.cancelAnimationFrame(settleFrame)
     }
-  }, [html, mermaidRenderCache, mermaidTheme])
+  }, [html, mermaidTheme, t])
 
   useEffect(() => {
     const element = rootRef.current

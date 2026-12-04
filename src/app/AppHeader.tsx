@@ -1,7 +1,9 @@
 import { Button, Text, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowExitRegular, NavigationRegular } from '@fluentui/react-icons'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router'
 import { sendJson } from '../lib/apiClient'
+import { flushEditorSnapshots } from '../lib/editorRecovery'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { ThemeSwitcher } from './ThemeSwitcher'
 
@@ -41,11 +43,11 @@ type AppHeaderProps = {
 export function AppHeader({ onOpenMenu }: AppHeaderProps) {
   const styles = useStyles()
   const { t } = useTranslation()
+  const navigate = useNavigate()
 
   const logout = () => {
-    void sendJson('/auth/logout', 'POST', {}).finally(() => {
-      window.location.reload()
-    })
+    flushEditorSnapshots()
+    void sendJson('/auth/logout', 'POST', {}).catch(() => undefined).finally(() => navigate('/login', { replace: true }))
   }
 
   return (
