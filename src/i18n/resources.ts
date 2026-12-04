@@ -101,6 +101,8 @@ export const resources = {
         confirmDirectPublish: '确认发布',
         directPublishing: '正在直接发布…',
         directPublishSuccess: '直接发布成功：{{commitSha}}',
+        mermaidPublishBlocked: 'Mermaid 图表语法无效，请修复后再发布。',
+        mermaidPublishRetry: '校验期间文章内容已变化，请重新确认发布。',
         publishSavedDraft: '直接发布',
         postNotFoundTitle: '文章未找到',
         postNotFoundDescription: '该文章可能已被删除或重命名，但索引尚未更新。',
@@ -481,6 +483,7 @@ export const resources = {
         conflictDetected: '检测到浏览器本地缓存和云端版本都发生了变化。',
       },
       editor: {
+        mode: { label: '编辑模式', live: '实时渲染', source: '源码', split: '分栏', preview: '预览' },
         undo: '撤销',
         redo: '重做',
         bold: '加粗',
@@ -603,6 +606,8 @@ export const resources = {
         confirmDirectPublish: 'Confirm publish',
         directPublishing: 'Publishing directly...',
         directPublishSuccess: 'Published directly: {{commitSha}}',
+        mermaidPublishBlocked: 'A Mermaid diagram is invalid. Fix it before publishing.',
+        mermaidPublishRetry: 'The article changed during validation. Review and publish again.',
         publishSavedDraft: 'Publish now',
         postNotFoundTitle: 'Post Not Found',
         postNotFoundDescription: 'This post might have been deleted or renamed, but the index is not yet updated.',
@@ -983,6 +988,7 @@ export const resources = {
         conflictDetected: 'Both browser local cache and cloud version changed.',
       },
       editor: {
+        mode: { label: 'Editor mode', live: 'Live Preview', source: 'Source', split: 'Split View', preview: 'Preview' },
         undo: 'Undo',
         redo: 'Redo',
         bold: 'Bold',

@@ -17,6 +17,9 @@ export type ResolvedMarkdownResourceUrl = string | {
   url: string
   publicAsset?: boolean
   fallbackUrl?: string
+  resolved?: boolean
+  trustedLocalUrl?: boolean
+  trustedFallbackUrl?: boolean
 }
 
 const isSpecialUrl = (src: string) =>
@@ -62,31 +65,45 @@ export function resolveMarkdownResourceUrl({
   const trimmed = src.trim()
   const cached = assets.find((asset) => asset.markdownPath === trimmed)
   if (cached) {
-    const fallbackUrl = assetObjectUrls[cached.key] ?? buildApiUrl(`/assets/blob?key=${encodeURIComponent(cached.key)}`)
+    const objectUrl = assetObjectUrls[cached.key]
+    const fallbackUrl = objectUrl ?? buildApiUrl(`/assets/blob?key=${encodeURIComponent(cached.key)}`)
     if (cached.publicUrl) {
       return {
         url: cached.publicUrl,
         publicAsset: debugPublicUrl,
         fallbackUrl,
+        resolved: true,
+        trustedFallbackUrl: Boolean(objectUrl),
       }
     }
-    return fallbackUrl
+    return objectUrl
+      ? { url: objectUrl, resolved: true, trustedLocalUrl: true }
+      : { url: fallbackUrl, resolved: true }
   }
   const sourceAsset = sourceAssets.find((asset) => asset.markdownPath === trimmed)
   if (sourceAsset) {
-    return sourceAsset.publicUrl ?? buildApiUrl(`/posts/asset/blob?repoPath=${encodeURIComponent(sourceAsset.repoPath)}`)
+    return {
+      url: sourceAsset.publicUrl ?? buildApiUrl(`/posts/asset/blob?repoPath=${encodeURIComponent(sourceAsset.repoPath)}`),
+      resolved: true,
+    }
   }
   if (isSpecialUrl(trimmed)) {
     const fallbackUrl = buildConfiguredAssetFallbackUrl(publicConfig, trimmed)
     return isConfiguredAssetPublicUrl(publicConfig, trimmed)
-      ? { url: trimmed, publicAsset: debugPublicUrl, fallbackUrl }
+      ? { url: trimmed, publicAsset: debugPublicUrl, fallbackUrl, resolved: true }
       : trimmed
   }
   if (!publicConfig?.BLOG_PUBLIC_URL || !relativeId) return trimmed
 
   if (trimmed.startsWith('/')) {
-    return `${publicConfig.BLOG_PUBLIC_URL.replace(/\/+$/g, '')}${trimmed}`
+    return {
+      url: `${publicConfig.BLOG_PUBLIC_URL.replace(/\/+$/g, '')}${trimmed}`,
+      resolved: true,
+    }
   }
 
-  return new URL(trimmed, articleFolderPublicBase(publicConfig.BLOG_PUBLIC_URL, relativeId)).toString()
+  return {
+    url: new URL(trimmed, articleFolderPublicBase(publicConfig.BLOG_PUBLIC_URL, relativeId)).toString(),
+    resolved: true,
+  }
 }

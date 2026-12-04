@@ -18,6 +18,7 @@ import { ApiError, getJson, sendJson } from '../lib/apiClient'
 import { decideEditorConflict } from '../lib/editorConflict'
 import { deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from '../lib/editorSnapshot'
 import { resolveMarkdownResourceUrl } from '../lib/markdownResource'
+import { validateMermaidMarkdown } from '../lib/mermaidValidation'
 import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
 import type { DraftRecord } from '../shared/draftTypes'
@@ -141,6 +142,8 @@ export function SourcePostEditorPage() {
   const renamedFrom = params.get('renamedFrom') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
   const [mermaidErrors, setMermaidErrors] = useState<MermaidRenderError[]>([])
+  const markdownRef = useRef('')
+  markdownRef.current = state.status === 'ready' ? state.markdown : ''
   const assetPanelRef = useRef<MarkdownAssetPanelHandle>(null)
 
   useEffect(() => {
@@ -328,35 +331,55 @@ export function SourcePostEditorPage() {
       })
       .catch((error: unknown) => setState({ ...state, message: error instanceof Error ? error.message : 'Unknown error' }))
   }
-  const publishDirectly = () => {
+  const publishDirectly = async () => {
     if (state.status !== 'ready' || state.publishingDirectly) return
-    setState({ ...state, publishingDirectly: true, directPublishConfirmOpen: false, message: t('posts.directPublishing') })
-    void sendJson<PublishPostResponse>('/posts/publish', 'POST', {
-      relativeId: state.post.post.relativeId,
-      markdown: state.markdown,
-    })
-      .then((response) => {
-        deleteEditorSnapshot(`source:${relativeId}`)
-        setState({
-          ...state,
-          markdown: response.markdown,
-          baseMarkdown: response.markdown,
-          baseRevision: response.commitSha,
-          assets: [],
-          assetObjectUrls: {},
-          publishingDirectly: false,
-          directPublishConfirmOpen: false,
-          message: t('posts.directPublishSuccess', { commitSha: response.commitSha }),
-        })
+    const markdown = state.markdown
+    setState((current) => current.status === 'ready'
+      ? { ...current, publishingDirectly: true, directPublishConfirmOpen: false, message: t('posts.directPublishing') }
+      : current)
+    try {
+      const errors = await validateMermaidMarkdown(markdown)
+      if (markdownRef.current !== markdown) {
+        setState((current) => current.status === 'ready'
+          ? { ...current, publishingDirectly: false, directPublishConfirmOpen: false, message: t('posts.mermaidPublishRetry') }
+          : current)
+        return
+      }
+      setMermaidErrors(errors)
+      if (errors.length > 0) {
+        setState((current) => current.status === 'ready'
+          ? { ...current, publishingDirectly: false, directPublishConfirmOpen: false, message: t('posts.mermaidPublishBlocked') }
+          : current)
+        return
+      }
+      const response = await sendJson<PublishPostResponse>('/posts/publish', 'POST', {
+        relativeId: state.post.post.relativeId,
+        markdown,
       })
-      .catch((error: unknown) =>
-        setState({
-          ...state,
-          publishingDirectly: false,
-          directPublishConfirmOpen: false,
-          message: error instanceof Error ? error.message : 'Unknown error',
-        }),
-      )
+      deleteEditorSnapshot(`source:${relativeId}`)
+      setState((current) => current.status === 'ready'
+        ? {
+            ...current,
+            markdown: response.markdown,
+            baseMarkdown: response.markdown,
+            baseRevision: response.commitSha,
+            assets: [],
+            assetObjectUrls: {},
+            publishingDirectly: false,
+            directPublishConfirmOpen: false,
+            message: t('posts.directPublishSuccess', { commitSha: response.commitSha }),
+          }
+        : current)
+    } catch (error) {
+      setState((current) => current.status === 'ready'
+        ? {
+            ...current,
+            publishingDirectly: false,
+            directPublishConfirmOpen: false,
+            message: error instanceof Error ? error.message : 'Unknown error',
+          }
+        : current)
+    }
   }
   const deletePost = () => {
     void sendJson<{ commitSha: string }>('/posts/delete', 'POST', { relativeId: state.post.post.relativeId })
@@ -496,6 +519,7 @@ export function SourcePostEditorPage() {
             onSaveShortcut={saveAsDraft}
             onMermaidRenderErrorsChange={setMermaidErrors}
             documentKey={state.post.post.relativeId}
+            readOnly={Boolean(state.publishingDirectly)}
           />
         </Field>
       </section>

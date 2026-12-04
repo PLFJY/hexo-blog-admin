@@ -19,7 +19,7 @@
 - 前端：React 19、React Router、Fluent UI v9、CodeMirror、markdown-it、i18next。
 - 后端：Cloudflare Workers、Workers Assets、KV、D1、R2。
 - 构建：Vite + `@cloudflare/vite-plugin`。
-- 包管理：pnpm 11。
+- 包管理：pnpm 12.26.0。
 - 代码质量：TypeScript strict、ESLint。
 
 ## 目录结构
@@ -154,11 +154,14 @@ KV 保存：
 
 ### Markdown 编辑工作区
 
-`ArticleMarkdownWorkspace` 同时渲染 `MarkdownEditor` 与 `MarkdownPreview`：
+文章与草稿使用 `ArticleMarkdownWorkspace`，由 Fluent `TabList` 选择四种模式。工作区默认 Live Preview，窄屏下 Split 临时降为 Live，宽屏模式偏好仍保留。编辑器路由按需加载；完整预览也只在 Split / Preview 挂载。
 
-- `MarkdownEditor` 使用 CodeMirror，支持工具栏格式化、粘贴图片、插入外部 Markdown 片段、IME 输入保护和滚动位置同步。
-- `MarkdownPreview` 使用 markdown-it 插件渲染 Markdown、KaTeX、脚注、高亮等语法，并把图片/链接交给 `resolveMarkdownResourceUrl` 重写。
-- 预览同步既支持滚动比例，也支持光标所在源码行定位。
+- `MarkdownEditor` 保留一个 CodeMirror `EditorView` / `EditorState`，用 `Compartment` 更新模式、主题和发布期间的只读状态。只有 `documentKey` 变化或真正重置文档时才重建实例。
+- Live 模式通过 `src/editor/markdownModes.ts` 把 Draftly 3.0.1 作为扩展接入。插件由编辑器会话工厂创建；`TablePlugin` 保留解析、装饰和显式命令，但禁用会自动规范化文档的视图生命周期回调。
+- CodeMirror basic setup 独占 history 和默认按键；应用快捷键使用最高优先级。Draftly 的 Markdown keymap、HTML 补全和粘贴 URL 转链接仍由其 Markdown 支持提供。
+- Live 图片与链接由应用资源解析器处理。未能安全解析的相对路径保留为可编辑源码；HTML 继续使用 Draftly 的 DOMPurify 清理。
+- `MarkdownPreview` 使用现有 markdown-it、KaTeX 和 Mermaid 完整预览。Mermaid 发布校验由 `src/lib/mermaidValidation.ts` 对待发布正文独立解析，不依赖预览是否挂载；预览与校验均按需加载。
+- 编辑文档按原行分隔符序列化，模式 / 主题切换不产生文档 transaction；Split 滚动同步只在 Split 模式运行，离开时取消定时器、动画帧和观察器。
 
 ### 图片仓
 

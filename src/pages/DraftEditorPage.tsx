@@ -17,6 +17,7 @@ import { deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from '.
 import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
 import { getJson, sendJson } from '../lib/apiClient'
 import { resolveMarkdownResourceUrl } from '../lib/markdownResource'
+import { validateMermaidMarkdown } from '../lib/mermaidValidation'
 import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
 import type { DraftListResponse, DraftRecord, PublishDraftResponse } from '../shared/draftTypes'
@@ -180,8 +181,10 @@ export function DraftEditorPage() {
   const renamedFrom = params.get('renamedFrom') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
   const [mermaidErrors, setMermaidErrors] = useState<MermaidRenderError[]>([])
+  const markdownRef = useRef('')
   const pollTimer = useRef<number | undefined>(undefined)
   const assetPanelRef = useRef<MarkdownAssetPanelHandle>(null)
+  markdownRef.current = state.status === 'ready' ? state.draft.markdown : ''
 
   useEffect(() => {
     let disposed = false
@@ -404,19 +407,36 @@ export function DraftEditorPage() {
     })
   }
 
-  const publish = () => {
+  const publish = async () => {
     if (!state.draft.id || !canSaveDraft) return
-    setState({ ...state, saving: true, publishing: true })
-    void sendJson<DraftRecord>(`/drafts/${encodeURIComponent(state.draft.id)}`, 'PUT', {
-      ...state.draft,
-      relativeId: normalizedRelativeId,
-    })
-      .then((draft) => sendJson<PublishDraftResponse>('/drafts/publish', 'POST', { draftId: draft.id }).then((response) => ({ draft, response })))
-      .then((response) => {
-        deleteEditorSnapshot(`draft:${response.draft.id}`)
-        navigate('/drafts', { state: { message: `${t('drafts.published')}: ${response.response.commitSha}` } })
+    setState((current) => current.status === 'ready' ? { ...current, saving: true, publishing: true } : current)
+    try {
+      const draft = await sendJson<DraftRecord>(`/drafts/${encodeURIComponent(state.draft.id)}`, 'PUT', {
+        ...state.draft,
+        relativeId: normalizedRelativeId,
       })
-      .catch((error: unknown) => setState({ ...state, saving: false, publishing: false, message: error instanceof Error ? error.message : 'Unknown error' }))
+      const errors = await validateMermaidMarkdown(draft.markdown)
+      if (markdownRef.current !== draft.markdown) {
+        setState((current) => current.status === 'ready'
+          ? { ...current, saving: false, publishing: false, message: t('posts.mermaidPublishRetry') }
+          : current)
+        return
+      }
+      setMermaidErrors(errors)
+      if (errors.length > 0) {
+        setState((current) => current.status === 'ready'
+          ? { ...current, saving: false, publishing: false, message: t('posts.mermaidPublishBlocked') }
+          : current)
+        return
+      }
+      const response = await sendJson<PublishDraftResponse>('/drafts/publish', 'POST', { draftId: draft.id })
+      deleteEditorSnapshot(`draft:${draft.id}`)
+      navigate('/drafts', { state: { message: `${t('drafts.published')}: ${response.commitSha}` } })
+    } catch (error) {
+      setState((current) => current.status === 'ready'
+        ? { ...current, saving: false, publishing: false, message: error instanceof Error ? error.message : 'Unknown error' }
+        : current)
+    }
   }
 
   const showStatusPanel = Boolean(state.message)
@@ -478,7 +498,7 @@ export function DraftEditorPage() {
           <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || state.saving}>
             {state.saving ? t('actions.saving') : t('drafts.saveDraft')}
           </Button>
-          <Button icon={<RocketRegular />} onClick={publish} disabled={!state.draft.id || !canSaveDraft || state.saving || state.publishing}>
+          <Button icon={<RocketRegular />} onClick={publish} disabled={!state.draft.id || !canSaveDraft || state.saving || state.publishing || mermaidErrors.length > 0}>
             {state.publishing ? t('actions.publishing') : t('drafts.publishDraft')}
           </Button>
           <DeleteDraftPopover disabled={!state.draft.id} onConfirm={remove} />
@@ -530,6 +550,7 @@ export function DraftEditorPage() {
             onSaveShortcut={save}
             onMermaidRenderErrorsChange={setMermaidErrors}
             documentKey={state.draft.id || draftId || state.baseRelativeId}
+            readOnly={Boolean(state.publishing)}
           />
         </Field>
       </section>

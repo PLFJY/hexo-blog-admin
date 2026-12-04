@@ -12,6 +12,8 @@ import 'katex/dist/katex.min.css'
 import { useAppTheme } from '../app/themeContext'
 import { extractFrontMatterTitle, stripFrontMatter } from '../shared/frontMatter'
 import type { ResolvedMarkdownResourceUrl } from '../lib/markdownResource'
+import type { MermaidRenderError } from '../lib/mermaidValidation'
+export type { MermaidRenderError } from '../lib/mermaidValidation'
 import { ImagePreviewDialog } from './ImagePreviewDialog'
 
 const useStyles = makeStyles({
@@ -231,12 +233,6 @@ type MarkdownPreviewProps = {
   onPreviewRootReady?: (element: HTMLDivElement | null) => void
   onPreviewContentChange?: () => void
   onMermaidRenderErrorsChange?: (errors: MermaidRenderError[]) => void
-}
-
-export type MermaidRenderError = {
-  index: number
-  line?: number
-  message: string
 }
 
 type MermaidRenderCacheEntry = {

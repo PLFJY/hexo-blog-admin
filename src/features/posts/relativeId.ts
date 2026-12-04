@@ -8,7 +8,7 @@
  * space in a segment. CJK is explicitly allowed because this blog names posts in
  * Chinese.
  */
-const ILLEGAL_CHARS = /[\\:*?"<>|\u0000-\u001f]/
+const ILLEGAL_CHARS = /[\\:*?"<>|]/
 
 export const normalizeRelativeId = (relativeId: string) =>
   relativeId
@@ -21,6 +21,7 @@ export const isValidRelativeId = (relativeId: string) => {
   const normalized = normalizeRelativeId(relativeId)
   if (!normalized) return false
   if (ILLEGAL_CHARS.test(normalized)) return false
+  if ([...normalized].some((character) => character.charCodeAt(0) <= 0x1f)) return false
 
   return normalized.split('/').every((part) => {
     if (!part || part === '.' || part === '..' || part === '.git') return false

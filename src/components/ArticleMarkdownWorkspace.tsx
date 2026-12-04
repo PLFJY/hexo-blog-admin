@@ -1,12 +1,17 @@
-import { makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
-import { EditorView } from "@uiw/react-codemirror";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { EditorView } from "@codemirror/view";
+import { makeStyles, mergeClasses, Tab, TabList, tokens } from "@fluentui/react-components";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { MarkdownEditor } from "./MarkdownEditor";
 import type { MarkdownEditRequest, PreviewSyncPosition } from "./MarkdownEditor";
-import { MarkdownPreview } from "./MarkdownPreview";
+import type { MarkdownEditorMode } from "../editor/markdownModes";
+import type { MermaidRenderError } from "./MarkdownPreview";
 import { buildApiUrl } from "../lib/apiClient";
+import { validateMermaidMarkdown } from "../lib/mermaidValidation";
 import type { ResolvedMarkdownResourceUrl } from "../lib/markdownResource";
 import type { DraftAsset } from "../shared/assetTypes";
+
+const MarkdownPreview = lazy(() => import("./MarkdownPreview").then((module) => ({ default: module.MarkdownPreview })));
 
 const SINGLE_COLUMN_MEDIA_QUERY = "(max-width: 960px)";
 
@@ -34,6 +39,30 @@ const useStyles = makeStyles({
   },
   previewColumn: {
     justifyContent: "flex-end",
+  },
+  singleColumnRoot: {
+    gridTemplateColumns: "minmax(0, 1fr)",
+  },
+  modeBar: {
+    gridColumn: "1 / -1",
+    display: "flex",
+    justifyContent: "flex-end",
+    minWidth: 0,
+  },
+  modeTabs: {
+    maxWidth: "100%",
+    overflowX: "auto",
+  },
+  hiddenColumn: {
+    display: "none",
+  },
+  previewLoading: {
+    height: "560px",
+    minWidth: 0,
+    width: "100%",
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: tokens.colorNeutralBackground1,
   },
 });
 
@@ -343,6 +372,10 @@ type ArticleMarkdownWorkspaceProps = {
   editRequest?: MarkdownEditRequest;
   onEditConsumed?: (id: number) => void;
   onPasteImages?: (files: File[]) => void;
+  onSaveShortcut?: () => void;
+  onMermaidRenderErrorsChange?: (errors: MermaidRenderError[]) => void;
+  documentKey?: string;
+  readOnly?: boolean;
 };
 
 const clamp = (value: number, min: number, max: number) =>
@@ -688,12 +721,28 @@ export function ArticleMarkdownWorkspace({
   editRequest,
   onEditConsumed,
   onPasteImages,
+  onSaveShortcut,
+  onMermaidRenderErrorsChange,
+  documentKey,
+  readOnly = false,
 }: ArticleMarkdownWorkspaceProps) {
   const styles = useStyles();
+  const { t } = useTranslation();
+  const [preferredMode, setPreferredMode] = useState<MarkdownEditorMode>("live");
+  const [isNarrow, setIsNarrow] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(SINGLE_COLUMN_MEDIA_QUERY).matches
+      : false,
+  );
+  const effectiveMode: MarkdownEditorMode =
+    preferredMode === "split" && isNarrow ? "live" : preferredMode;
+  const isSplitMode = effectiveMode === "split";
   const [editorView, setEditorView] = useState<EditorView | null>(null);
   const [previewRoot, setPreviewRoot] = useState<HTMLDivElement | null>(null);
 
   const onAssetObjectUrlsChangeRef = useRef(onAssetObjectUrlsChange);
+  const onMermaidRenderErrorsChangeRef = useRef(onMermaidRenderErrorsChange);
+  const mermaidValidationRunRef = useRef(0);
   const editorViewRef = useRef<EditorView | null>(null);
   const previewRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -744,10 +793,31 @@ export function ArticleMarkdownWorkspace({
   const pendingEditorContentLineRef = useRef<number | undefined>(undefined);
   const editorContentSyncFrameRef = useRef<number | undefined>(undefined);
   const editorContentSyncTimerRef = useRef<number | undefined>(undefined);
+  const previewSuppressReleaseFrameRef = useRef<number | undefined>(undefined);
+  const editorSuppressReleaseFrameRef = useRef<number | undefined>(undefined);
+  const activeSourceReleaseFrameRef = useRef<number | undefined>(undefined);
+  const previewContentChangeFrameRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return undefined;
+    const media = window.matchMedia(SINGLE_COLUMN_MEDIA_QUERY);
+    const handleChange = () => setIsNarrow(media.matches);
+    handleChange();
+    media.addEventListener?.("change", handleChange);
+    if (!media.addEventListener) media.addListener(handleChange);
+    return () => {
+      media.removeEventListener?.("change", handleChange);
+      if (!media.removeEventListener) media.removeListener(handleChange);
+    };
+  }, []);
 
   const releasePreviewSuppressLater = useCallback((token: number) => {
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
+    if (previewSuppressReleaseFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(previewSuppressReleaseFrameRef.current);
+    }
+    previewSuppressReleaseFrameRef.current = window.requestAnimationFrame(() => {
+      previewSuppressReleaseFrameRef.current = window.requestAnimationFrame(() => {
+        previewSuppressReleaseFrameRef.current = undefined;
         if (previewSuppressTokenRef.current === token) {
           suppressPreviewScrollRef.current = false;
         }
@@ -756,8 +826,12 @@ export function ArticleMarkdownWorkspace({
   }, []);
 
   const releaseEditorSuppressLater = useCallback((token: number) => {
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
+    if (editorSuppressReleaseFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(editorSuppressReleaseFrameRef.current);
+    }
+    editorSuppressReleaseFrameRef.current = window.requestAnimationFrame(() => {
+      editorSuppressReleaseFrameRef.current = window.requestAnimationFrame(() => {
+        editorSuppressReleaseFrameRef.current = undefined;
         if (editorSuppressTokenRef.current === token) {
           suppressEditorScrollRef.current = false;
         }
@@ -1164,6 +1238,7 @@ export function ArticleMarkdownWorkspace({
   }, []);
 
   const scheduleScrollMapRebuild = useCallback(() => {
+    if (!isSplitMode) return;
     if (scrollMapRebuildTimerRef.current !== undefined) return;
 
     scrollMapRebuildTimerRef.current = window.setTimeout(() => {
@@ -1172,20 +1247,21 @@ export function ArticleMarkdownWorkspace({
       if (!canRebuildScrollMapNow()) return;
       rebuildScrollMap();
     }, SYNC_TUNING.scrollMapRebuildDelay);
-  }, [canRebuildScrollMapNow, rebuildScrollMap]);
+  }, [canRebuildScrollMapNow, isSplitMode, rebuildScrollMap]);
 
   const invalidateScrollMap = useCallback(() => {
     scrollMapDirtyRef.current = true;
-    if (canRebuildScrollMapNow()) scheduleScrollMapRebuild();
-  }, [canRebuildScrollMapNow, scheduleScrollMapRebuild]);
+    if (isSplitMode && canRebuildScrollMapNow()) scheduleScrollMapRebuild();
+  }, [canRebuildScrollMapNow, isSplitMode, scheduleScrollMapRebuild]);
 
   const getOrBuildScrollMap = useCallback(() => {
+    if (!isSplitMode) return undefined;
     if (!scrollMapDirtyRef.current && scrollMapRef.current)
       return scrollMapRef.current;
     if (scrollMapRef.current && !canRebuildScrollMapNow())
       return scrollMapRef.current;
     return rebuildScrollMap();
-  }, [canRebuildScrollMapNow, rebuildScrollMap]);
+  }, [canRebuildScrollMapNow, isSplitMode, rebuildScrollMap]);
 
   const syncPreviewToCursorLine = useCallback(
     (
@@ -1195,6 +1271,7 @@ export function ArticleMarkdownWorkspace({
         fromContentEdit?: boolean;
       } = {},
     ) => {
+      if (!isSplitMode) return;
       // 只有用户正在滚 preview 时，才延迟 editor cursor reveal。
       // 如果 active source 是 editor，说明 editor 本来就是同步源，应该允许 preview 跟随。
       if (activeScrollSourceRef.current === "preview") {
@@ -1319,6 +1396,7 @@ export function ArticleMarkdownWorkspace({
       cancelPreviewCorrectionAnimation,
       cancelPreviewLiveFollowAnimation,
       getOrBuildScrollMap,
+      isSplitMode,
       rebuildScrollMap,
       setPreviewScrollTopForContentEdit,
       setPreviewScrollTopWithCorrection,
@@ -1342,6 +1420,7 @@ export function ArticleMarkdownWorkspace({
   }, [syncPreviewToCursorLine]);
 
   const scheduleEditorContentSync = useCallback(() => {
+    if (!isSplitMode) return;
     if (editorContentSyncFrameRef.current !== undefined) {
       window.cancelAnimationFrame(editorContentSyncFrameRef.current);
       editorContentSyncFrameRef.current = undefined;
@@ -1360,10 +1439,11 @@ export function ArticleMarkdownWorkspace({
         }, 80);
       });
     });
-  }, [flushEditorContentSync]);
+  }, [flushEditorContentSync, isSplitMode]);
 
   const scheduleCursorSync = useCallback(
     (line: number) => {
+      if (!isSplitMode) return;
       pendingCursorLineRef.current = line;
       if (cursorSyncFrameRef.current !== undefined) return;
 
@@ -1373,10 +1453,11 @@ export function ArticleMarkdownWorkspace({
         if (pendingLine !== undefined) syncPreviewToCursorLine(pendingLine);
       });
     },
-    [syncPreviewToCursorLine],
+    [isSplitMode, syncPreviewToCursorLine],
   );
 
   const releaseActiveSource = useCallback(() => {
+    if (!isSplitMode) return;
     activeScrollSourceRef.current = null;
 
     if (scrollMapDirtyRef.current && canRebuildScrollMapNow()) {
@@ -1387,12 +1468,17 @@ export function ArticleMarkdownWorkspace({
     if (pendingLine !== undefined) {
       pendingCursorLineRef.current = undefined;
 
-      window.requestAnimationFrame(() => {
+      if (activeSourceReleaseFrameRef.current !== undefined) {
+        window.cancelAnimationFrame(activeSourceReleaseFrameRef.current);
+      }
+      activeSourceReleaseFrameRef.current = window.requestAnimationFrame(() => {
+        activeSourceReleaseFrameRef.current = undefined;
         syncPreviewToCursorLine(pendingLine);
       });
     }
   }, [
     canRebuildScrollMapNow,
+    isSplitMode,
     scheduleScrollMapRebuild,
     syncPreviewToCursorLine,
   ]);
@@ -1412,7 +1498,7 @@ export function ArticleMarkdownWorkspace({
   const syncPreviewFromEditor = useCallback(() => {
     const view = editorViewRef.current;
     const root = previewRootRef.current;
-    if (!view || !root) return;
+    if (!isSplitMode || !view || !root) return;
 
     const editorScrollTop = view.scrollDOM.scrollTop;
     const editorMaxScrollTop = Math.max(
@@ -1472,12 +1558,12 @@ export function ArticleMarkdownWorkspace({
       semanticTarget * semanticWeight + ratioTarget * (1 - semanticWeight);
 
     setPreviewScrollTopLive(clamp(target, 0, lineMap.previewMaxScrollTop));
-  }, [getOrBuildScrollMap, setPreviewScrollTopLive, startPreviewBottomStick]);
+  }, [getOrBuildScrollMap, isSplitMode, setPreviewScrollTopLive, startPreviewBottomStick]);
 
   const settleEditorFromPreview = useCallback(() => {
     const root = previewRootRef.current;
     const view = editorViewRef.current;
-    if (!root || !view) return;
+    if (!isSplitMode || !root || !view) return;
 
     const lineMap = getOrBuildScrollMap();
     if (
@@ -1508,6 +1594,7 @@ export function ArticleMarkdownWorkspace({
     setEditorScrollToLineProgrammatically(line);
   }, [
     getOrBuildScrollMap,
+    isSplitMode,
     setEditorScrollToLineProgrammatically,
     setEditorScrollTopProgrammatically,
   ]);
@@ -1515,7 +1602,7 @@ export function ArticleMarkdownWorkspace({
   const syncEditorFromPreview = useCallback(() => {
     const root = previewRootRef.current;
     const view = editorViewRef.current;
-    if (!root || !view) return;
+    if (!isSplitMode || !root || !view) return;
 
     const previewScrollTop = root.scrollTop;
     const previewMaxScrollTop = Math.max(
@@ -1544,27 +1631,30 @@ export function ArticleMarkdownWorkspace({
       if (activeScrollSourceRef.current === "preview")
         settleEditorFromPreview();
     }, SYNC_TUNING.previewToEditorSettleDelay);
-  }, [setEditorScrollTopProgrammatically, settleEditorFromPreview]);
+  }, [isSplitMode, setEditorScrollTopProgrammatically, settleEditorFromPreview]);
 
   const scheduleEditorToPreviewSync = useCallback(() => {
+    if (!isSplitMode) return;
     if (editorToPreviewFrameRef.current !== undefined) return;
 
     editorToPreviewFrameRef.current = window.requestAnimationFrame(() => {
       editorToPreviewFrameRef.current = undefined;
       syncPreviewFromEditor();
     });
-  }, [syncPreviewFromEditor]);
+  }, [isSplitMode, syncPreviewFromEditor]);
 
   const schedulePreviewToEditorSync = useCallback(() => {
+    if (!isSplitMode) return;
     if (previewToEditorFrameRef.current !== undefined) return;
 
     previewToEditorFrameRef.current = window.requestAnimationFrame(() => {
       previewToEditorFrameRef.current = undefined;
       syncEditorFromPreview();
     });
-  }, [syncEditorFromPreview]);
+  }, [isSplitMode, syncEditorFromPreview]);
 
   const handlePreviewContentChange = useCallback(() => {
+    if (!isSplitMode) return;
     invalidateScrollMap();
 
     // 这是输入 / Enter / 删除导致的 Preview DOM 更新。
@@ -1580,7 +1670,13 @@ export function ArticleMarkdownWorkspace({
       view &&
       isEditorAtBottom(view)
     ) {
-      window.requestAnimationFrame(() => startPreviewBottomStick());
+      if (previewContentChangeFrameRef.current !== undefined) {
+        window.cancelAnimationFrame(previewContentChangeFrameRef.current);
+      }
+      previewContentChangeFrameRef.current = window.requestAnimationFrame(() => {
+        previewContentChangeFrameRef.current = undefined;
+        if (isSplitMode) startPreviewBottomStick();
+      });
       return;
     }
 
@@ -1590,6 +1686,7 @@ export function ArticleMarkdownWorkspace({
       schedulePreviewToEditorSync();
   }, [
     invalidateScrollMap,
+    isSplitMode,
     scheduleEditorContentSync,
     scheduleEditorToPreviewSync,
     schedulePreviewToEditorSync,
@@ -1616,16 +1713,17 @@ export function ArticleMarkdownWorkspace({
 
   const handlePreviewSyncPositionChange = useCallback(
     (position: PreviewSyncPosition) => {
+      if (!isSplitMode) return;
       if (position.source !== "cursor") return;
       latestCursorLineRef.current = position.line;
       scheduleCursorSync(position.line);
     },
-    [scheduleCursorSync],
+    [isSplitMode, scheduleCursorSync],
   );
 
   const handleEditorContentEdit = useCallback(
     (line?: number) => {
-      if (line == null) return;
+      if (!isSplitMode || line == null) return;
 
       latestCursorLineRef.current = line;
       pendingEditorContentLineRef.current = line;
@@ -1638,34 +1736,69 @@ export function ArticleMarkdownWorkspace({
       invalidateScrollMap();
       scheduleEditorContentSync();
     },
-    [invalidateScrollMap, scheduleEditorContentSync],
+    [invalidateScrollMap, isSplitMode, scheduleEditorContentSync],
   );
 
   const handleEditorPointerEnter = useCallback(() => {
+    if (!isSplitMode) return;
     pointerAreaRef.current = "editor";
-  }, []);
+  }, [isSplitMode]);
 
   const handleEditorPointerLeave = useCallback(() => {
+    if (!isSplitMode) return;
     if (pointerAreaRef.current === "editor") {
       pointerAreaRef.current = null;
       if (scrollMapDirtyRef.current) scheduleScrollMapRebuild();
     }
-  }, [scheduleScrollMapRebuild]);
+  }, [isSplitMode, scheduleScrollMapRebuild]);
 
   const handlePreviewPointerEnter = useCallback(() => {
+    if (!isSplitMode) return;
     pointerAreaRef.current = "preview";
-  }, []);
+  }, [isSplitMode]);
 
   const handlePreviewPointerLeave = useCallback(() => {
+    if (!isSplitMode) return;
     if (pointerAreaRef.current === "preview") {
       pointerAreaRef.current = null;
       if (scrollMapDirtyRef.current) scheduleScrollMapRebuild();
     }
-  }, [scheduleScrollMapRebuild]);
+  }, [isSplitMode, scheduleScrollMapRebuild]);
 
   useEffect(() => {
     onAssetObjectUrlsChangeRef.current = onAssetObjectUrlsChange;
   }, [onAssetObjectUrlsChange]);
+
+  useEffect(() => {
+    onMermaidRenderErrorsChangeRef.current = onMermaidRenderErrorsChange;
+  }, [onMermaidRenderErrorsChange]);
+
+  useEffect(() => {
+    const validationRun = ++mermaidValidationRunRef.current;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void validateMermaidMarkdown(markdown)
+        .then((errors) => {
+          if (!cancelled && mermaidValidationRunRef.current === validationRun) {
+            onMermaidRenderErrorsChangeRef.current?.(errors);
+          }
+        })
+        .catch((error: unknown) => {
+          if (cancelled || mermaidValidationRunRef.current !== validationRun) return;
+          onMermaidRenderErrorsChangeRef.current?.([
+            {
+              index: -1,
+              message: error instanceof Error ? `Mermaid 校验失败：${error.message}` : "Mermaid 校验失败",
+            },
+          ]);
+        });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [markdown]);
 
   useEffect(() => {
     if (!onAssetObjectUrlsChangeRef.current) {
@@ -1717,12 +1850,12 @@ export function ArticleMarkdownWorkspace({
   }, [invalidateScrollMap, markdown]);
 
   useEffect(() => {
-    if (!editorView || !previewRoot) return;
+    if (!isSplitMode || !editorView || !previewRoot) return;
     scheduleCursorSync(latestCursorLineRef.current);
-  }, [editorView, previewRoot, scheduleCursorSync]);
+  }, [editorView, isSplitMode, previewRoot, scheduleCursorSync]);
 
   useEffect(() => {
-    if (!editorView) return undefined;
+    if (!isSplitMode || !editorView) return undefined;
 
     const handleEditorScroll = () => {
       if (suppressEditorScrollRef.current) return;
@@ -1757,12 +1890,13 @@ export function ArticleMarkdownWorkspace({
     cancelPreviewBottomStickAnimation,
     cancelPreviewCorrectionAnimation,
     editorView,
+    isSplitMode,
     markActiveSource,
     scheduleEditorToPreviewSync,
   ]);
 
   useEffect(() => {
-    if (!previewRoot) return undefined;
+    if (!isSplitMode || !previewRoot) return undefined;
 
     const handlePreviewScroll = () => {
       if (suppressPreviewScrollRef.current) return;
@@ -1791,12 +1925,14 @@ export function ArticleMarkdownWorkspace({
     return () => previewRoot.removeEventListener("scroll", handlePreviewScroll);
   }, [
     cancelPreviewScrollAnimation,
+    isSplitMode,
     markActiveSource,
     previewRoot,
     schedulePreviewToEditorSync,
   ]);
 
   useEffect(() => {
+    if (!isSplitMode) return undefined;
     const view = editorView;
     const root = previewRoot;
     if (typeof ResizeObserver === "undefined" || (!view && !root))
@@ -1807,38 +1943,112 @@ export function ArticleMarkdownWorkspace({
     if (root) observer.observe(root);
 
     return () => observer.disconnect();
-  }, [editorView, invalidateScrollMap, previewRoot]);
+  }, [editorView, invalidateScrollMap, isSplitMode, previewRoot]);
 
   useEffect(() => {
+    if (!isSplitMode) return undefined;
     const handleWindowResize = () => invalidateScrollMap();
     window.addEventListener("resize", handleWindowResize);
     return () => window.removeEventListener("resize", handleWindowResize);
-  }, [invalidateScrollMap]);
+  }, [invalidateScrollMap, isSplitMode]);
 
-  useEffect(() => {
-    return () => {
-      window.clearTimeout(scrollSourceReleaseTimerRef.current);
-      window.clearTimeout(scrollMapRebuildTimerRef.current);
-      window.clearTimeout(previewSettleTimerRef.current);
-      window.clearTimeout(editorContentSyncTimerRef.current);
+  const clearScrollSyncWork = useCallback(() => {
+    window.clearTimeout(scrollSourceReleaseTimerRef.current);
+    window.clearTimeout(scrollMapRebuildTimerRef.current);
+    window.clearTimeout(previewSettleTimerRef.current);
+    window.clearTimeout(editorContentSyncTimerRef.current);
+    scrollSourceReleaseTimerRef.current = undefined;
+    scrollMapRebuildTimerRef.current = undefined;
+    previewSettleTimerRef.current = undefined;
+    editorContentSyncTimerRef.current = undefined;
 
-      if (editorToPreviewFrameRef.current !== undefined)
-        window.cancelAnimationFrame(editorToPreviewFrameRef.current);
-      if (previewToEditorFrameRef.current !== undefined)
-        window.cancelAnimationFrame(previewToEditorFrameRef.current);
-      if (cursorSyncFrameRef.current !== undefined)
-        window.cancelAnimationFrame(cursorSyncFrameRef.current);
-      if (editorContentSyncFrameRef.current !== undefined)
-        window.cancelAnimationFrame(editorContentSyncFrameRef.current);
+    for (const frame of [
+      editorToPreviewFrameRef.current,
+      previewToEditorFrameRef.current,
+      cursorSyncFrameRef.current,
+      editorContentSyncFrameRef.current,
+      previewSuppressReleaseFrameRef.current,
+      editorSuppressReleaseFrameRef.current,
+      activeSourceReleaseFrameRef.current,
+      previewContentChangeFrameRef.current,
+    ]) {
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+    }
+    editorToPreviewFrameRef.current = undefined;
+    previewToEditorFrameRef.current = undefined;
+    cursorSyncFrameRef.current = undefined;
+    editorContentSyncFrameRef.current = undefined;
+    previewSuppressReleaseFrameRef.current = undefined;
+    editorSuppressReleaseFrameRef.current = undefined;
+    activeSourceReleaseFrameRef.current = undefined;
+    previewContentChangeFrameRef.current = undefined;
 
-      cancelPreviewScrollAnimation();
-    };
+    cancelPreviewScrollAnimation();
+    activeScrollSourceRef.current = null;
+    pointerAreaRef.current = null;
+    suppressEditorScrollRef.current = false;
+    suppressPreviewScrollRef.current = false;
+    pendingCursorLineRef.current = undefined;
+    pendingEditorContentLineRef.current = undefined;
+    previewBottomStickActiveRef.current = false;
+    scrollMapRef.current = undefined;
+    scrollMapDirtyRef.current = true;
   }, [cancelPreviewScrollAnimation]);
 
+  useEffect(() => {
+    if (!isSplitMode) {
+      clearScrollSyncWork();
+      return undefined;
+    }
+
+    if (!editorView || !previewRoot) return undefined;
+    scrollMapDirtyRef.current = true;
+    activeScrollSourceRef.current = null;
+    pointerAreaRef.current = null;
+    let alignFrame = 0;
+    const measureFrame = window.requestAnimationFrame(() => {
+      editorView.requestMeasure();
+      alignFrame = window.requestAnimationFrame(() => {
+        if (!isSplitMode) return;
+        rebuildScrollMap();
+        syncPreviewToCursorLine(latestCursorLineRef.current, { forceMap: true });
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(measureFrame);
+      if (alignFrame) window.cancelAnimationFrame(alignFrame);
+      clearScrollSyncWork();
+    };
+  }, [clearScrollSyncWork, editorView, isSplitMode, previewRoot, rebuildScrollMap, syncPreviewToCursorLine]);
+
+  useEffect(() => {
+    return () => clearScrollSyncWork();
+  }, [clearScrollSyncWork]);
+
   return (
-    <div className={styles.root}>
+    <div className={mergeClasses(styles.root, !isSplitMode && styles.singleColumnRoot)}>
+      <div className={styles.modeBar}>
+        <TabList
+          className={styles.modeTabs}
+          aria-label={t("editor.mode.label")}
+          size="small"
+          selectedValue={effectiveMode}
+          onTabSelect={(_, data) => {
+            const nextMode = data.value as MarkdownEditorMode;
+            if (nextMode === "split" && isNarrow) return;
+            setPreferredMode(nextMode);
+          }}
+        >
+          <Tab value="live">{t("editor.mode.live")}</Tab>
+          <Tab value="source">{t("editor.mode.source")}</Tab>
+          <Tab value="split" disabled={isNarrow}>{t("editor.mode.split")}</Tab>
+          <Tab value="preview">{t("editor.mode.preview")}</Tab>
+        </TabList>
+      </div>
       <div
-        className={styles.column}
+        className={mergeClasses(styles.column, effectiveMode === "preview" && styles.hiddenColumn)}
+        inert={readOnly || undefined}
         onPointerEnter={handleEditorPointerEnter}
         onPointerLeave={handleEditorPointerLeave}
         onPointerDown={handleEditorPointerEnter}
@@ -1847,28 +2057,38 @@ export function ArticleMarkdownWorkspace({
         <MarkdownEditor
           value={markdown}
           onChange={onChange}
+          mode={effectiveMode}
+          readOnly={readOnly}
+          resolveResourceUrl={resolveResourceUrl}
           onPreviewSyncPositionChange={handlePreviewSyncPositionChange}
           onEditorViewChange={handleEditorViewChange}
           onContentEdit={handleEditorContentEdit}
           editRequest={editRequest}
           onEditConsumed={onEditConsumed}
           onPasteImages={onPasteImages}
+          onSaveShortcut={onSaveShortcut}
+          documentKey={documentKey}
         />
       </div>
-      <div
-        className={mergeClasses(styles.column, styles.previewColumn)}
-        onPointerEnter={handlePreviewPointerEnter}
-        onPointerLeave={handlePreviewPointerLeave}
-        onPointerDown={handlePreviewPointerEnter}
-        onTouchStart={handlePreviewPointerEnter}
-      >
-        <MarkdownPreview
-          markdown={markdown}
-          resolveResourceUrl={resolveResourceUrl}
-          onPreviewRootReady={handlePreviewRootReady}
-          onPreviewContentChange={handlePreviewContentChange}
-        />
-      </div>
+      {effectiveMode === "split" || effectiveMode === "preview" ? (
+        <div
+          className={mergeClasses(styles.column, styles.previewColumn)}
+          onPointerEnter={handlePreviewPointerEnter}
+          onPointerLeave={handlePreviewPointerLeave}
+          onPointerDown={handlePreviewPointerEnter}
+          onTouchStart={handlePreviewPointerEnter}
+        >
+          <Suspense fallback={<div className={styles.previewLoading} aria-hidden="true" />}>
+            <MarkdownPreview
+              markdown={markdown}
+              resolveResourceUrl={resolveResourceUrl}
+              onPreviewRootReady={handlePreviewRootReady}
+              onPreviewContentChange={handlePreviewContentChange}
+              onMermaidRenderErrorsChange={onMermaidRenderErrorsChange}
+            />
+          </Suspense>
+        </div>
+      ) : null}
     </div>
   );
 }

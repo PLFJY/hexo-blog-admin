@@ -1,6 +1,7 @@
-import { markdown } from '@codemirror/lang-markdown'
+import { redo, undo } from '@codemirror/commands'
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state'
+import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
 import CodeMirror from '@uiw/react-codemirror'
-import { EditorView, Transaction, keymap, type ViewUpdate } from '@uiw/react-codemirror'
 import {
   Button,
   ColorArea,
@@ -29,9 +30,18 @@ import {
   TextStrikethroughRegular,
   TextUnderlineRegular,
 } from '@fluentui/react-icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppTheme } from '../app/themeContext'
+import {
+  createDraftlyPlugins,
+  createFluentEditorTheme,
+  createMarkdownModeExtensions,
+  type MarkdownEditorMode,
+  type MarkdownEditorTheme,
+  type MarkdownResourceResolver,
+} from '../editor/markdownModes'
+import { serializeEditorDocument } from '../editor/document'
 import { extractImageFilesFromPasteEvent } from '../lib/clipboardImages'
 import type { MarkdownTextReplacement } from '../shared/markdownAssets'
 
@@ -132,6 +142,9 @@ const useStyles = makeStyles({
 type MarkdownEditorProps = {
   value: string
   onChange: (value: string) => void
+  mode?: MarkdownEditorMode
+  readOnly?: boolean
+  resolveResourceUrl?: MarkdownResourceResolver
   onPreviewSyncPositionChange?: (position: PreviewSyncPosition) => void
   onEditorViewChange?: (view: EditorView | null) => void
   onContentEdit?: (line?: number) => void
@@ -148,12 +161,79 @@ export type MarkdownEditRequest =
 
 type FormatAction = 'bold' | 'italic' | 'link' | 'underline' | 'highlight' | 'inlineCode' | 'codeBlock' | 'quote' | 'strikethrough' | 'color'
 
+type EditorCommandHandlers = {
+  readOnly: boolean
+  save?: () => void
+  format: (view: EditorView, action: FormatAction) => void
+  insertBreak: (view: EditorView) => void
+}
+
+const editorCommandHandlers = new WeakMap<EditorView, EditorCommandHandlers>()
+const runFormatCommand = (action: FormatAction) => (view: EditorView) => {
+  const handlers = editorCommandHandlers.get(view)
+  if (handlers?.readOnly) return true
+  handlers?.format(view, action)
+  return true
+}
+const editorKeymap = Prec.highest(keymap.of([
+  { key: 'Mod-s', run: (view) => { const handlers = editorCommandHandlers.get(view); if (!handlers?.readOnly) handlers?.save?.(); return true } },
+  { key: 'Mod-z', run: (view) => editorCommandHandlers.get(view)?.readOnly === true },
+  { key: 'Mod-y', run: (view) => editorCommandHandlers.get(view)?.readOnly === true },
+  { key: 'Mod-Shift-z', run: (view) => editorCommandHandlers.get(view)?.readOnly === true },
+  { key: 'Mod-b', run: runFormatCommand('bold') },
+  { key: 'Mod-i', run: runFormatCommand('italic') },
+  { key: 'Mod-u', run: runFormatCommand('underline') },
+  { key: 'Mod-h', run: runFormatCommand('highlight') },
+  { key: 'Mod-`', run: runFormatCommand('inlineCode') },
+  { key: 'Mod-e', run: runFormatCommand('quote') },
+  { key: 'Mod-d', run: runFormatCommand('strikethrough') },
+  { key: 'Shift-Enter', run: (view) => { const handlers = editorCommandHandlers.get(view); if (handlers?.readOnly) return true; handlers?.insertBreak(view); return true } },
+]))
+
 export type PreviewSyncPosition = {
   line: number
   source: 'scroll' | 'cursor'
   fallbackRatio?: number
   immediate?: boolean
 }
+
+type MarkdownEditorSession = {
+  modeCompartment: Compartment
+  themeCompartment: Compartment
+  readOnlyCompartment: Compartment
+  plugins: ReturnType<typeof createDraftlyPlugins>
+  lineSeparator: string
+  mode: MarkdownEditorMode
+  theme: MarkdownEditorTheme
+  readOnly: boolean
+}
+
+function createMutableResourceResolver(initialResolver?: MarkdownResourceResolver) {
+  let currentResolver = initialResolver ?? ((src: string) => src)
+  return {
+    resolve: (src: string) => currentResolver(src),
+    update: (resolver?: MarkdownResourceResolver) => {
+      currentResolver = resolver ?? ((src: string) => src)
+    },
+  }
+}
+
+const createMarkdownEditorSession = (
+  value: string,
+  mode: MarkdownEditorMode,
+  theme: MarkdownEditorTheme,
+  resolveResourceUrl: MarkdownResourceResolver,
+  readOnly: boolean,
+): MarkdownEditorSession => ({
+  modeCompartment: new Compartment(),
+  themeCompartment: new Compartment(),
+  readOnlyCompartment: new Compartment(),
+  plugins: createDraftlyPlugins(resolveResourceUrl),
+  lineSeparator: value.includes('\r\n') ? '\r\n' : '\n',
+  mode,
+  theme,
+  readOnly,
+})
 
 const clampRatio = (ratio: number) => Math.max(0, Math.min(1, ratio))
 const defaultTextColor = '#ff0000'
@@ -245,6 +325,9 @@ const getPreviewPosition = (view: EditorView, source: PreviewSyncPosition['sourc
 export function MarkdownEditor({
   value,
   onChange,
+  mode = 'source',
+  readOnly = false,
+  resolveResourceUrl,
   onPreviewSyncPositionChange,
   onEditorViewChange,
   onContentEdit,
@@ -257,9 +340,34 @@ export function MarkdownEditor({
   const styles = useStyles()
   const { t } = useTranslation()
   const { resolvedMode } = useAppTheme()
+  const editorTheme: MarkdownEditorTheme = resolvedMode
+  const editorModeRef = useRef<MarkdownEditorMode>(mode)
+  const editorThemeRef = useRef<MarkdownEditorTheme>(editorTheme)
+  const readOnlyRef = useRef(readOnly)
+  const [sessionResourceResolver] = useState(() => createMutableResourceResolver(resolveResourceUrl))
+
+  useEffect(() => {
+    editorModeRef.current = mode
+    editorThemeRef.current = editorTheme
+    readOnlyRef.current = readOnly
+    sessionResourceResolver.update(resolveResourceUrl)
+  }, [editorTheme, mode, readOnly, resolveResourceUrl, sessionResourceResolver])
+
+  const createSession = useCallback(
+    (seedValue: string, initialMode: MarkdownEditorMode, initialTheme: MarkdownEditorTheme, initialReadOnly: boolean) =>
+      createMarkdownEditorSession(
+        seedValue,
+        initialMode,
+        initialTheme,
+        sessionResourceResolver.resolve,
+        initialReadOnly,
+      ),
+    [sessionResourceResolver],
+  )
   const [editorView, setEditorView] = useState<EditorView | null>(null)
   const [editorSeedValue, setEditorSeedValue] = useState(value)
   const [editorRevision, setEditorRevision] = useState(0)
+  const [editorSession, setEditorSession] = useState(() => createSession(value, mode, editorTheme, readOnly))
   const [lastTextColor, setLastTextColor] = useState(defaultTextColor)
   const [draftTextColor, setDraftTextColor] = useState(defaultTextColor)
   const [colorPopoverOpen, setColorPopoverOpen] = useState(false)
@@ -277,7 +385,17 @@ export function MarkdownEditor({
   const onEditorViewChangeRef = useRef(onEditorViewChange)
   const onContentEditRef = useRef(onContentEdit)
   const onEditConsumedRef = useRef(onEditConsumed)
+  const activeEditorSessionRef = useRef<MarkdownEditorSession | null>(null)
+  const configuredEditorSessionRef = useRef<MarkdownEditorSession | null>(null)
+  const configuredModeRef = useRef(mode)
+  const configuredThemeRef = useRef<MarkdownEditorTheme>(editorTheme)
+  const configuredResolverRef = useRef(resolveResourceUrl)
+  const configuredReadOnlyRef = useRef(readOnly)
   const lastAppliedEditRequestIdRef = useRef<number | undefined>(undefined)
+
+  const serializeDocument = useCallback((view: EditorView) => {
+    return serializeEditorDocument(view.state.doc, editorSession.lineSeparator)
+  }, [editorSession])
 
   const editorInstanceKey = useMemo(() => createEditorInstanceKey(documentKey, editorRevision), [documentKey, editorRevision])
 
@@ -312,8 +430,9 @@ export function MarkdownEditor({
     hasLocalEditRef.current = false
     lastLocalEditAtRef.current = 0
     setEditorSeedValue(nextValue)
+    setEditorSession(createSession(nextValue, editorModeRef.current, editorThemeRef.current, readOnlyRef.current))
     setEditorRevision((revision) => revision + 1)
-  }, [])
+  }, [createSession])
 
   const markLocalValue = useCallback((nextValue: string) => {
     editorLiveValueRef.current = nextValue
@@ -352,10 +471,11 @@ export function MarkdownEditor({
   }, [])
 
   const emitChange = useCallback((nextValue: string, view?: EditorView) => {
-    markLocalValue(nextValue)
+    const serializedValue = view ? serializeDocument(view) : nextValue
+    markLocalValue(serializedValue)
     if (view) onContentEditRef.current?.(view.state.doc.lineAt(view.state.selection.main.head).number)
-    onChangeRef.current(nextValue)
-  }, [markLocalValue])
+    onChangeRef.current(serializedValue)
+  }, [markLocalValue, serializeDocument])
 
   const dispatchCurrentValue = useCallback((view: EditorView) => {
     emitChange(view.state.doc.toString(), view)
@@ -502,7 +622,6 @@ export function MarkdownEditor({
     replaceSelection('color', normalized)
   }, [replaceSelection])
 
-  const markdownExtension = useMemo(() => markdown(), [])
   const mobileSafeEditorTheme = useMemo(
     () =>
       EditorView.theme({
@@ -521,27 +640,29 @@ export function MarkdownEditor({
     [],
   )
 
-  const editorKeymap = useMemo(
-    () =>
-      // CodeMirror stores these command callbacks and invokes them from editor events.
-      // eslint-disable-next-line react-hooks/refs
-      keymap.of([
-        { key: 'Mod-s', run: () => { onSaveShortcut?.(); return true } },
-        { key: 'Mod-b', run: (view) => { replaceSelectionInView(view, 'bold'); return true } },
-        { key: 'Mod-i', run: (view) => { replaceSelectionInView(view, 'italic'); return true } },
-        { key: 'Mod-u', run: (view) => { replaceSelectionInView(view, 'underline'); return true } },
-        { key: 'Mod-h', run: (view) => { replaceSelectionInView(view, 'highlight'); return true } },
-        { key: 'Mod-`', run: (view) => { replaceSelectionInView(view, 'inlineCode'); return true } },
-        { key: 'Mod-e', run: (view) => { replaceSelectionInView(view, 'quote'); return true } },
-        { key: 'Mod-d', run: (view) => { replaceSelectionInView(view, 'strikethrough'); return true } },
-        { key: 'Shift-Enter', run: (view) => { insertBreak(view); return true } },
-      ]),
-    [insertBreak, onSaveShortcut, replaceSelectionInView],
-  )
+  useEffect(() => {
+    if (!editorView) return undefined
+    editorCommandHandlers.set(editorView, { readOnly, save: onSaveShortcut, format: replaceSelectionInView, insertBreak })
+    return () => {
+      editorCommandHandlers.delete(editorView)
+    }
+  }, [editorView, insertBreak, onSaveShortcut, readOnly, replaceSelectionInView])
 
   const editorExtensions = useMemo(
-    () => [markdownExtension, EditorView.lineWrapping, mobileSafeEditorTheme, editorKeymap],
-    [editorKeymap, markdownExtension, mobileSafeEditorTheme],
+    () => [
+      EditorState.lineSeparator.of(editorSession.lineSeparator),
+      mobileSafeEditorTheme,
+      editorKeymap,
+      editorSession.modeCompartment.of(
+        createMarkdownModeExtensions(editorSession.mode, editorSession.theme, editorSession.plugins),
+      ),
+      editorSession.themeCompartment.of(createFluentEditorTheme(editorSession.theme)),
+      editorSession.readOnlyCompartment.of([
+        EditorState.readOnly.of(editorSession.readOnly),
+        EditorView.editable.of(!editorSession.readOnly),
+      ]),
+    ],
+    [editorSession, mobileSafeEditorTheme],
   )
 
   const basicSetup = useMemo(
@@ -550,18 +671,68 @@ export function MarkdownEditor({
       highlightActiveLine: true,
       highlightActiveLineGutter: true,
       lineNumbers: true,
+      history: true,
+      defaultKeymap: true,
+      historyKeymap: true,
     }),
     [],
   )
 
+  useEffect(() => {
+    if (!editorView || activeEditorSessionRef.current !== editorSession) return
+
+    const nextMode = mode
+    const nextTheme: MarkdownEditorTheme = resolvedMode
+    const nextReadOnly = readOnly
+    if (configuredEditorSessionRef.current !== editorSession) {
+      configuredEditorSessionRef.current = editorSession
+      configuredModeRef.current = editorSession.mode
+      configuredThemeRef.current = editorSession.theme
+      configuredResolverRef.current = resolveResourceUrl
+      configuredReadOnlyRef.current = editorSession.readOnly
+    }
+    const resolverChanged = configuredResolverRef.current !== resolveResourceUrl
+    if (
+      configuredModeRef.current === nextMode &&
+      configuredThemeRef.current === nextTheme &&
+      configuredReadOnlyRef.current === nextReadOnly &&
+      !resolverChanged
+    ) return
+
+    editorView.dispatch({
+      effects: [
+        editorSession.modeCompartment.reconfigure(
+          createMarkdownModeExtensions(nextMode, nextTheme, editorSession.plugins),
+        ),
+        editorSession.themeCompartment.reconfigure(createFluentEditorTheme(nextTheme)),
+        editorSession.readOnlyCompartment.reconfigure([
+          EditorState.readOnly.of(nextReadOnly),
+          EditorView.editable.of(!nextReadOnly),
+        ]),
+      ],
+      annotations: Transaction.addToHistory.of(false),
+    })
+    configuredModeRef.current = nextMode
+    configuredThemeRef.current = nextTheme
+    configuredResolverRef.current = resolveResourceUrl
+    configuredReadOnlyRef.current = nextReadOnly
+  }, [editorSession, editorView, mode, readOnly, resolveResourceUrl, resolvedMode])
+
+  useEffect(() => {
+    if (!editorView || mode === 'preview') return undefined
+    const frame = window.requestAnimationFrame(() => editorView.requestMeasure())
+    return () => window.cancelAnimationFrame(frame)
+  }, [editorView, mode, resolvedMode])
+
   const runNativeHistory = (command: 'undo' | 'redo') => {
     if (!editorView) return
     editorView.focus()
-    document.execCommand(command)
+    if (command === 'undo') undo(editorView)
+    else redo(editorView)
   }
 
   useEffect(() => {
-    if (!editorView || !editRequest) return undefined
+    if (!editorView || !editRequest || readOnly) return undefined
     if (lastAppliedEditRequestIdRef.current === editRequest.id) return undefined
 
     // Mark the request before dispatching. The dispatch synchronously notifies the
@@ -602,7 +773,7 @@ export function MarkdownEditor({
 
     onEditConsumedRef.current?.(editRequest.id)
     return undefined
-  }, [editorView, editRequest, emitChange])
+  }, [editorView, editRequest, emitChange, readOnly])
 
   useEffect(() => {
     if (!editorView) return undefined
@@ -615,7 +786,7 @@ export function MarkdownEditor({
       window.cancelAnimationFrame(compositionFrameRef.current ?? 0)
       compositionFrameRef.current = window.requestAnimationFrame(() => {
         const view = editorViewRef.current ?? editorView
-        const nextValue = view.state.doc.toString()
+        const nextValue = serializeDocument(view)
         markLocalValue(nextValue)
         onContentEditRef.current?.(view.state.doc.lineAt(view.state.selection.main.head).number)
         onChangeRef.current(nextValue)
@@ -631,7 +802,7 @@ export function MarkdownEditor({
       editorView.dom.removeEventListener('compositionstart', handleCompositionStart)
       editorView.dom.removeEventListener('compositionend', handleCompositionEnd)
     }
-  }, [editorView, markLocalValue])
+  }, [editorView, markLocalValue, serializeDocument])
 
   useEffect(() => {
     if (!editorView || !onPasteImages) return undefined
@@ -656,11 +827,12 @@ export function MarkdownEditor({
     emitPreviewSyncPosition(update.view, 'cursor')
   }
 
-  const handleChange = (nextValue: string, update: ViewUpdate) => {
-    markLocalValue(nextValue)
+  const handleChange = (_nextValue: string, update: ViewUpdate) => {
+    const serializedValue = serializeDocument(update.view)
+    markLocalValue(serializedValue)
     if (!composingRef.current) {
       onContentEditRef.current?.(update.state.doc.lineAt(update.state.selection.main.head).number)
-      onChangeRef.current(nextValue)
+      onChangeRef.current(serializedValue)
     }
   }
 
@@ -729,10 +901,11 @@ export function MarkdownEditor({
         className={styles.root}
         value={editorSeedValue}
         height="560px"
-        theme={resolvedMode}
+        theme="none"
         extensions={editorExtensions}
         onChange={handleChange}
         onCreateEditor={(view) => {
+          activeEditorSessionRef.current = editorSession
           editorViewRef.current = view
           setEditorView(view)
           onEditorViewChangeRef.current?.(view)
@@ -753,7 +926,7 @@ function ToolbarButton({
 }: {
   label: string
   shortcut?: string
-  icon: JSX.Element
+  icon: ReactElement
   indicatorColor?: string
   onClick: () => void
 }) {

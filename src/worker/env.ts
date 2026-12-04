@@ -15,4 +15,5 @@ export type WorkerEnv = {
   BLOG_ADMIN_KV?: KVNamespace
   BLOG_ADMIN_DB?: D1Database
   BLOG_ASSET_CACHE?: R2Bucket
+  ASSETS?: Fetcher
 }

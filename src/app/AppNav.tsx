@@ -96,7 +96,6 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
       selectedValue={selectedValue(location.pathname)}
       style={type === 'inline' && collapsed ? { width: '72px' } : undefined}
       onOpenChange={(_, data: { open: boolean }) => onOpenChange?.(data.open)}
-      modalProps={type === 'overlay' ? { shouldFocusFirstFocusableItem: true } : undefined}
     >
       {type === 'overlay' && (
         <NavDrawerHeader className={styles.header}>

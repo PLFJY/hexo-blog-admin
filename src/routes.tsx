@@ -4,17 +4,19 @@ import { AuthGate } from './app/AuthGate'
 import { SetupGate } from './app/SetupGate'
 import { DashboardPage } from './pages/DashboardPage'
 import { CachePage } from './pages/CachePage'
-import { CustomizeFileEditorPage } from './pages/CustomizeFileEditorPage'
 import { CustomizeHomePage } from './pages/CustomizeHomePage'
-import { CustomizePanelPage } from './pages/CustomizePanelPage'
-import { DraftEditorPage } from './pages/DraftEditorPage'
 import { DraftsPage } from './pages/DraftsPage'
 import { PostsPage } from './pages/PostsPage'
-import { SourcePostEditorPage } from './pages/SourcePostEditorPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { LoginPage } from './pages/LoginPage'
 import { AppErrorPage } from './pages/AppErrorPage'
 import { NotFoundPage } from './pages/NotFoundPage'
+import {
+  CustomizeFileEditorRoute,
+  CustomizePanelRoute,
+  DraftEditorRoute,
+  SourcePostEditorRoute,
+} from './pages/LazyEditorRoutes'
 
 export const router = createBrowserRouter([
   {
@@ -35,19 +37,19 @@ export const router = createBrowserRouter([
             children: [
               { index: true, element: <DashboardPage /> },
               { path: 'posts', element: <PostsPage /> },
-              { path: 'posts/edit', element: <SourcePostEditorPage /> },
+              { path: 'posts/edit', element: <SourcePostEditorRoute /> },
               { path: 'drafts', element: <DraftsPage /> },
-              { path: 'drafts/edit', element: <DraftEditorPage /> },
+              { path: 'drafts/edit', element: <DraftEditorRoute /> },
               { path: 'cache', element: <CachePage /> },
               { path: 'hexo-settings', element: <CustomizeHomePage scope="hexo" /> },
               { path: 'theme-settings', element: <CustomizeHomePage scope="theme" /> },
-              { path: 'hexo-settings/panel/:panelId', element: <CustomizePanelPage /> },
-              { path: 'theme-settings/panel/:panelId', element: <CustomizePanelPage /> },
-              { path: 'hexo-settings/file/:fileId', element: <CustomizeFileEditorPage /> },
-              { path: 'theme-settings/file/:fileId', element: <CustomizeFileEditorPage /> },
+              { path: 'hexo-settings/panel/:panelId', element: <CustomizePanelRoute /> },
+              { path: 'theme-settings/panel/:panelId', element: <CustomizePanelRoute /> },
+              { path: 'hexo-settings/file/:fileId', element: <CustomizeFileEditorRoute /> },
+              { path: 'theme-settings/file/:fileId', element: <CustomizeFileEditorRoute /> },
               { path: 'customize', element: <Navigate to="/hexo-settings" replace /> },
-              { path: 'customize/panel/:panelId', element: <CustomizePanelPage /> },
-              { path: 'customize/file/:fileId', element: <CustomizeFileEditorPage /> },
+              { path: 'customize/panel/:panelId', element: <CustomizePanelRoute /> },
+              { path: 'customize/file/:fileId', element: <CustomizeFileEditorRoute /> },
               { path: 'settings', element: <SettingsPage /> },
               { path: '*', element: <NotFoundPage /> },
             ],

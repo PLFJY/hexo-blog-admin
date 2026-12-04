@@ -226,13 +226,13 @@ export function DashboardPage() {
         <section className={styles.card}>
           <Title3>{t('dashboard.quickActions')}</Title3>
           <div className={localStyles.actions}>
-            <Button as={NavLink} to="/posts" icon={<DocumentEditRegular />} className={localStyles.actionButton}>
+            <Button as="a" href="/posts" icon={<DocumentEditRegular />} className={localStyles.actionButton}>
               {t('dashboard.openPosts')} <ArrowRightRegular />
             </Button>
-            <Button as={NavLink} to="/drafts" icon={<DocumentEditRegular />} className={localStyles.actionButton}>
+            <Button as="a" href="/drafts" icon={<DocumentEditRegular />} className={localStyles.actionButton}>
               {t('dashboard.openDrafts')} <ArrowRightRegular />
             </Button>
-            <Button as={NavLink} to="/settings" icon={<SettingsRegular />} className={localStyles.actionButton}>
+            <Button as="a" href="/settings" icon={<SettingsRegular />} className={localStyles.actionButton}>
               {t('dashboard.openSettings')} <ArrowRightRegular />
             </Button>
             <Button
@@ -252,7 +252,7 @@ export function DashboardPage() {
       <section className={styles.card}>
         <div className={styles.row}>
           <Title3>{t('dashboard.recentDrafts')}</Title3>
-          <Button as={NavLink} to="/drafts" appearance="subtle">
+          <Button as="a" href="/drafts" appearance="subtle">
             {t('dashboard.viewAll')}
           </Button>
         </div>

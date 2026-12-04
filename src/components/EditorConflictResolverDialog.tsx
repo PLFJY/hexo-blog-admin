@@ -145,7 +145,7 @@ type PreviewSegment = {
 }
 
 const buildPreviewSegments = (hunks: MergeHunk[]): PreviewSegment[] =>
-  hunks.flatMap((hunk) => {
+  hunks.flatMap<PreviewSegment>((hunk) => {
     if (hunk.type === 'equal') return [{ id: `${hunk.id}:equal`, text: hunk.cloudLines.join(''), tone: 'equal' as const }]
     if (hunk.selected === 'manual') return [{ id: `${hunk.id}:manual`, text: hunk.manualText ?? '', tone: 'manual' as const }]
     if (hunk.selected === 'local') return [{ id: `${hunk.id}:local`, text: hunk.localLines.join(''), tone: 'local' as const }]
