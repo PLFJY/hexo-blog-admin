@@ -16,6 +16,11 @@ const source = `${article}\n\n${[
   '# Geometry stress fixtures',
   'A set of additional block renderers follows the real Firefox Kit article excerpt.',
   '',
+  '<div style="height:980px;padding:20px;border:1px solid #8884;background:#f5f5f5">',
+  '  <p>Tall block starts here and is taller than the editor viewport.</p>',
+  '  <p>Its height is supplied by the rendered HTML, not by the Markdown line count.</p>',
+  '</div>',
+  '',
   '<div style="max-width:760px;margin:auto;border:1px solid #8884;border-radius:8px;overflow:hidden">',
   '  <img src="https://assets.example.test/delayed.svg" alt="Delayed image" style="display:block;width:100%;aspect-ratio:4/3;object-fit:cover">',
   '  <p>First delayed block widget.</p>',
@@ -99,6 +104,9 @@ window.__setEditorMode = (nextMode, nextTheme) => {
     ],
   })
 }
-window.__htmlBlockRanges = upstreamHTMLBaseline
-  ? []
-  : view.state.field(htmlBlockDecorationField).blocks.map(({ from, to }) => ({ from, to }))
+Object.defineProperty(window, '__htmlBlockRanges', {
+  configurable: true,
+  get: () => upstreamHTMLBaseline
+    ? []
+    : view.state.field(htmlBlockDecorationField).blocks.map(({ from, to }) => ({ from, to })),
+})

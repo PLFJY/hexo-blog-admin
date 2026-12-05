@@ -6,7 +6,8 @@ import type { BlockParser, MarkdownConfig } from '@lezer/markdown'
 import { resolveWidgetRange } from 'draftly/lib'
 import { sanitizeMarkdownHtml } from '../../lib/markdownSanitizer'
 import type { ResolvedMarkdownResourceUrl } from '../../lib/markdownResource'
-import { observeWidgetSize } from './widgetMeasure'
+import { observeWidgetSize, requestWidgetMeasure } from './widgetMeasure'
+import { refreshMarkdownBlockDecorations } from './markdownParseRefresh'
 
 const opening = /^\{%\s*notel\s+([a-z][a-z0-9-]{0,31})\s+([a-z][a-z0-9-]{0,63})\s+(.+?)\s*%\}$/i
 const closing = /^\{%\s*endnotel\s*%\}$/i
@@ -111,17 +112,13 @@ class HexoNotelWidget extends WidgetType {
       }, { html: false })
       const trustedBlobUrls = new Set<string>()
       body.innerHTML = sanitizeMarkdownHtml(renderer.render(this.source, { trustedBlobUrls }), trustedBlobUrls)
-      window.requestAnimationFrame(() => {
-        if (aside.isConnected) view.requestMeasure()
-      })
+      if (aside.isConnected) requestWidgetMeasure(view)
     }).catch((error: unknown) => {
       if (!aside.isConnected) return
       aside.classList.add('cm-hexo-notel--render-error')
       body.textContent = this.source
       console.error('Unable to render Hexo note body', error)
-      window.requestAnimationFrame(() => {
-        if (aside.isConnected) view.requestMeasure()
-      })
+      requestWidgetMeasure(view)
     })
     return aside
   }
@@ -150,7 +147,7 @@ export class HexoNotelPlugin extends DecorationPlugin {
     this.decorationField = StateField.define<NotelFieldValue>({
       create: (state) => this.computeDecorations(state),
       update: (value, transaction) => {
-        if (transaction.docChanged || transaction.effects.some((effect) => effect.is(this.refreshEffect))) {
+        if (transaction.docChanged || transaction.effects.some((effect) => effect.is(this.refreshEffect) || effect.is(refreshMarkdownBlockDecorations))) {
           return this.computeDecorations(transaction.state)
         }
         if (transaction.startState.selection.eq(transaction.state.selection) || this.activeRangeIndexes(value.ranges, transaction.startState.selection.ranges) === this.activeRangeIndexes(value.ranges, transaction.state.selection.ranges)) {

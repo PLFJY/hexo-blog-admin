@@ -2,11 +2,19 @@
 
 import MarkdownIt from 'markdown-it'
 import { describe, expect, it } from 'vitest'
-import { sanitizeMarkdownHtml, sanitizeMermaidSvg } from './markdownSanitizer'
+import { isSafeMarkdownLinkUrl, sanitizeMarkdownHtml, sanitizeMermaidSvg } from './markdownSanitizer'
 import { createMarkdownRenderer } from './markdownRenderer'
 import { hexoNotelPlugin } from '../shared/hexoMarkdown'
 
 describe('Markdown rendering safety and Hexo tags', () => {
+  it('accepts relative and safe web links while rejecting executable protocols', () => {
+    expect(isSafeMarkdownLinkUrl('../guide/')).toBe(true)
+    expect(isSafeMarkdownLinkUrl('https://example.com/a')).toBe(true)
+    expect(isSafeMarkdownLinkUrl('mailto:editor@example.com')).toBe(true)
+    expect(isSafeMarkdownLinkUrl('javascript:alert(1)')).toBe(false)
+    expect(isSafeMarkdownLinkUrl('data:text/html,unsafe')).toBe(false)
+  })
+
   it('removes executable HTML and unsafe URLs while retaining safe links and images', () => {
     const html = sanitizeMarkdownHtml('<script>alert(1)</script><img src="x" onerror="alert(2)"><a href="javascript:alert(3)">bad</a><a href="https://example.com">safe</a>')
     expect(html).not.toContain('<script')

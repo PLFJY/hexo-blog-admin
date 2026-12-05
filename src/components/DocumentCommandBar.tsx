@@ -1,6 +1,7 @@
-import { Button, Text, Tooltip, makeStyles, tokens } from '@fluentui/react-components'
-import { ArrowLeftRegular } from '@fluentui/react-icons'
+import { Button, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, Text, Tooltip, makeStyles, tokens } from '@fluentui/react-components'
+import { ArrowLeftRegular, MoreHorizontalRegular } from '@fluentui/react-icons'
 import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 
 const useStyles = makeStyles({
   root: {
@@ -11,12 +12,17 @@ const useStyles = makeStyles({
     padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground1,
+    '@media (max-width: 720px)': {
+      gap: tokens.spacingHorizontalS,
+      padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalS}`,
+    },
   },
   titleBlock: {
     display: 'grid',
     gap: tokens.spacingVerticalXXS,
     flex: 1,
     minWidth: '96px',
+    '@media (max-width: 720px)': { minWidth: 0 },
   },
   title: {
     overflow: 'hidden',
@@ -28,6 +34,7 @@ const useStyles = makeStyles({
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+    '@media (max-width: 720px)': { maxWidth: '100%' },
   },
   actions: {
     display: 'flex',
@@ -35,11 +42,28 @@ const useStyles = makeStyles({
     flex: '0 1 auto',
     gap: tokens.spacingHorizontalXS,
     minWidth: 0,
-    overflowX: 'auto',
-    scrollbarWidth: 'thin',
+    overflow: 'visible',
     whiteSpace: 'nowrap',
+    '@media (max-width: 720px)': { display: 'none' },
   },
+  mobileActions: {
+    display: 'none',
+    '@media (max-width: 720px)': {
+      display: 'flex',
+      alignItems: 'center',
+      gap: tokens.spacingHorizontalXS,
+      minWidth: 0,
+    },
+  },
+  mobilePrimary: {
+    flexShrink: 0,
+    minHeight: '44px',
+    '& button': { minHeight: '44px' },
+  },
+  moreButton: { minWidth: '44px', minHeight: '44px' },
 })
+
+export type MobileDocumentAction = { id: string; label: string; disabled?: boolean; onSelect: () => void }
 
 export function DocumentCommandBar({
   backLabel,
@@ -47,14 +71,19 @@ export function DocumentCommandBar({
   title,
   status,
   actions,
+  mobilePrimaryAction,
+  mobileMoreActions = [],
 }: {
   backLabel: string
   onBack: () => void
   title: string
   status?: string
   actions: ReactNode
+  mobilePrimaryAction?: ReactNode
+  mobileMoreActions?: MobileDocumentAction[]
 }) {
   const styles = useStyles()
+  const { t } = useTranslation()
 
   return (
     <header className={styles.root}>
@@ -68,6 +97,25 @@ export function DocumentCommandBar({
       <div className={styles.actions} role="group" aria-label={title}>
         {actions}
       </div>
+      {mobilePrimaryAction || mobileMoreActions.length > 0 ? (
+        <div className={styles.mobileActions}>
+          {mobilePrimaryAction ? <div className={styles.mobilePrimary}>{mobilePrimaryAction}</div> : null}
+          {mobileMoreActions.length > 0 ? (
+            <Menu positioning="below-end">
+              <MenuTrigger disableButtonEnhancement>
+                <MenuButton className={styles.moreButton} appearance="subtle" icon={<MoreHorizontalRegular />} aria-label={t('actions.more')} />
+              </MenuTrigger>
+              <MenuPopover>
+                <MenuList>
+                  {mobileMoreActions.map((action) => (
+                    <MenuItem key={action.id} disabled={action.disabled} onClick={action.onSelect}>{action.label}</MenuItem>
+                  ))}
+                </MenuList>
+              </MenuPopover>
+            </Menu>
+          ) : null}
+        </div>
+      ) : null}
     </header>
   )
 }

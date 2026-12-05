@@ -1,10 +1,11 @@
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { syntaxTree } from '@codemirror/language'
 import { StateField, type EditorState, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { MathPlugin } from 'draftly/plugins/math'
 import katex from 'katex'
 import { resolveWidgetRange } from 'draftly/lib'
 import { observeWidgetSize } from './widgetMeasure'
+import { refreshMarkdownBlockDecorations } from './markdownParseRefresh'
 
 type MathRange = { from: number; to: number; latex: string; block: boolean }
 type MathFieldValue = { ranges: MathRange[]; active: string; decorations: DecorationSet }
@@ -84,7 +85,7 @@ export class SafeMathPlugin extends MathPlugin {
     this.field = StateField.define({
       create: (state) => this.buildField(state, this.readRanges(state)),
       update: (value, transaction) => {
-        if (transaction.docChanged || transaction.reconfigured) return this.buildField(transaction.state, this.readRanges(transaction.state))
+        if (transaction.docChanged || transaction.reconfigured || transaction.effects.some((effect) => effect.is(refreshMarkdownBlockDecorations))) return this.buildField(transaction.state, this.readRanges(transaction.state))
         if (transaction.startState.selection.eq(transaction.state.selection)) return value
         const active = this.activeRanges(transaction.state, value.ranges)
         return active === value.active ? value : this.buildField(transaction.state, value.ranges)
@@ -100,7 +101,7 @@ export class SafeMathPlugin extends MathPlugin {
   override buildDecorations(): void {}
 
   private readRanges(state: EditorState): MathRange[] {
-    const tree = ensureSyntaxTree(state, state.doc.length, 1000) ?? syntaxTree(state)
+    const tree = syntaxTree(state)
     const ranges: MathRange[] = []
     tree.iterate({
       enter: (node) => {

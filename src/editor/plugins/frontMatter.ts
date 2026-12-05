@@ -6,6 +6,7 @@ import type { BlockParser, MarkdownConfig } from '@lezer/markdown'
 import { DecorationPlugin } from 'draftly/editor'
 import { resolveWidgetRange } from 'draftly/lib'
 import { isMap, parseDocument } from 'yaml'
+import { refreshMarkdownBlockDecorations } from './markdownParseRefresh'
 
 type Summary = { title: string; date: string; updated: string; tags: string[]; categories: string[]; published?: boolean }
 type FrontMatterLabels = { frontMatter: string; date: string; updated: string; tags: string; categories: string; published: string; unpublished: string }
@@ -147,7 +148,7 @@ export class FrontMatterPlugin extends DecorationPlugin {
     this.field = StateField.define({
       create: (state) => this.buildField(state),
       update: (value, transaction) => {
-        if (transaction.docChanged || (this.selectionOverlaps(value.ranges, transaction.startState) !== this.selectionOverlaps(value.ranges, transaction.state))) return this.buildField(transaction.state)
+        if (transaction.docChanged || transaction.effects.some((effect) => effect.is(refreshMarkdownBlockDecorations)) || (this.selectionOverlaps(value.ranges, transaction.startState) !== this.selectionOverlaps(value.ranges, transaction.state))) return this.buildField(transaction.state)
         return value
       },
       provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),

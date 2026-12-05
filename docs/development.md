@@ -159,9 +159,11 @@ KV 保存：
 
 - `MarkdownEditor` 保留一个 CodeMirror `EditorView` / `EditorState`，用 `Compartment` 更新模式、主题和发布期间的只读状态。只有 `documentKey` 变化或真正重置文档时才重建实例。
 - 编辑器格式命令使用 Fluent `Toolbar` 与 priority overflow；窄屏时保留常用命令，其他操作可从“更多格式命令”菜单访问。
+- 标题、链接、表格和代码块提供结构化插入对话框，最终仍由 CodeMirror Transaction 编辑 Markdown 原文；链接插入只接受安全协议或相对地址。
 - Live 模式通过 `src/editor/markdownModes.ts` 把 Draftly 3.0.1 作为扩展接入。插件由编辑器会话工厂创建；`TablePlugin` 保留解析、装饰和显式命令，但禁用会自动规范化文档的视图生命周期回调。
 - Source / Split 源码模式使用 GFM、Draftly 行内扩展语法及 Front Matter / Hexo Note 解析器，仍显示完整 Markdown 原文。
 - 多行 HTMLBlock 由 `htmlBlockDecorationField` StateField 直接向 CodeMirror 提供完整范围的 block replacement；内置 HTMLPlugin 只处理安全的 inline HTML，避免 viewport-scoped inline Widget 加 `display:none` 隐藏源码行造成高度映射失步。HTML、图片、数学、Mermaid 和 Note Widget 用 `estimatedHeight` 与合并后的 `requestMeasure()` / `ResizeObserver` 管理异步尺寸。
+- `markdownParseRefreshExtension` 通过 CodeMirror `forceParsing()` 在短任务中推进当前视口的语法树，解析推进后才派发不进入历史的 `refreshMarkdownBlockDecorations` effect。块级 StateField 据此刷新已解析范围；普通选区移动不遍历整篇文档，也不会为阅读滚动 reveal 光标。该边界同时保证 CodeMirror 的已解析上下文与 StateField 使用的树快照同步。
 - CodeMirror basic setup 独占 history 和默认按键；应用快捷键使用最高优先级。Draftly 的 Markdown keymap、HTML 补全和粘贴 URL 转链接仍由其 Markdown 支持提供。
 - Live 图片与链接使用 Lezer 节点和应用资源解析器；不安全或无法解析的地址保留为可编辑源码。Front Matter 只在文档开头且 YAML 有效时折叠为摘要，显示 `title`、`date`、`updated`、`tags`、`categories` 和 `published`，点击可回到原文；Redefine 的 `{% notel ... %}` 通过受限解析器渲染，未知 Tag 保留源码。
 - 数学和 Mermaid 插件按文档内容动态加载，不重建 EditorView。编辑器 Mermaid、完整预览和发布检查共用 `src/lib/mermaidService.ts` 的串行初始化、严格安全配置和缓存。文档发布校验独立于可见预览，并与实际提交版本对应；预览渲染错误单独报告。

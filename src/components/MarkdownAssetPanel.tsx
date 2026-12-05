@@ -183,7 +183,7 @@ type MarkdownAssetPanelProps = {
   sourceAssets?: PostAsset[]
   onAssetsChange: (assets: DraftAsset[]) => void
   onDraftIdChange?: (draftId: string) => void
-  onInsertMarkdown: (markdown: string) => void
+  onInsertMarkdown: (markdown: string, anchorId?: string) => void
   onMarkdownPathReplace?: (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => void
   onSourceAssetRename?: (asset: PostAsset, filename: string) => void
   onSourceAssetDelete?: (asset: PostAsset) => void
@@ -195,7 +195,7 @@ type MarkdownAssetPanelProps = {
 export type IncomingImageSource = 'file-picker' | 'clipboard-button' | 'paste'
 
 export type MarkdownAssetPanelHandle = {
-  handleIncomingImageFiles: (files: File[], source: IncomingImageSource) => Promise<void>
+  handleIncomingImageFiles: (files: File[], source: IncomingImageSource, expectedToken?: object, anchorId?: string) => Promise<void>
   isOperationBusy: () => boolean
 }
 
@@ -298,7 +298,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   const visibleMessage = message?.operationToken === operationToken ? message : null
   const visibleCompressionDialog = compressionDialog?.operationToken === operationToken ? compressionDialog : null
 
-  const refresh = useCallback(async (targetDraftId = draftId, expectedToken = operationToken, targetRelativeId = relativeId) => {
+  const refresh = useCallback(async (targetDraftId = draftId, expectedToken: object = operationToken, targetRelativeId = relativeId) => {
     if (!targetDraftId) return
     const response = await getJson<DraftAssetListResponse>(`/assets?draftId=${encodeURIComponent(targetDraftId)}&relativeId=${encodeURIComponent(targetRelativeId)}`)
     if (!isCurrentOperation(expectedToken)) return
@@ -320,7 +320,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     return btoa(binary)
   }
 
-  const upload = useCallback(async (file: File, options?: { insertMarkdown?: boolean }, expectedToken = contextRef.current.operationToken) => {
+  const upload = useCallback(async (file: File, options?: { insertMarkdown?: boolean; anchorId?: string }, expectedToken: object = contextRef.current.operationToken) => {
     const uploadContext = contextRef.current
     if (uploadContext.operationToken !== expectedToken) return null
     setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.uploading') })
@@ -342,7 +342,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     contextRef.current.onAssetsChange(response.manifest.assets)
     await refresh(response.asset.draftId, expectedToken, uploadContext.relativeId)
     if (options?.insertMarkdown !== false && isCurrentOperation(expectedToken)) {
-      contextRef.current.onInsertMarkdown(`![${response.asset.filename}](${response.asset.markdownPath})`)
+      contextRef.current.onInsertMarkdown(`![${response.asset.filename}](${response.asset.markdownPath})`, options?.anchorId)
     }
     return response.asset
   }, [isCurrentOperation, refresh, setMessageForOperation, t])
@@ -359,7 +359,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     if (decision !== 'compress') setCompressionDialog(null)
   }
 
-  const handleIncomingImageFiles = useCallback(async (files: File[], source: IncomingImageSource, expectedToken = contextRef.current.operationToken) => {
+  const handleIncomingImageFiles = useCallback(async (files: File[], source: IncomingImageSource, expectedToken: object = contextRef.current.operationToken, anchorId?: string) => {
     const finishOperation = beginOperation()
     try {
       void source
@@ -409,7 +409,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
 
         try {
           setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.uploading') })
-          const asset = await upload(uploadFile, undefined, expectedToken)
+          const asset = await upload(uploadFile, { anchorId }, expectedToken)
           if (!asset || !isCurrentOperation(expectedToken)) return
           setMessageForOperation(expectedToken, {
             kind: 'success',

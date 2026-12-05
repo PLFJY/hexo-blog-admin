@@ -1,4 +1,4 @@
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { syntaxTree } from '@codemirror/language'
 import { StateField, type EditorState } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import type { BlockParser, MarkdownConfig } from '@lezer/markdown'
@@ -6,6 +6,7 @@ import { MermaidPlugin } from 'draftly/plugins/mermaid'
 import { resolveWidgetRange } from 'draftly/lib'
 import { validateAndRenderMermaid, type MermaidTheme } from '../../lib/mermaidService'
 import { observeWidgetSize } from './widgetMeasure'
+import { refreshMarkdownBlockDecorations } from './markdownParseRefresh'
 
 const fenceOpening = /^ {0,3}(`{3,}|~{3,})[ \t]*mermaid(?:[ \t].*)?$/i
 export type MermaidLabels = {
@@ -133,7 +134,7 @@ export class HexoMermaidPlugin extends MermaidPlugin {
     this.field = StateField.define({
       create: (state) => this.buildField(state, this.readBlocks(state)),
       update: (value, transaction) => {
-        if (transaction.docChanged || transaction.reconfigured) return this.buildField(transaction.state, this.readBlocks(transaction.state))
+        if (transaction.docChanged || transaction.reconfigured || transaction.effects.some((effect) => effect.is(refreshMarkdownBlockDecorations))) return this.buildField(transaction.state, this.readBlocks(transaction.state))
         if (transaction.startState.selection.eq(transaction.state.selection)) return value
         const active = this.activeBlockKey(transaction.state, value.blocks)
         return active === value.active ? value : this.buildField(transaction.state, value.blocks)
@@ -161,7 +162,7 @@ export class HexoMermaidPlugin extends MermaidPlugin {
   }
 
   private readBlocks(state: EditorState): MermaidBlockRange[] {
-    const tree = ensureSyntaxTree(state, state.doc.length, 1000) ?? syntaxTree(state)
+    const tree = syntaxTree(state)
     const blocks: MermaidBlockRange[] = []
     tree.iterate({
       enter: (node) => {

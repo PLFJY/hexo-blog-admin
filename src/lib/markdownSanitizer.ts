@@ -2,6 +2,10 @@ import DOMPurify from 'dompurify'
 
 const allowedMarkdownUri = /^(?:(?:https?|mailto|tel):[^\s]*|data:image\/(?:avif|gif|jpeg|png|webp);base64,[a-z0-9+/]+=*|(?!(?:[a-z][a-z\d+.-]*):)[^\s]*)$/i
 
+export function isSafeMarkdownLinkUrl(value: string) {
+  return /^(?:(?:https?|mailto|tel):[^\s]*|(?!(?:[a-z][a-z\d+.-]*):)[^\s]*)$/i.test(value.trim())
+}
+
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 function markdownUriPattern(trustedBlobUrls: ReadonlySet<string>) {

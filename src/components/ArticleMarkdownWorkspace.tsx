@@ -1,6 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { Button, DrawerBody, DrawerHeader, DrawerHeaderTitle, InlineDrawer, makeStyles, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, mergeClasses, OverlayDrawer, Tab, TabList, tokens } from "@fluentui/react-components";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { MarkdownEditor } from "./MarkdownEditor";
 import type { MarkdownEditRequest, PreviewSyncPosition } from "./MarkdownEditor";
@@ -16,6 +17,7 @@ const MarkdownPreview = lazy(() => import("./MarkdownPreview").then((module) => 
 
 const useStyles = makeStyles({
   root: {
+    position: "relative",
     display: "grid",
     gridTemplateColumns: "minmax(0, 1fr)",
     gridTemplateRows: "auto auto minmax(0, 1fr) auto",
@@ -47,6 +49,10 @@ const useStyles = makeStyles({
     borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground1,
   },
+  drawerPanelHost: {
+    minWidth: 0,
+    minHeight: 0,
+  },
   column: {
     minWidth: 0,
     minHeight: 0,
@@ -60,6 +66,9 @@ const useStyles = makeStyles({
   },
   singleColumnRoot: {
     gridTemplateColumns: "minmax(0, 1fr)",
+  },
+  compactWorkspace: {
+    gridTemplateRows: "auto auto minmax(0, 1fr) 0",
   },
   modeBar: {
     gridColumn: "1 / -1",
@@ -75,16 +84,20 @@ const useStyles = makeStyles({
     overflowX: "auto",
     '@media (max-width: 680px)': { display: "none" },
   },
+  modeTabsCompact: { display: 'none' },
   modeMenuButton: {
     display: "none",
     '@media (max-width: 680px)': { display: "inline-flex" },
   },
+  modeMenuButtonCompact: { display: 'inline-flex' },
   modeActions: {
     display: "flex",
     alignItems: "center",
     gap: tokens.spacingHorizontalS,
     minWidth: 0,
   },
+  focusModeButton: { '@media (max-width: 720px)': { display: 'none' } },
+  focusModeButtonCompact: { display: 'none' },
   auxiliaryButton: { flexShrink: 0 },
   splitSeparator: {
     width: "10px",
@@ -116,6 +129,7 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase200,
     overflowWrap: "anywhere",
   },
+  statusBarCompact: { display: 'none' },
   statusLowPriority: { '@media (max-width: 560px)': { display: "none" } },
   hiddenColumn: {
     display: "none",
@@ -436,8 +450,8 @@ type ArticleMarkdownWorkspaceProps = {
   assets?: DraftAsset[];
   onAssetObjectUrlsChange?: (urls: Record<string, string>) => void;
   editRequest?: MarkdownEditRequest;
-  onEditConsumed?: (id: number) => void;
-  onPasteImages?: (files: File[]) => void;
+  onEditConsumed?: (id: string) => void;
+  onPasteImages?: (files: File[], anchorId: string, releaseAnchor: () => void) => void;
   onSaveShortcut?: () => void;
   onMermaidRenderErrorsChange?: (errors: MermaidRenderError[]) => void;
   onMermaidValidationErrorsChange?: (errors: MermaidRenderError[]) => void;
@@ -805,6 +819,11 @@ export function ArticleMarkdownWorkspace({
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const [splitRatio, setSplitRatio] = useState(50);
   const [auxiliaryPanelOpen, setAuxiliaryPanelOpen] = useState(false);
+  const [inlineDrawerHost, setInlineDrawerHost] = useState<HTMLDivElement | null>(null);
+  const [overlayDrawerHost, setOverlayDrawerHost] = useState<HTMLDivElement | null>(null);
+  const [auxiliaryPortalTarget] = useState<HTMLElement | null>(() =>
+    typeof document === "undefined" ? null : document.createElement("div"),
+  );
   const useInlineDrawer = workspaceWidth >= 1240;
   const inlineDrawerOpen = Boolean(auxiliaryPanelOpen && useInlineDrawer);
   const splitUnavailable = workspaceWidth - (inlineDrawerOpen ? 360 : 0) <= 960;
@@ -828,6 +847,16 @@ export function ArticleMarkdownWorkspace({
   const mermaidValidationRunRef = useRef(0);
   const editorViewRef = useRef<EditorView | null>(null);
   const previewRootRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!auxiliaryPortalTarget || !auxiliaryPanel) return;
+    const target = useInlineDrawer ? inlineDrawerHost : overlayDrawerHost;
+    if (!target) return;
+    target.appendChild(auxiliaryPortalTarget);
+    return () => {
+      if (auxiliaryPortalTarget.parentElement === target) auxiliaryPortalTarget.remove();
+    };
+  }, [auxiliaryPanel, auxiliaryPortalTarget, inlineDrawerHost, overlayDrawerHost, useInlineDrawer]);
 
   const scrollMapRef = useRef<PreviewLineMap | undefined>(undefined);
   const scrollMapDirtyRef = useRef(true);
@@ -2144,13 +2173,13 @@ export function ArticleMarkdownWorkspace({
     <>
     <div
       ref={workspaceRootRef}
-      className={mergeClasses(styles.root, !isSplitMode && styles.singleColumnRoot)}
+      className={mergeClasses(styles.root, !isSplitMode && styles.singleColumnRoot, workspaceWidth <= 720 && styles.compactWorkspace)}
       style={{ gridTemplateColumns: inlineDrawerOpen ? "minmax(0, 1fr) 360px" : "minmax(0, 1fr)" }}
     >
       <div className={styles.commandBar}>{commandBar}</div>
       <div className={styles.modeBar}>
         <TabList
-          className={styles.modeTabs}
+          className={mergeClasses(styles.modeTabs, workspaceWidth <= 720 && styles.modeTabsCompact)}
           aria-label={t("editor.mode.label")}
           size="small"
           selectedValue={effectiveMode}
@@ -2168,7 +2197,7 @@ export function ArticleMarkdownWorkspace({
         <div className={styles.modeActions}>
           <Menu positioning="below-end">
             <MenuTrigger disableButtonEnhancement>
-              <MenuButton className={styles.modeMenuButton} appearance="subtle" size="small" aria-label={t("editor.mode.label")}>
+                <MenuButton className={mergeClasses(styles.modeMenuButton, workspaceWidth <= 720 && styles.modeMenuButtonCompact)} appearance="subtle" size="small" aria-label={t("editor.mode.label")}>
                 {t(`editor.mode.${effectiveMode}`)}
               </MenuButton>
             </MenuTrigger>
@@ -2187,7 +2216,8 @@ export function ArticleMarkdownWorkspace({
               </MenuList>
             </MenuPopover>
           </Menu>
-          <Button
+            <Button
+              className={mergeClasses(styles.focusModeButton, workspaceWidth <= 720 && styles.focusModeButtonCompact)}
             appearance="subtle"
             size="small"
             aria-pressed={focusMode}
@@ -2225,6 +2255,7 @@ export function ArticleMarkdownWorkspace({
             value={markdown}
             onChange={onChange}
             mode={effectiveMode}
+            compact={workspaceWidth <= 720}
             readOnly={readOnly}
             resolveResourceUrl={resolveResourceUrl}
             onPreviewSyncPositionChange={handlePreviewSyncPositionChange}
@@ -2293,7 +2324,7 @@ export function ArticleMarkdownWorkspace({
           </div>
         ) : null}
       </div>
-      <footer className={styles.statusBar} aria-label={t("editor.status.label")}>
+      <footer className={mergeClasses(styles.statusBar, workspaceWidth <= 720 && styles.statusBarCompact)} aria-label={t("editor.status.label")}>
         <span>{t("editor.status.markdown")} · {t("editor.status.characters", { count: Array.from(markdown).length })}</span>
         <span className={styles.statusLowPriority}>{t("editor.status.lines", { count: lineCount })}</span>
         <span>{t("editor.status.position", cursorPosition)}</span>
@@ -2312,7 +2343,7 @@ export function ArticleMarkdownWorkspace({
               {t("editor.auxiliaryPanel")}
             </DrawerHeaderTitle>
           </DrawerHeader>
-          <DrawerBody>{auxiliaryPanel}</DrawerBody>
+          <DrawerBody><div ref={setInlineDrawerHost} className={styles.drawerPanelHost} /></DrawerBody>
         </InlineDrawer>
       ) : null}
     </div>
@@ -2329,9 +2360,10 @@ export function ArticleMarkdownWorkspace({
             {t("editor.auxiliaryPanel")}
           </DrawerHeaderTitle>
         </DrawerHeader>
-        <DrawerBody>{auxiliaryPanel}</DrawerBody>
+        <DrawerBody><div ref={setOverlayDrawerHost} className={styles.drawerPanelHost} /></DrawerBody>
       </OverlayDrawer>
     ) : null}
+    {auxiliaryPanel && auxiliaryPortalTarget ? createPortal(auxiliaryPanel, auxiliaryPortalTarget) : null}
     </>
   );
 }

@@ -9,7 +9,7 @@ import { useAppTheme } from '../app/themeContext'
 import { ArticleMarkdownWorkspace } from '../components/ArticleMarkdownWorkspace'
 import { DocumentCommandBar } from '../components/DocumentCommandBar'
 import type { MarkdownEditRequest } from '../components/MarkdownEditor'
-import { createMarkdownEditRequestId } from '../lib/markdownEditRequest'
+import { appendMarkdownEditRequest, consumeMarkdownEditRequest, createMarkdownEditRequestId } from '../lib/markdownEditRequest'
 import { EditorConflictResolverDialog } from '../components/EditorConflictResolverDialog'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
@@ -20,7 +20,7 @@ import { ApiError, getJson, sendJson } from '../lib/apiClient'
 import { decideEditorConflict } from '../lib/editorConflict'
 import { deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from '../lib/editorSnapshot'
 import { resolveMarkdownResourceUrl } from '../lib/markdownResource'
-import { registerEditorSnapshotFlusher } from '../lib/editorRecovery'
+import { useEditorSnapshotPersistence } from '../lib/useEditorSnapshotPersistence'
 import { validateMermaidMarkdown } from '../lib/mermaidValidation'
 import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
@@ -122,7 +122,7 @@ type State =
       assets: DraftAsset[]
       sourceAssets: PostAsset[]
       publicConfig?: PublicConfigResponse
-      editRequest?: MarkdownEditRequest
+      editRequests?: MarkdownEditRequest[]
       message?: string
       savedDraft?: DraftRecord
       assetObjectUrls: Record<string, string>
@@ -153,6 +153,8 @@ export function SourcePostEditorPage() {
   activeRelativeIdRef.current = relativeId
   const renamedFrom = params.get('renamedFrom') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
+  const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false)
+  const [changeIdOpen, setChangeIdOpen] = useState(false)
   const recoveryFailureMessage = t('conflict.recoverySaveFailed')
   const showRecoverySaveFailure = useCallback(() => {
     setState((current) => current.status === 'ready' && current.message !== recoveryFailureMessage
@@ -174,7 +176,7 @@ export function SourcePostEditorPage() {
       : current)
   }, [])
   const recoverySnapshotRef = useRef<Parameters<typeof writeEditorSnapshot>[0] | null>(null)
-  recoverySnapshotRef.current = state.status === 'ready' && !state.conflict
+  const recoverySnapshot: Parameters<typeof writeEditorSnapshot>[0] | null = state.status === 'ready' && !state.conflict
     ? {
         scope: `source:${state.post.post.relativeId}`,
         source: 'source',
@@ -183,22 +185,7 @@ export function SourcePostEditorPage() {
         baseRevision: state.baseRevision,
       }
     : null
-
-  useEffect(() => {
-    const flush = () => {
-      const snapshot = recoverySnapshotRef.current
-      if (!snapshot) return { stored: true }
-      const stored = snapshot.markdown === snapshot.baseMarkdown
-        ? deleteEditorSnapshot(snapshot.scope)
-        : writeEditorSnapshot(snapshot)
-      return { stored, markdown: snapshot.markdown }
-    }
-    const unregister = registerEditorSnapshotFlusher(flush)
-    return () => {
-      flush()
-      unregister()
-    }
-  }, [])
+  const { status: recoveryStatus } = useEditorSnapshotPersistence(recoverySnapshotRef, recoverySnapshot, showRecoverySaveFailure)
 
   useEffect(() => {
     let disposed = false
@@ -265,25 +252,6 @@ export function SourcePostEditorPage() {
     }
   }, [relativeId])
 
-  useEffect(() => {
-    if (state.status !== 'ready' || state.post.post.relativeId !== relativeId || state.conflict) return
-    if (state.markdown === state.baseMarkdown) {
-      deleteEditorSnapshot(`source:${relativeId}`)
-      return
-    }
-    const timer = window.setTimeout(() => {
-      const saved = writeEditorSnapshot({
-        scope: `source:${relativeId}`,
-        source: 'source',
-        markdown: state.markdown,
-        baseMarkdown: state.baseMarkdown,
-        baseRevision: state.baseRevision,
-      })
-      if (!saved) showRecoverySaveFailure()
-    }, 400)
-    return () => window.clearTimeout(timer)
-  }, [relativeId, showRecoverySaveFailure, state])
-
   const resolveResourceUrl = useMemo(() => {
     if (state.status !== 'ready') return undefined
     return (src: string) =>
@@ -331,8 +299,10 @@ export function SourcePostEditorPage() {
   }
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={() => window.location.reload()} />
 
-  const setMarkdown = (markdown: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, markdown } : current))
-  const insertMarkdown = (text: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, editRequest: { id: createMarkdownEditRequestId(), kind: 'insert', text } } : current))
+  const setMarkdown = (markdown: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, markdown, message: undefined } : current))
+  const insertMarkdown = (text: string, anchorId?: string) => setState((current) => current.status === 'ready' && !current.committing && !current.publishingDirectly
+    ? appendMarkdownEditRequest(current, { id: createMarkdownEditRequestId(), documentKey: current.post.post.relativeId, kind: 'insert', text, anchorId })
+    : current)
   const replaceMarkdownPath = (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => {
     if (operationInFlightRef.current) return
     const replacements = createMarkdownAssetReplacements(oldPath, newPath, oldFilename, newFilename)
@@ -340,7 +310,8 @@ export function SourcePostEditorPage() {
       ? {
           ...current,
           markdown: applyMarkdownTextReplacements(current.markdown, replacements),
-          editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-all', replacements },
+          message: undefined,
+          editRequests: [...(current.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: current.post.post.relativeId, kind: 'replace-all', replacements }],
         }
       : current))
   }
@@ -357,7 +328,7 @@ export function SourcePostEditorPage() {
       markdown: submittedMarkdown,
     })
       .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? { ...current, markdown: response.markdown, editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown: response.markdown }, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }
+        ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown })
         : current))
       .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
@@ -377,7 +348,7 @@ export function SourcePostEditorPage() {
       markdown: submittedMarkdown,
     })
       .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? { ...current, markdown: response.markdown, editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown: response.markdown }, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }
+        ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown })
         : current))
       .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
@@ -491,7 +462,7 @@ export function SourcePostEditorPage() {
   const resolveConflictWithCloud = () => {
     deleteEditorSnapshot(`source:${relativeId}`)
     const markdown = state.conflict?.cloudMarkdown ?? state.markdown
-    setState({ ...state, markdown, editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown }, conflict: undefined, message: undefined, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
+    setState(appendMarkdownEditRequest({ ...state, markdown, conflict: undefined, message: undefined, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown }, { id: createMarkdownEditRequestId(), documentKey: state.post.post.relativeId, kind: 'replace-document', markdown }))
   }
   const resolveConflictWithLocal = (markdown = state.conflict?.localMarkdown ?? state.markdown, message = t('conflict.cloudBehindLocal')) => {
     const recoveryStored = writeEditorSnapshot({
@@ -501,7 +472,7 @@ export function SourcePostEditorPage() {
       baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
       baseRevision: state.baseRevision,
     })
-    setState({ ...state, markdown, editRequest: { id: createMarkdownEditRequestId(), kind: 'replace-document', markdown }, conflict: undefined, message: recoveryStored ? message : recoveryFailureMessage, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown })
+    setState(appendMarkdownEditRequest({ ...state, markdown, conflict: undefined, message: recoveryStored ? message : recoveryFailureMessage, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown }, { id: createMarkdownEditRequestId(), documentKey: state.post.post.relativeId, kind: 'replace-document', markdown }))
   }
   return (
     <section className={mergeClasses(styles.page, styles.editorWorkspacePage)}>
@@ -543,7 +514,13 @@ export function SourcePostEditorPage() {
             backLabel={t('actions.back')}
             onBack={() => navigate('/posts')}
             title={state.post.post.title || state.post.post.relativeId}
-            status={state.savingDraft ? t('actions.saving') : state.message || t('posts.localCloudDraftNote')}
+            status={state.savingDraft ? t('actions.saving') : state.message || (recoveryStatus === 'pending' ? t('editor.recovery.savingLocally') : recoveryStatus === 'saved' ? t('editor.recovery.savedLocally') : t('posts.localCloudDraftNote'))}
+            mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>}
+            mobileMoreActions={[
+              { id: 'publish', label: t('posts.directPublish'), disabled: state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: () => setState((current) => current.status === 'ready' ? { ...current, directPublishConfirmOpen: true } : current) },
+              { id: 'change-id', label: t('posts.changeId'), disabled: state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight, onSelect: () => setChangeIdOpen(true) },
+              { id: 'delete', label: t('posts.deletePost'), disabled: state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight, onSelect: () => setDeleteConfirmationOpen(true) },
+            ]}
             actions={<>
           <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>
           <Button
@@ -553,8 +530,10 @@ export function SourcePostEditorPage() {
           >
             {state.publishingDirectly ? t('actions.publishing') : t('posts.directPublish')}
           </Button>
-          <DeletePostPopover onConfirm={deletePost} />
+          <DeletePostPopover open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen} disabled={state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight} onConfirm={deletePost} />
           <ChangeIdDialog
+            open={changeIdOpen}
+            onOpenChange={setChangeIdOpen}
             currentRelativeId={state.post.post.relativeId}
             markdown={state.markdown}
             disabled={state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight}
@@ -617,14 +596,16 @@ export function SourcePostEditorPage() {
         onAssetObjectUrlsChange={(assetObjectUrls) =>
           setState((current) => (current.status === 'ready' ? { ...current, assetObjectUrls } : current))
         }
-        editRequest={state.editRequest}
+        editRequest={state.editRequests?.[0]}
         onEditConsumed={(id) =>
-          setState((current) => (current.status === 'ready' && current.editRequest?.id === id ? { ...current, editRequest: undefined } : current))
+          setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
         }
-        onPasteImages={(files) => {
+        onPasteImages={(files, anchorId, releaseAnchor) => {
           if (!saveDraftInFlightRef.current && !operationInFlightRef.current && !assetOperationsInFlightRef.current
             && !assetPanelRef.current?.isOperationBusy() && !state.committing && !state.publishingDirectly && !state.savingDraft) {
-            void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste')
+            void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste', undefined, anchorId).finally(releaseAnchor)
+          } else {
+            releaseAnchor()
           }
         }}
         onSaveShortcut={saveAsDraft}
@@ -719,21 +700,20 @@ function DirectPublishDialog({
   )
 }
 
-function DeletePostPopover({ onConfirm }: { onConfirm: () => void }) {
+function DeletePostPopover({ onConfirm, open, onOpenChange, disabled }: { onConfirm: () => void; open: boolean; onOpenChange: (open: boolean) => void; disabled?: boolean }) {
   const styles = useSourceEditorStyles()
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
   return (
-    <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
+    <Popover open={open} onOpenChange={(_, data) => onOpenChange(data.open)}>
       <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />}>{t('posts.deletePost')}</Button>
+        <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={disabled}>{t('posts.deletePost')}</Button>
       </PopoverTrigger>
       <PopoverSurface className={styles.confirmSurface}>
         <Text weight="semibold">{t('posts.confirmDeleteTitle')}</Text>
         <Text>{t('posts.confirmDeleteDescription')}</Text>
         <div className={styles.decisionActions}>
-          <Button onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
-          <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} onClick={() => { setOpen(false); onConfirm() }}>{t('actions.delete')}</Button>
+          <Button onClick={() => onOpenChange(false)} disabled={disabled}>{t('actions.cancel')}</Button>
+          <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={disabled} onClick={() => { onOpenChange(false); onConfirm() }}>{t('actions.delete')}</Button>
         </div>
       </PopoverSurface>
     </Popover>
@@ -754,6 +734,8 @@ function SourceIdDebugPanel({ sourceRelativeId, currentRelativeId }: { sourceRel
 }
 
 function ChangeIdDialog({
+  open,
+  onOpenChange,
   currentRelativeId,
   markdown,
   disabled,
@@ -761,6 +743,8 @@ function ChangeIdDialog({
   onDone,
   onError,
 }: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
   currentRelativeId: string
   markdown: string
   disabled?: boolean
@@ -771,7 +755,6 @@ function ChangeIdDialog({
   const styles = useSourceEditorStyles()
   const { t } = useTranslation()
   const [value, setValue] = useState(currentRelativeId)
-  const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const submit = () => {
     if (disabled || busy || !onStart()) return
@@ -782,7 +765,7 @@ function ChangeIdDialog({
       markdown,
     })
       .then((response) => {
-        setOpen(false)
+        onOpenChange(false)
         onDone(response.relativeId, response.markdown, response.commitSha)
       })
       .catch((error: unknown) => onError(error instanceof Error ? error.message : 'Unknown error'))
@@ -790,8 +773,8 @@ function ChangeIdDialog({
   }
   return (
     <>
-      <Button onClick={() => setOpen(true)} disabled={disabled || busy}>{t('posts.changeId')}</Button>
-      <Dialog open={open} onOpenChange={(_, data) => !busy && setOpen(data.open)}>
+      <Button onClick={() => onOpenChange(true)} disabled={disabled || busy}>{t('posts.changeId')}</Button>
+      <Dialog open={open} onOpenChange={(_, data) => !busy && onOpenChange(data.open)}>
         <DialogSurface className={styles.changeIdSurface}>
           <DialogBody>
             <DialogTitle>{t('posts.changeId')}</DialogTitle>
@@ -803,7 +786,7 @@ function ChangeIdDialog({
               <Text size={200}>{t('posts.changeIdDescription')}</Text>
             </DialogContent>
             <DialogActions>
-              <Button appearance="secondary" onClick={() => setOpen(false)} disabled={busy}>{t('actions.cancel')}</Button>
+              <Button appearance="secondary" onClick={() => onOpenChange(false)} disabled={busy}>{t('actions.cancel')}</Button>
               <Button appearance="primary" onClick={submit} disabled={disabled || busy || !value.trim() || value.trim() === currentRelativeId}>
                 {busy ? t('actions.submitting') : t('actions.confirm')}
               </Button>

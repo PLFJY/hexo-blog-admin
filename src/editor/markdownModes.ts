@@ -1,6 +1,6 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { type EditorState, StateField, type Extension, type Range } from '@codemirror/state'
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { syntaxTree } from '@codemirror/language'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { draftly, ThemeEnum, type DecorationContext, type DraftlyPlugin } from 'draftly/editor'
 import {
@@ -23,6 +23,8 @@ import { HexoNotelPlugin } from './plugins/hexoNotel'
 import { FrontMatterPlugin } from './plugins/frontMatter'
 import { htmlBlockDecorationField, InlineHTMLPlugin } from './plugins/htmlBlocks'
 import { observeWidgetSize } from './plugins/widgetMeasure'
+import { markdownParseRefreshExtension } from './plugins/markdownParseRefresh'
+import { refreshMarkdownBlockDecorations } from './plugins/markdownParseRefresh'
 
 export type MarkdownEditorMode = 'live' | 'source' | 'split' | 'preview'
 export type MarkdownEditorTheme = 'light' | 'dark'
@@ -303,7 +305,7 @@ class ResourceImagePlugin extends ImagePlugin {
     this.field = StateField.define({
       create: (state) => this.buildField(state, this.readImages(state)),
       update: (value, transaction) => {
-        if (transaction.docChanged || transaction.reconfigured) return this.buildField(transaction.state, this.readImages(transaction.state))
+        if (transaction.docChanged || transaction.reconfigured || transaction.effects.some((effect) => effect.is(refreshMarkdownBlockDecorations))) return this.buildField(transaction.state, this.readImages(transaction.state))
         if (transaction.startState.selection.eq(transaction.state.selection)) return value
         const active = this.activeImages(transaction.state, value.images)
         return active === value.active ? value : this.buildField(transaction.state, value.images)
@@ -319,7 +321,7 @@ class ResourceImagePlugin extends ImagePlugin {
   override buildDecorations(): void {}
 
   private readImages(state: EditorState): ResourceImageSource[] {
-    const tree = ensureSyntaxTree(state, state.doc.length, 1000) ?? syntaxTree(state)
+    const tree = syntaxTree(state)
     const images: ResourceImageSource[] = []
     tree.iterate({
       enter: (node) => {
@@ -584,7 +586,7 @@ export function createMarkdownModeExtensions(
     highlightActiveLine: false,
     lineWrapping: true,
     onPluginError: (plugin, error) => console.error(`Draftly ${plugin} plugin failed`, error),
-  }), htmlBlockDecorationField]
+  }), markdownParseRefreshExtension(), htmlBlockDecorationField]
 }
 
 export function createFluentEditorTheme(theme: MarkdownEditorTheme): Extension {

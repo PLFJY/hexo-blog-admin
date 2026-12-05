@@ -137,7 +137,9 @@ describe('MarkdownEditor sessions', () => {
     const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
     expect(view).toBeInstanceOf(EditorView)
     expect(view.state.doc.sliceString(0, view.state.doc.length, '\r\n')).toBe(markdown)
-    view.dispatch({ selection: { anchor: 4, head: 11 } })
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 4, head: 11 } })
+    })
     const selection = view.state.selection.main
     await act(async () => {
       view.dispatch({ changes: { from: view.state.doc.length, insert: '!' } })
@@ -187,7 +189,7 @@ describe('MarkdownEditor sessions', () => {
     const onChange = vi.fn()
     const onEditConsumed = vi.fn()
     const onEditorViewChange = vi.fn()
-    const request = { id: 12, kind: 'insert' as const, text: '!' }
+    const request = { id: 'insert-one', documentKey: 'first', kind: 'insert' as const, text: '!' }
     root = createRoot(container)
 
     await act(async () => {
@@ -250,7 +252,7 @@ describe('MarkdownEditor sessions', () => {
     await act(async () => {
       view.dispatch({ changes: { from: view.state.doc.length, insert: ' edit' }, selection: { anchor: view.state.doc.length + 5 } })
     })
-    const request = { id: 99, kind: 'replace-document' as const, markdown: 'merged cloud document' }
+    const request = { id: 'replace-one', documentKey: 'same-document', kind: 'replace-document' as const, markdown: 'merged cloud document' }
 
     await act(async () => {
       root?.render(createElement(MarkdownEditor, {
@@ -270,5 +272,66 @@ describe('MarkdownEditor sessions', () => {
       expect(undo(view)).toBe(true)
     })
     expect(view.state.doc.toString()).toBe('local document edit')
+  })
+
+  it('maps a pasted-image insertion anchor across edits while the upload is pending', async () => {
+    const onChange = vi.fn()
+    const onPasteImages = vi.fn()
+    const onEditConsumed = vi.fn()
+    const onEditorViewChange = vi.fn()
+    root = createRoot(container)
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, {
+        value: 'before after',
+        onChange,
+        onPasteImages,
+        onEditConsumed,
+        onEditorViewChange,
+        documentKey: 'same-document',
+      }))
+    })
+    const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 7 } })
+    })
+    const file = new File(['image'], 'clip.png', { type: 'image/png' })
+    const paste = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent
+    Object.defineProperty(paste, 'clipboardData', {
+      value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+    })
+    await act(async () => {
+      view.dom.dispatchEvent(paste)
+    })
+    expect(onPasteImages).toHaveBeenCalledTimes(1)
+    const [, anchorId, releaseAnchor] = onPasteImages.mock.calls[0] as [File[], string, () => void]
+
+    await act(async () => {
+      view.dispatch({ changes: { from: 7, insert: 'typed ' } })
+    })
+    const request = {
+      id: 'paste-result',
+      documentKey: 'same-document',
+      kind: 'insert' as const,
+      text: '![clip](clip.png)',
+      anchorId,
+    }
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, {
+        value: 'before after',
+        onChange,
+        onPasteImages,
+        onEditConsumed,
+        onEditorViewChange,
+        editRequest: request,
+        documentKey: 'same-document',
+      }))
+    })
+    expect(view.state.doc.toString()).toBe('before typed ![clip](clip.png)after')
+    expect(view.state.selection.main.head).toBe('before typed ![clip](clip.png)'.length)
+    expect(onEditConsumed).toHaveBeenCalledWith(request.id)
+
+    await act(async () => releaseAnchor())
+    expect(view.state.doc.toString()).toBe('before typed ![clip](clip.png)after')
   })
 })

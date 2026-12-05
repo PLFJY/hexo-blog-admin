@@ -30,6 +30,8 @@ type LayoutDiagnostics = {
   svgCount: number
   widgetHeight: number | null
   heightMapHeight: number | null
+  heightMapFromLine: number | null
+  heightMapToLine: number | null
   documentTop: number
 }
 
@@ -68,6 +70,8 @@ async function inspect(page: import('@playwright/test').Page): Promise<LayoutDia
       svgCount: widget?.querySelectorAll('svg').length ?? 0,
       widgetHeight: widgetRect?.height ?? null,
       heightMapHeight: heightMap?.height ?? null,
+      heightMapFromLine: heightMap ? view.state.doc.lineAt(heightMap.from).number : null,
+      heightMapToLine: heightMap ? view.state.doc.lineAt(heightMap.to).number : null,
       documentTop: view.documentTop,
     }
   })
@@ -104,7 +108,7 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
     view.dispatch({ selection: { anchor: position } })
     view.scrollDOM.scrollTop = view.lineBlockAt(position).top
     view.requestMeasure()
-    return { line: view.state.doc.lineAt(view.state.selection.main.head).number, selection: position, scrollTop: view.scrollDOM.scrollTop }
+    return { line: view.state.doc.lineAt(view.state.selection.main.head).number, selection: position, scrollTop: view.scrollDOM.scrollTop, source: view.state.doc.toString() }
   })
   expect(before.line).toBe(14)
   await page.waitForTimeout(150)
@@ -114,6 +118,7 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
   await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2)
 
   let current = await inspect(page)
+  let previousScrollTop = current.scrollTop
   for (let attempt = 0; attempt < 18; attempt += 1) {
     const widgetIsVisible = current.widgetTop !== null && current.widgetBottom !== null
       && current.widgetTop >= current.viewportTop && current.widgetBottom <= current.viewportBottom
@@ -123,6 +128,9 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
     await page.mouse.wheel(0, 100)
     await page.waitForTimeout(80)
     current = await inspect(page)
+    expect(current.selectionLine).toBe(14)
+    expect(current.scrollTop).toBeGreaterThanOrEqual(previousScrollTop - 24)
+    previousScrollTop = current.scrollTop
   }
 
   expect(current.selectionLine).toBe(14)
@@ -136,6 +144,13 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
   expect(Math.abs(current.followingTextTop! - current.widgetBottom!)).toBeLessThan(100)
   expect(current.onclickAttributes).toBe(0)
   expect(current.svgCount).toBeGreaterThan(0)
+  const htmlBlockLines = await page.evaluate(() => {
+    const firstBlock = window.__htmlBlockRanges[0]!
+    const view = window.__editorView
+    return { first: view.state.doc.lineAt(firstBlock.from).number, last: view.state.doc.lineAt(firstBlock.to).number }
+  })
+  expect(current.heightMapFromLine).toBe(htmlBlockLines.first)
+  expect(current.heightMapToLine).toBeGreaterThanOrEqual(htmlBlockLines.last)
 
   const scrollBeforeImageLoad = current.scrollTop
   await expect.poll(async () => (await inspect(page)).imageLoaded).toBe(true)
@@ -146,6 +161,7 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
   expect(afterImageLoad.topGutterLine).toBeGreaterThan(20)
   expect(Math.abs(afterImageLoad.scrollTop - scrollBeforeImageLoad)).toBeLessThan(30)
   expect(Math.abs(afterImageLoad.widgetHeight! - afterImageLoad.heightMapHeight!)).toBeLessThan(2)
+  expect(await page.evaluate(() => window.__editorView.state.doc.toString())).toBe(before.source)
   const requestsBeforeUnrelatedEdit = imageRequests.get(page)?.article
   await page.evaluate(() => {
     const view = window.__editorView
@@ -153,6 +169,8 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
   })
   await page.waitForTimeout(100)
   expect(imageRequests.get(page)?.article).toBe(requestsBeforeUnrelatedEdit)
+  const sourceAfterUnrelatedEdit = `${before.source}\nUnrelated text edit.`
+  expect(await page.evaluate(() => window.__editorView.state.doc.toString())).toBe(sourceAfterUnrelatedEdit)
 
   const expectedLine = await page.evaluate(() => window.__editorView.state.doc.lineAt(window.__editorSource.indexOf('这个是一个')).number)
   const clickPoint = await page.evaluate(() => {
@@ -173,7 +191,29 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
   expect(clickPoint.mappedLine).toBe(expectedLine)
   expect(clickPoint.gutterLine).toBe(expectedLine)
   await expect.poll(async () => page.evaluate(() => window.__editorView.state.doc.lineAt(window.__editorView.state.selection.main.head).number)).toBe(expectedLine)
-  expect(await page.evaluate(() => window.__editorView.state.doc.toString())).toContain('onclick="document.getElementById')
+  expect(await page.evaluate(() => window.__editorView.state.doc.toString())).toBe(sourceAfterUnrelatedEdit)
+
+  const blankWidgetPoint = await page.evaluate(() => {
+    const view = window.__editorView
+    const host = view.dom.querySelector<HTMLElement>('.cm-hexo-html-block-preview')!
+    const widgetContent = host.firstElementChild as HTMLElement
+    const contentRect = widgetContent.getBoundingClientRect()
+    const button = host.querySelector('button')!
+    const buttonRect = button.getBoundingClientRect()
+    const range = window.__htmlBlockRanges[0]!
+    const x = contentRect.left + 12
+    const y = buttonRect.top + buttonRect.height / 2
+    const mappedPosition = view.posAtCoords({ x, y })
+    return { x, y, hasBlankArea: x < buttonRect.left - 8, mappedLine: mappedPosition === null ? null : view.state.doc.lineAt(mappedPosition).number, firstLine: view.state.doc.lineAt(range.from).number, lastLine: view.state.doc.lineAt(range.to).number }
+  })
+  expect(blankWidgetPoint.hasBlankArea).toBe(true)
+  expect(blankWidgetPoint.mappedLine).toBeGreaterThanOrEqual(blankWidgetPoint.firstLine)
+  expect(blankWidgetPoint.mappedLine).toBeLessThanOrEqual(blankWidgetPoint.lastLine)
+  await page.mouse.click(blankWidgetPoint.x, blankWidgetPoint.y)
+  await expect.poll(async () => page.evaluate(() => window.__editorView.state.doc.lineAt(window.__editorView.state.selection.main.head).number)).toBeGreaterThanOrEqual(blankWidgetPoint.firstLine)
+  const selectedBlockLine = await page.evaluate(() => window.__editorView.state.doc.lineAt(window.__editorView.state.selection.main.head).number)
+  expect(selectedBlockLine).toBeLessThanOrEqual(blankWidgetPoint.lastLine)
+  expect(await page.evaluate(() => window.__editorView.state.doc.toString())).toBe(sourceAfterUnrelatedEdit)
 })
 
 test('large async blocks, math, Mermaid and tables retain measured layout across resize and mode changes', async ({ page }) => {
@@ -183,7 +223,7 @@ test('large async blocks, math, Mermaid and tables retain measured layout across
     view.dispatch({ selection: { anchor: position } })
     return { source: view.state.doc.toString(), selection: view.state.selection.main.head }
   })
-  expect(await page.evaluate(() => window.__htmlBlockRanges.length)).toBeGreaterThanOrEqual(3)
+  await expect.poll(() => page.evaluate(() => window.__htmlBlockRanges.length), { timeout: 4000 }).toBeGreaterThan(0)
 
   const scrollToMarker = async (marker: string) => {
     await page.evaluate((text) => {
@@ -207,6 +247,56 @@ test('large async blocks, math, Mermaid and tables retain measured layout across
   await expect(page.locator('.cm-draftly-math-rendered-block')).toBeVisible()
   await scrollToMarker('Row 20')
   await expect(page.locator('.cm-draftly-table-wrapper')).toBeVisible()
+
+  const requestedTallScrollTop = await page.evaluate(() => {
+    const view = window.__editorView
+    const position = window.__editorSource.indexOf('Tall block starts here')
+    view.scrollDOM.scrollTop = Math.max(0, view.lineBlockAt(position).top - 180)
+    view.requestMeasure()
+    return view.scrollDOM.scrollTop
+  })
+  await page.waitForTimeout(160)
+  const settledTallLayout = await inspect(page)
+  expect(Math.abs(settledTallLayout.scrollTop - requestedTallScrollTop)).toBeLessThan(30)
+  const tallWidget = page.locator('.cm-hexo-html-block-preview').filter({ hasText: 'Tall block starts here' })
+  const tallGeometry = await tallWidget.evaluate((widget) => ({
+    height: widget.getBoundingClientRect().height,
+    lineHeight: window.__editorView.lineBlockAt(window.__editorSource.indexOf('Tall block starts here')).height,
+    viewportHeight: window.__editorView.scrollDOM.getBoundingClientRect().height,
+    selectionLine: window.__editorView.state.doc.lineAt(window.__editorView.state.selection.main.head).number,
+  }))
+  expect(tallGeometry.height).toBeGreaterThan(tallGeometry.viewportHeight)
+  expect(Math.abs(tallGeometry.height - tallGeometry.lineHeight)).toBeLessThan(2)
+  expect(tallGeometry.selectionLine).toBe(14)
+
+  const editorBounds = await page.locator('.cm-scroller').boundingBox()
+  expect(editorBounds).not.toBeNull()
+  await page.mouse.move(editorBounds!.x + editorBounds!.width / 2, editorBounds!.y + editorBounds!.height / 2)
+  let previousTallScrollTop = settledTallLayout.scrollTop
+  const inspectTallWidget = () => page.evaluate(() => {
+    const view = window.__editorView
+    const widget = Array.from(view.dom.querySelectorAll<HTMLElement>('.cm-hexo-html-block-preview'))
+      .find((element) => element.textContent?.includes('Tall block starts here'))
+    const rect = widget?.getBoundingClientRect()
+    const viewport = view.scrollDOM.getBoundingClientRect()
+    return {
+      scrollTop: view.scrollDOM.scrollTop,
+      selectionLine: view.state.doc.lineAt(view.state.selection.main.head).number,
+      widgetBottom: rect?.bottom ?? null,
+      viewportTop: viewport.top,
+    }
+  })
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const beforeWheel = await inspectTallWidget()
+    if (beforeWheel.widgetBottom !== null && beforeWheel.widgetBottom < beforeWheel.viewportTop) break
+    await page.mouse.wheel(0, 240)
+    await page.waitForTimeout(24)
+    const afterWheel = await inspectTallWidget()
+    expect(afterWheel.selectionLine).toBe(14)
+    expect(afterWheel.scrollTop).toBeGreaterThanOrEqual(previousTallScrollTop - 24)
+    previousTallScrollTop = afterWheel.scrollTop
+  }
+  expect(await page.evaluate(() => window.__editorView.state.doc.toString())).toBe(original.source)
 
   await scrollToMarker('Second block widget')
   const secondHtmlBlock = page.locator('.cm-hexo-html-block-preview').filter({ hasText: 'Second block widget with a failed image.' })
@@ -270,10 +360,65 @@ test('the Draftly 3.0.1 baseline attaches HTMLBlock previews to a visible source
     widgetHeight: widget.getBoundingClientRect().height,
     selectionLine: window.__editorView.state.doc.lineAt(window.__editorView.state.selection.main.head).number,
     scrollTop: window.__editorView.scrollDOM.scrollTop,
+    mappedFromLine: (() => {
+      const view = window.__editorView
+      const block = view.lineBlockAtHeight((widget.getBoundingClientRect().top + widget.getBoundingClientRect().height / 2) - view.documentTop)
+      return view.state.doc.lineAt(block.from).number
+    })(),
+    mappedToLine: (() => {
+      const view = window.__editorView
+      const block = view.lineBlockAtHeight((widget.getBoundingClientRect().top + widget.getBoundingClientRect().height / 2) - view.documentTop)
+      return view.state.doc.lineAt(block.to).number
+    })(),
+    sourceRange: (() => {
+      const view = window.__editorView
+      const from = window.__editorSource.indexOf('<div style="max-width:960px')
+      const to = window.__editorSource.indexOf('</div>\n<br/>', from)
+      return { from: view.state.doc.lineAt(from).number, to: view.state.doc.lineAt(to).number }
+    })(),
   }))
   expect(baseline.inlineLine).toBe(true)
   expect(baseline.hiddenLines).toBeGreaterThan(0)
   expect(baseline.selectionLine).toBe(14)
   expect(baseline.scrollTop).toBeGreaterThan(150)
+  expect(baseline.mappedFromLine).toBe(baseline.sourceRange.from)
+  expect(baseline.mappedToLine).toBeLessThan(baseline.sourceRange.to)
   await expect.poll(async () => page.locator('.cm-draftly-html-preview img').first().evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true)
+})
+
+test('HTML block ranges track insertions and deletions before the block without moving selection', async ({ page }) => {
+  const baseline = await page.evaluate(() => {
+    const view = window.__editorView
+    const position = view.state.doc.line(14).from + 2
+    view.dispatch({ selection: { anchor: position } })
+    return { source: view.state.doc.toString(), blockFrom: window.__htmlBlockRanges[0]!.from, selection: position }
+  })
+  const inserted = 'Added before the HTML player.\n\n'
+  await page.evaluate((text) => {
+    const view = window.__editorView
+    view.dispatch({ changes: { from: window.__htmlBlockRanges[0]!.from, insert: text } })
+  }, inserted)
+  const shifted = await page.evaluate(() => {
+    const view = window.__editorView
+    const block = window.__htmlBlockRanges[0]!
+    const mapped = view.lineBlockAt(block.from)
+    return {
+      blockFrom: block.from,
+      fromLine: view.state.doc.lineAt(mapped.from).number,
+      toLine: view.state.doc.lineAt(mapped.to).number,
+      selection: view.state.selection.main.head,
+      selectionLine: view.state.doc.lineAt(view.state.selection.main.head).number,
+    }
+  })
+  expect(shifted.blockFrom).toBe(baseline.blockFrom + inserted.length)
+  expect(shifted.toLine - shifted.fromLine).toBeGreaterThan(10)
+  expect(shifted.selection).toBe(baseline.selection)
+  expect(shifted.selectionLine).toBe(14)
+
+  await page.evaluate(({ from, text }) => {
+    window.__editorView.dispatch({ changes: { from, to: from + text.length } })
+  }, { from: baseline.blockFrom, text: inserted })
+  expect(await page.evaluate(() => window.__editorView.state.doc.toString())).toBe(baseline.source)
+  expect(await page.evaluate(() => window.__htmlBlockRanges[0]!.from)).toBe(baseline.blockFrom)
+  expect(await page.evaluate(() => window.__editorView.state.selection.main.head)).toBe(baseline.selection)
 })

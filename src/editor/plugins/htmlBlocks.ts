@@ -1,10 +1,11 @@
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { syntaxTree } from '@codemirror/language'
 import { StateField } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { HTMLPlugin } from 'draftly/plugins'
 import type { DecorationContext } from 'draftly/editor'
 import { sanitizeMarkdownHtml } from '../../lib/markdownSanitizer'
 import { observeWidgetSize } from './widgetMeasure'
+import { refreshMarkdownBlockDecorations } from './markdownParseRefresh'
 
 type HTMLBlockRange = {
   from: number
@@ -59,7 +60,7 @@ class HTMLBlockWidget extends WidgetType {
 }
 
 function readHTMLBlocks(state: Parameters<typeof syntaxTree>[0]): HTMLBlockRange[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 1000) ?? syntaxTree(state)
+  const tree = syntaxTree(state)
   const blocks: HTMLBlockRange[] = []
   tree.iterate({
     enter(node) {
@@ -108,10 +109,11 @@ export const htmlBlockDecorationField = StateField.define<HTMLBlockFieldValue>({
   },
   update(value, transaction) {
     const selectionChanged = !transaction.startState.selection.eq(transaction.state.selection)
-    if (!transaction.docChanged && !selectionChanged) return value
-    const blocks = transaction.docChanged ? readHTMLBlocks(transaction.state) : value.blocks
+    const parserRefresh = transaction.effects.some((effect) => effect.is(refreshMarkdownBlockDecorations))
+    if (!transaction.docChanged && !selectionChanged && !parserRefresh) return value
+    const blocks = transaction.docChanged || parserRefresh ? readHTMLBlocks(transaction.state) : value.blocks
     const active = activeBlockKey(transaction.state, blocks)
-    if (!transaction.docChanged && active === value.active) return value
+    if (!transaction.docChanged && !parserRefresh && active === value.active) return value
     return buildHTMLBlockField(transaction.state, blocks)
   },
   provide(field) {

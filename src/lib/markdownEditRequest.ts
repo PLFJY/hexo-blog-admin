@@ -1,6 +1,30 @@
-let lastEditRequestId = Date.now()
+export type MarkdownEditRequest =
+  | { id: string; documentKey: string; kind: 'insert'; text: string; anchorId?: string }
+  | { id: string; documentKey: string; kind: 'replace-document'; markdown: string }
+  | { id: string; documentKey: string; kind: 'replace-all'; replacements: MarkdownTextReplacement[] }
+
+export type MarkdownTextReplacement = { oldText: string; newText: string }
+
+let requestSequence = 0
 
 export function createMarkdownEditRequestId() {
-  lastEditRequestId = Math.max(Date.now(), lastEditRequestId + 1)
-  return lastEditRequestId
+  requestSequence += 1
+  const randomPart = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : requestSequence.toString(36)
+  return `${Date.now().toString(36)}-${requestSequence.toString(36)}-${randomPart}`
+}
+
+export function appendMarkdownEditRequest<T extends { editRequests?: MarkdownEditRequest[] }>(
+  state: T,
+  request: MarkdownEditRequest,
+): T {
+  return { ...state, editRequests: [...(state.editRequests ?? []), request] }
+}
+
+export function consumeMarkdownEditRequest<T extends { editRequests?: MarkdownEditRequest[] }>(
+  state: T,
+  id: string,
+): T {
+  return { ...state, editRequests: (state.editRequests ?? []).filter((request) => request.id !== id) }
 }
