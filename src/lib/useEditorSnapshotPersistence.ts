@@ -16,6 +16,7 @@ export function useEditorSnapshotPersistence(
   snapshotRef: { current: EditorSnapshotInput | null },
   snapshot: EditorSnapshotInput | null,
   onFailure: () => void,
+  expectedScope?: string,
 ) {
   const [saveResult, setSaveResult] = useState<{ key: string; status: 'saved' | 'failed' } | null>(null)
   const failureRef = useRef(onFailure)
@@ -34,8 +35,16 @@ export function useEditorSnapshotPersistence(
   const snapshotScope = snapshot?.scope
 
   useLayoutEffect(() => {
+    const previous = snapshotRef.current
+    const nextScope = expectedScope ?? snapshot?.scope ?? previous?.scope
+    if (previous && previous.scope !== nextScope) {
+      const stored = snapshotIsClean(previous)
+        ? deleteEditorSnapshot(previous.scope)
+        : writeEditorSnapshot(previous)
+      if (!stored) failureRef.current()
+    }
     snapshotRef.current = snapshot
-  }, [snapshot, snapshotRef])
+  }, [expectedScope, snapshot, snapshotRef])
 
   const clearTimers = useCallback(() => {
     if (debounceTimerRef.current !== undefined) window.clearTimeout(debounceTimerRef.current)

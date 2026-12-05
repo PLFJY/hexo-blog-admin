@@ -55,7 +55,8 @@ import {
   TextStrikethroughRegular,
   TextUnderlineRegular,
 } from '@fluentui/react-icons'
-import { Fragment, forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { Fragment, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useAppTheme } from '../app/themeContext'
 import type { DraftlyPlugin } from 'draftly/editor'
@@ -89,9 +90,6 @@ const useStyles = makeStyles({
     width: '100%',
     boxSizing: 'border-box',
   },
-  mobileShell: {
-    paddingBottom: 'calc(56px + env(safe-area-inset-bottom, 0px))',
-  },
   toolbar: {
     display: 'flex',
     flexWrap: 'nowrap',
@@ -104,19 +102,15 @@ const useStyles = makeStyles({
     overflow: 'hidden',
     whiteSpace: 'nowrap',
   },
-  mobileToolbar: {
-    position: 'absolute',
-    zIndex: 50,
-    left: 0,
-    bottom: 0,
-    width: '100%',
-    minHeight: '56px',
-    justifyContent: 'space-around',
-    padding: `0 max(${tokens.spacingHorizontalS}, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + ${tokens.spacingVerticalXS}) max(${tokens.spacingHorizontalS}, env(safe-area-inset-left, 0px))`,
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: tokens.colorNeutralBackground1,
-    boxShadow: tokens.shadow8,
-    '& button': { minWidth: '44px', minHeight: '44px' },
+  editRequestNotice: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: tokens.spacingHorizontalS,
+    padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalS}`,
+    borderRadius: tokens.borderRadiusSmall,
+    color: tokens.colorNeutralForeground2,
+    backgroundColor: tokens.colorNeutralBackground2,
   },
   toolbarItem: {
     display: 'inline-flex',
@@ -224,14 +218,16 @@ type MarkdownEditorProps = {
   onPreviewSyncPositionChange?: (position: PreviewSyncPosition) => void
   onCursorPositionChange?: (position: { line: number; column: number }) => void
   onEditorViewChange?: (view: EditorView | null) => void
+  onCompositionStateChange?: (composing: boolean) => void
   onContentEdit?: (line?: number) => void
   onSaveShortcut?: () => void
   editRequest?: MarkdownEditRequest
   onEditConsumed?: (id: string) => void
-  onPasteImages?: (files: File[], anchorId: string, releaseAnchor: () => void) => void
+  onPasteImages?: (files: File[], anchorId: string, finishAnchor: (requestIds: string[]) => void) => void
   onOpenAssets?: () => void
   documentKey?: string
   compact?: boolean
+  toolbarPortalTarget?: Element | null
 }
 
 type FormatAction = 'bold' | 'italic' | 'link' | 'underline' | 'highlight' | 'inlineCode' | 'codeBlock' | 'quote' | 'strikethrough' | 'color' | 'heading' | 'unorderedList' | 'orderedList' | 'taskList' | 'horizontalRule' | 'table' | 'math' | 'mermaid'
@@ -400,11 +396,15 @@ function createMutableResourceResolver(initialResolver?: MarkdownResourceResolve
 const readOnlyExtensions = (readOnly: boolean) => [
   EditorState.readOnly.of(readOnly),
   EditorView.editable.of(!readOnly),
-  EditorState.transactionFilter.of((transaction) => readOnly && transaction.docChanged ? [] : transaction),
 ]
 const editorViewportExtensions = (compact: boolean) => compact ? [] : [lineNumbers(), highlightActiveLineGutter(), foldGutter()]
 
 type EditInsertionAnchor = { from: number; to: number }
+type AnchorRequestLifecycle = {
+  expectedRequestIds: Set<string> | null
+  consumedRequestIds: Set<string>
+  release: () => void
+}
 const setEditInsertionAnchor = StateEffect.define<{ id: string; anchor: EditInsertionAnchor }>()
 const releaseEditInsertionAnchor = StateEffect.define<string>()
 const editInsertionAnchorField = StateField.define<Map<string, EditInsertionAnchor>>({
@@ -550,6 +550,7 @@ export function MarkdownEditor({
   onPreviewSyncPositionChange,
   onCursorPositionChange,
   onEditorViewChange,
+  onCompositionStateChange,
   onContentEdit,
   onSaveShortcut,
   editRequest,
@@ -558,6 +559,7 @@ export function MarkdownEditor({
   onOpenAssets,
   documentKey,
   compact = false,
+  toolbarPortalTarget,
 }: MarkdownEditorProps) {
   const styles = useStyles()
   const { t } = useTranslation()
@@ -583,7 +585,7 @@ export function MarkdownEditor({
   const readOnlyRef = useRef(readOnly)
   const [sessionResourceResolver] = useState(() => createMutableResourceResolver(resolveResourceUrl))
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     editorModeRef.current = mode
     editorThemeRef.current = editorTheme
     editorCompactRef.current = compact
@@ -621,6 +623,7 @@ export function MarkdownEditor({
     highlight: false,
   })
   const [editorFocusRevision, setEditorFocusRevision] = useState(0)
+  const [compositionRevision, setCompositionRevision] = useState(0)
   const [structuredDialog, setStructuredDialog] = useState<{ kind: MarkdownStructureKind; text: string; url: string } | null>(null)
 
   const editorLiveValueRef = useRef(value)
@@ -646,8 +649,11 @@ export function MarkdownEditor({
   const onPreviewSyncPositionChangeRef = useRef(onPreviewSyncPositionChange)
   const onCursorPositionChangeRef = useRef(onCursorPositionChange)
   const onEditorViewChangeRef = useRef(onEditorViewChange)
+  const onCompositionStateChangeRef = useRef(onCompositionStateChange)
   const onContentEditRef = useRef(onContentEdit)
   const onEditConsumedRef = useRef(onEditConsumed)
+  const anchorRequestLifecyclesRef = useRef(new Map<string, AnchorRequestLifecycle>())
+  const [editRequestNotice, setEditRequestNotice] = useState<string | null>(null)
   const activeEditorSessionRef = useRef<MarkdownEditorSession | null>(null)
   const configuredEditorSessionRef = useRef<MarkdownEditorSession | null>(null)
   const configuredModeRef = useRef(mode)
@@ -655,6 +661,21 @@ export function MarkdownEditor({
   const configuredResolverRef = useRef(resolveResourceUrl)
   const configuredReadOnlyRef = useRef(readOnly)
   const lastAppliedEditRequestIdRef = useRef<string | undefined>(undefined)
+
+  const acknowledgeAnchoredRequest = useCallback((request: MarkdownEditRequest) => {
+    if (request.kind !== 'insert' || !request.anchorId) return
+    const lifecycle = anchorRequestLifecyclesRef.current.get(request.anchorId)
+    if (!lifecycle) return
+    lifecycle.consumedRequestIds.add(request.id)
+    if (lifecycle.expectedRequestIds && [...lifecycle.expectedRequestIds].every((id) => lifecycle.consumedRequestIds.has(id))) {
+      lifecycle.release()
+    }
+  }, [])
+
+  useEffect(() => () => {
+    for (const lifecycle of anchorRequestLifecyclesRef.current.values()) lifecycle.release()
+    anchorRequestLifecyclesRef.current.clear()
+  }, [documentKey, editorView])
 
   const serializeDocument = useCallback((view: EditorView) => {
     return serializeEditorDocument(view.state.doc, editorSession.lineSeparator)
@@ -691,6 +712,10 @@ export function MarkdownEditor({
     onEditorViewChangeRef.current = onEditorViewChange
   }, [onEditorViewChange])
 
+  useLayoutEffect(() => {
+    onCompositionStateChangeRef.current = onCompositionStateChange
+  }, [onCompositionStateChange])
+
   useEffect(() => {
     onContentEditRef.current = onContentEdit
   }, [onContentEdit])
@@ -705,6 +730,7 @@ export function MarkdownEditor({
   }, [])
 
   const resetEditorDocument = useCallback((nextValue: string, nextDocumentKey = editorDocumentKeyRef.current) => {
+    if (composingRef.current) onCompositionStateChangeRef.current?.(false)
     window.cancelAnimationFrame(compositionFrameRef.current ?? 0)
     window.cancelAnimationFrame(compositionUnlockFrameRef.current ?? 0)
     compositionFrameRef.current = undefined
@@ -820,7 +846,7 @@ export function MarkdownEditor({
 
   const openStructuredDialog = useCallback((kind: MarkdownStructureKind) => {
     const view = editorViewRef.current
-    if (!view || readOnlyRef.current) return
+    if (!view || readOnlyRef.current || composingRef.current) return
     const selection = view.state.selection.main
     const selectedText = view.state.sliceDoc(selection.from, selection.to)
     const existingLink = kind === 'link' ? findMarkdownLink(view.state) : undefined
@@ -1022,6 +1048,7 @@ export function MarkdownEditor({
   }, [dispatchCurrentValue])
 
   const insertBreak = useCallback((view: EditorView) => {
+    if (readOnlyRef.current || composingRef.current) return
     const selection = view.state.selection.main
     view.dispatch({
       changes: { from: selection.from, to: selection.to, insert: '<br>\n' },
@@ -1032,6 +1059,7 @@ export function MarkdownEditor({
   }, [dispatchCurrentValue])
 
   const replaceSelectionInView = useCallback((view: EditorView, action: FormatAction, color = lastTextColor) => {
+    if (readOnlyRef.current || composingRef.current) return
     if (action === 'bold') wrapSelection(view, '**', '**')
     else if (action === 'italic') wrapSelection(view, '*', '*')
     else if (action === 'link') wrapSelection(view, '[', '](url)')
@@ -1050,7 +1078,7 @@ export function MarkdownEditor({
   }, [insertCodeBlock, insertQuote, lastTextColor, wrapColorSelection, wrapSelection])
 
   const replaceSelection = useCallback((action: FormatAction, color?: string) => {
-    if (!editorView || readOnlyRef.current) return
+    if (!editorView || readOnlyRef.current || composingRef.current) return
     replaceSelectionInView(editorView, action, color)
   }, [editorView, replaceSelectionInView])
 
@@ -1080,7 +1108,7 @@ export function MarkdownEditor({
     [],
   )
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editorView) return undefined
     editorCommandHandlers.set(editorView, { readOnly, save: onSaveShortcut, format: replaceSelectionInView, insertBreak })
     return () => {
@@ -1117,7 +1145,7 @@ export function MarkdownEditor({
     [],
   )
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editorView || activeEditorSessionRef.current !== editorSession) return
 
     const nextMode = mode
@@ -1237,7 +1265,7 @@ export function MarkdownEditor({
   }, [editorView, mode, resolvedMode])
 
   const runNativeHistory = useCallback((command: 'undo' | 'redo') => {
-    if (!editorView || readOnlyRef.current) return
+    if (!editorView || readOnlyRef.current || composingRef.current) return
     editorView.focus()
     if (command === 'undo') undo(editorView)
     else redo(editorView)
@@ -1267,11 +1295,12 @@ export function MarkdownEditor({
     { id: 'mermaid', group: 'insert', label: t('editor.insertMermaid'), icon: <FlowchartRegular />, priority: 15, disabled: readOnly, execute: () => replaceSelection('mermaid') },
   ], [onOpenAssets, openStructuredDialog, readOnly, replaceSelection, runNativeHistory, t, toolbarState])
   useEffect(() => {
-    if (!editorView || !editRequest || readOnly) return undefined
+    if (!editorView || !editRequest || readOnly || composingRef.current) return undefined
     if (lastAppliedEditRequestIdRef.current === editRequest.id) return undefined
     if (editRequest.documentKey !== documentKey) {
       lastAppliedEditRequestIdRef.current = editRequest.id
       onEditConsumedRef.current?.(editRequest.id)
+      acknowledgeAnchoredRequest(editRequest)
       return undefined
     }
 
@@ -1284,21 +1313,22 @@ export function MarkdownEditor({
       const anchor = editRequest.anchorId
         ? editorView.state.field(editInsertionAnchorField).get(editRequest.anchorId)
         : undefined
-      if (editRequest.anchorId && !anchor) {
-        onEditConsumedRef.current?.(editRequest.id)
-        return undefined
-      }
-      const selection = anchor ?? editorView.state.selection.main
-      const nextAnchorPosition = selection.from + editRequest.text.length
+      const backgroundInsertion = Boolean(editRequest.anchorId)
+      const currentSelection = editorView.state.selection.main
+      const from = anchor?.from ?? (backgroundInsertion ? currentSelection.head : currentSelection.from)
+      const to = anchor?.to ?? (backgroundInsertion ? currentSelection.head : currentSelection.to)
+      const nextAnchorPosition = from + editRequest.text.length
       editorView.dispatch({
-        changes: { from: selection.from, to: selection.to, insert: editRequest.text },
-        selection: { anchor: nextAnchorPosition },
-        effects: editRequest.anchorId
-          ? [setEditInsertionAnchor.of({ id: editRequest.anchorId, anchor: { from: nextAnchorPosition, to: nextAnchorPosition } })]
+        changes: { from, to, insert: editRequest.text },
+        ...(backgroundInsertion ? {} : { selection: { anchor: nextAnchorPosition }, scrollIntoView: true }),
+        effects: anchor
+          ? [setEditInsertionAnchor.of({ id: editRequest.anchorId!, anchor: { from: nextAnchorPosition, to: nextAnchorPosition } })]
           : [],
-        scrollIntoView: !editRequest.anchorId,
       })
-      if (!editRequest.anchorId) editorView.focus()
+      if (!backgroundInsertion) editorView.focus()
+      else if (!anchor) queueMicrotask(() => {
+        if (editorViewRef.current === editorView && editorDocumentKeyRef.current === documentKey) setEditRequestNotice(t('editor.imageInsertionFallback'))
+      })
       emitChange(editorView.state.doc.toString(), editorView)
     } else if (editRequest.kind === 'replace-document') {
       const currentState = editorView.state
@@ -1341,10 +1371,11 @@ export function MarkdownEditor({
     }
 
     onEditConsumedRef.current?.(editRequest.id)
+    acknowledgeAnchoredRequest(editRequest)
     return undefined
-  }, [documentKey, editorView, editRequest, emitChange, readOnly])
+  }, [acknowledgeAnchoredRequest, compositionRevision, documentKey, editorView, editRequest, emitChange, readOnly, t])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editorView) return undefined
     let disposed = false
     const pendingReconfigurations = pendingReconfigureRef.current
@@ -1356,6 +1387,7 @@ export function MarkdownEditor({
     const handleCompositionStart = () => {
       composingRef.current = true
       compositionSessionRef.current = { view: editorView, documentKey }
+      onCompositionStateChangeRef.current?.(true)
       window.cancelAnimationFrame(compositionFrameRef.current ?? 0)
       window.cancelAnimationFrame(compositionUnlockFrameRef.current ?? 0)
       compositionFrameRef.current = undefined
@@ -1375,6 +1407,8 @@ export function MarkdownEditor({
           if (!isCurrentComposition()) return
           composingRef.current = false
           compositionSessionRef.current = null
+          onCompositionStateChangeRef.current?.(false)
+          setCompositionRevision((revision) => revision + 1)
           const queuedReconfigurations = [...pendingReconfigurations]
           pendingReconfigurations.clear()
           for (const reconfigure of queuedReconfigurations) reconfigure()
@@ -1394,6 +1428,7 @@ export function MarkdownEditor({
       if (compositionSessionRef.current?.view === editorView) {
         compositionSessionRef.current = null
         composingRef.current = false
+        onCompositionStateChangeRef.current?.(false)
         pendingReconfigurations.clear()
       }
     }
@@ -1410,15 +1445,31 @@ export function MarkdownEditor({
       const selection = editorView.state.selection.main
       const documentKeyAtPaste = documentKey
       editorView.dispatch({ effects: setEditInsertionAnchor.of({ id: anchorId, anchor: { from: selection.from, to: selection.to } }) })
-      const releaseAnchor = () => {
-        if (editorViewRef.current !== editorView || editorDocumentKeyRef.current !== documentKeyAtPaste) return
-        if (!editorView.state.field(editInsertionAnchorField).has(anchorId)) return
-        editorView.dispatch({ effects: releaseEditInsertionAnchor.of(anchorId) })
+      const lifecycle: AnchorRequestLifecycle = {
+        expectedRequestIds: null,
+        consumedRequestIds: new Set(),
+        release: () => undefined,
+      }
+      lifecycle.release = () => {
+        if (anchorRequestLifecyclesRef.current.get(anchorId) !== lifecycle) return
+        if (editorViewRef.current !== editorView || editorDocumentKeyRef.current !== documentKeyAtPaste) {
+          anchorRequestLifecyclesRef.current.delete(anchorId)
+          return
+        }
+        if (editorView.state.field(editInsertionAnchorField).has(anchorId)) {
+          editorView.dispatch({ effects: releaseEditInsertionAnchor.of(anchorId) })
+        }
+        anchorRequestLifecyclesRef.current.delete(anchorId)
+      }
+      anchorRequestLifecyclesRef.current.set(anchorId, lifecycle)
+      const finishAnchor = (requestIds: string[]) => {
+        lifecycle.expectedRequestIds = new Set(requestIds)
+        if ([...lifecycle.expectedRequestIds].every((id) => lifecycle.consumedRequestIds.has(id))) lifecycle.release()
       }
       try {
-        onPasteImages(files, anchorId, releaseAnchor)
+        onPasteImages(files, anchorId, finishAnchor)
       } catch (error) {
-        releaseAnchor()
+        finishAnchor([])
         throw error
       }
     }
@@ -1427,6 +1478,9 @@ export function MarkdownEditor({
   }, [documentKey, editorView, onPasteImages])
 
   const handleUpdate = (update: ViewUpdate) => {
+    // A queued whole-document replacement is no longer safe once the user has
+    // edited the newer local document. Let the owning page resolve that update.
+    if (update.docChanged) pendingExternalValueRef.current = null
     if (update.docChanged || update.selectionSet) updateToolbarState(update.view)
     if (update.selectionSet) emitCursorPosition(update.view)
     if (!onPreviewSyncPositionChangeRef.current) return
@@ -1453,10 +1507,9 @@ export function MarkdownEditor({
   const colorError = draftTextColor.trim() && !normalizedDraftTextColor ? t('editor.invalidHexColor') : undefined
   const pickerColor = hexToHsv(normalizedDraftTextColor ?? lastTextColor)
 
-  return (
-      <div className={mergeClasses(styles.shell, compact && styles.mobileShell)}>
+  const formattingToolbar = (
       <Overflow minimumVisible={1} padding={toolbarOverflowReserve} overflowDirection="end">
-      <Toolbar className={mergeClasses(styles.toolbar, compact && styles.mobileToolbar)} size="small" aria-label={t('editor.toolbarLabel')}>
+      <Toolbar className={styles.toolbar} size="small" aria-label={t('editor.toolbarLabel')}>
         <ToolbarCommandGroups commands={toolbarCommands} labels={{
           history: t('editor.toolbar.historyGroup'),
           text: t('editor.toolbar.textGroup'),
@@ -1512,6 +1565,18 @@ export function MarkdownEditor({
         />
       </Toolbar>
       </Overflow>
+  )
+
+  return (
+      <>
+      <div className={styles.shell}>
+      {!toolbarPortalTarget ? formattingToolbar : null}
+      {editRequestNotice ? (
+        <div className={styles.editRequestNotice} role="status">
+          <span>{editRequestNotice}</span>
+          <Button appearance="subtle" size="small" onClick={() => setEditRequestNotice(null)}>{t('actions.close')}</Button>
+        </div>
+      ) : null}
       <CodeMirror
         key={editorInstanceKey}
         className={styles.root}
@@ -1541,6 +1606,8 @@ export function MarkdownEditor({
         onConfirm={applyStructuredEdit}
       />
     </div>
+    {toolbarPortalTarget ? createPortal(formattingToolbar, toolbarPortalTarget) : null}
+    </>
   )
 }
 

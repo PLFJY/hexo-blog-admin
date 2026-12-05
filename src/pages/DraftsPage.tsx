@@ -196,7 +196,7 @@ export function DraftsPage() {
       <section className={styles.card}>
         <div className={styles.row}>
           <Title3>{t('drafts.draftList')}</Title3>
-          <Button onClick={() => navigate('/drafts/edit')}>{t('drafts.newDraft')}</Button>
+          <Button onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
         </div>
         {state.message ? <Text>{state.message}</Text> : null}
         <div className={draftStyles.bulkBar}>

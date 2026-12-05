@@ -13,7 +13,7 @@ test('keeps formatting commands reachable when the editor toolbar gets narrow', 
   expect(await moreButton.evaluate((element) => element.getBoundingClientRect().right)).toBeLessThanOrEqual(320)
   await moreButton.click()
   await expect(page.getByRole('menuitem', { name: 'Quote' })).toBeVisible()
-  await expect(page.getByRole('menuitem', { name: 'Highlight' })).toBeVisible()
+  await expect(page.getByRole('menuitemcheckbox', { name: 'Highlight' })).toBeVisible()
   await page.keyboard.press('Escape')
 
   for (const width of [390, 430, 768, 1024, 1280, 1440, 1920]) {

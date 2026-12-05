@@ -13,8 +13,35 @@ const setupStatus = {
   },
 }
 
-async function installEditorApiMocks(page: Page, markdown = '# Mobile writing workspace\n\nA line to edit.\n') {
+const fixtureTempAssets = [{
+  key: 'temp-asset-1',
+  draftId: 'fixture-draft',
+  relativeId: 'notes/mobile-editor',
+  filename: 'browser-support-and-a-very-long-name-浏览器支持说明.png',
+  contentType: 'image/png',
+  size: 286720,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  markdownPath: '/draft-assets/browser-support-and-a-very-long-name-浏览器支持说明.png',
+  finalRepoPath: 'source/images/browser-support.png',
+  publicUrl: 'https://assets.example.test/browser-support.png',
+}]
+
+const fixtureSourceAssets = [{
+  kind: 'source' as const,
+  filename: 'natsumi-browser-远程资源-very-long-descriptive-image-name.svg',
+  repoPath: 'source/images/fixtures/natsumi-browser-远程资源-very-long-descriptive-image-name.svg',
+  markdownPath: '/images/fixtures/natsumi-browser-远程资源-very-long-descriptive-image-name.svg',
+  size: 143360,
+  publicUrl: 'https://assets.example.test/natsumi.svg',
+}]
+
+async function installEditorApiMocks(page: Page, markdown = '# Mobile writing workspace\n\nA line to edit.\n', options: { withAssets?: boolean } = {}) {
   await page.addInitScript(() => localStorage.setItem('language', 'en'))
+  await page.route('https://assets.example.test/**', (route) => route.fulfill({
+    status: 200,
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><rect width="120" height="80" fill="#d6e8ff"/><circle cx="60" cy="40" r="24" fill="#3276c3"/></svg>',
+  }))
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
     const path = url.pathname.replace(/^\/api/, '')
@@ -24,16 +51,20 @@ async function installEditorApiMocks(page: Page, markdown = '# Mobile writing wo
     else if (path === '/settings/ui') body = { backgroundUrl: '', assetPublicUrlDebug: false }
     else if (path === '/config/public') body = setupStatus.config
     else if (path === '/drafts') body = { drafts: [] }
-    else if (path === '/posts/tree') body = { posts: [], tree: [] }
+    else if (path === '/posts/tree') body = {
+      posts: options.withAssets ? [{ relativeId: 'notes/mobile-editor', title: 'Mobile writing workspace', path: 'source/_posts/notes/mobile-editor.md' }] : [],
+      tree: [],
+    }
     else if (path.startsWith('/drafts/')) body = {
       id: decodeURIComponent(path.split('/').at(-1) ?? ''),
       relativeId: 'notes/mobile-editor',
+      sourceRelativeId: options.withAssets ? 'notes/mobile-editor' : undefined,
       title: 'Mobile writing workspace',
       markdown,
       updatedAt: '2026-01-01T00:00:00.000Z',
     }
-    else if (path.startsWith('/assets')) body = { manifest: { assets: [] } }
-    else if (path.startsWith('/posts/assets')) body = { relativeId: 'notes/mobile-editor', assets: [] }
+    else if (path.startsWith('/assets')) body = { manifest: { assets: options.withAssets ? fixtureTempAssets : [] } }
+    else if (path.startsWith('/posts/assets')) body = { relativeId: 'notes/mobile-editor', assets: options.withAssets ? fixtureSourceAssets : [] }
     else if (path.startsWith('/posts/content')) body = {
       post: { relativeId: 'notes/mobile-editor', title: 'Mobile writing workspace', path: 'source/_posts/mobile-editor.md' },
       markdown,
@@ -82,8 +113,27 @@ test('mobile article workspace keeps its editor and exposes the primary actions 
 
     const toolbar = page.getByRole('toolbar', { name: 'Markdown formatting toolbar' })
     await expect(toolbar).toBeVisible()
+    const geometry = await page.evaluate(() => {
+      const toolbar = document.querySelector('[role="toolbar"][aria-label="Markdown formatting toolbar"]')!
+      const editor = document.querySelector('.cm-editor')!
+      let workspace = editor.parentElement
+      while (workspace && getComputedStyle(workspace).display !== 'grid') workspace = workspace.parentElement
+      const toolbarRect = toolbar.getBoundingClientRect()
+      const editorRect = editor.getBoundingClientRect()
+      const workspaceRect = workspace?.getBoundingClientRect()
+      return {
+        toolbarTop: toolbarRect.top,
+        toolbarBottom: toolbarRect.bottom,
+        editorTop: editorRect.top,
+        editorBottom: editorRect.bottom,
+        workspaceBottom: workspaceRect?.bottom ?? editorRect.bottom,
+        toolbarHeight: toolbarRect.height,
+      }
+    })
+    expect(geometry.toolbarBottom).toBeLessThanOrEqual(geometry.editorTop + 1)
+    expect(geometry.toolbarHeight).toBeLessThan(64)
+    if (viewport.width <= 720) expect(geometry.workspaceBottom - geometry.editorBottom).toBeLessThan(72)
     if (viewport.width <= 720) {
-      await expect.poll(() => toolbar.evaluate((node) => getComputedStyle(node).position)).toBe('absolute')
       await expect(page.locator('.cm-lineNumbers')).toHaveCount(0)
     } else if (viewport.width >= 1200) {
       await expect.poll(() => page.locator('.cm-lineNumbers').count()).toBeGreaterThan(0)
@@ -199,4 +249,137 @@ test('mobile live editor handles 5,000 lines without blocking input or losing di
   await page.locator('.cm-scroller').evaluate((scroller) => { scroller.scrollTop = scroller.scrollHeight })
   await expect(page.locator('.cm-hexo-html-block-preview').last()).toBeVisible()
   await expect(page.locator('.cm-hexo-html-block-preview').last()).toContainText('Last block remains rendered')
+})
+
+test('Split content columns stay aligned through resizing, drawer changes and theme switches', async ({ page }, testInfo) => {
+  await installEditorApiMocks(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/drafts/edit?draftId=fixture-draft')
+  await page.getByRole('tab', { name: 'Split View' }).click()
+
+  const assertAligned = async () => {
+    const geometry = await page.evaluate(() => {
+      const editor = document.querySelector('.cm-scroller')!.getBoundingClientRect()
+      const preview = document.querySelector('[data-testid="markdown-preview-scroll"]')!.getBoundingClientRect()
+      return { topDelta: Math.abs(editor.top - preview.top), bottomDelta: Math.abs(editor.bottom - preview.bottom), heightDelta: Math.abs(editor.height - preview.height) }
+    })
+    expect(geometry.topDelta).toBeLessThanOrEqual(2)
+    expect(geometry.bottomDelta).toBeLessThanOrEqual(2)
+    expect(geometry.heightDelta).toBeLessThanOrEqual(2)
+  }
+
+  await expect(page.getByTestId('markdown-preview-scroll')).toBeVisible()
+  await assertAligned()
+  await page.screenshot({ path: testInfo.outputPath('split-light.png'), fullPage: false })
+
+  const editor = page.locator('.cm-scroller')
+  const firstWidth = (await editor.boundingBox())!.width
+  const separator = page.getByRole('separator', { name: 'Resize editor and preview widths' })
+  const separatorBox = (await separator.boundingBox())!
+  await page.mouse.move(separatorBox.x + separatorBox.width / 2, separatorBox.y + separatorBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(separatorBox.x + separatorBox.width / 2 + 140, separatorBox.y + separatorBox.height / 2)
+  await page.mouse.up()
+  await expect.poll(async () => (await editor.boundingBox())!.width).not.toBe(firstWidth)
+  await assertAligned()
+
+  for (const viewport of [{ width: 1360, height: 760 }, { width: 1600, height: 1040 }]) {
+    await page.setViewportSize(viewport)
+    await assertAligned()
+  }
+
+  await page.setViewportSize({ width: 1920, height: 960 })
+  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  const inlineDrawer = page.getByTestId('article-inline-drawer')
+  await expect(inlineDrawer).toBeVisible()
+  await expect.poll(async () => {
+    const rect = await inlineDrawer.boundingBox()
+    return rect ? Math.abs(rect.x + rect.width - 1920) : Infinity
+  }).toBeLessThanOrEqual(2)
+  expect((await inlineDrawer.boundingBox())!.width).toBe(320)
+  await assertAligned()
+  await page.screenshot({ path: testInfo.outputPath('split-inline-drawer.png'), fullPage: false })
+
+  await page.evaluate(() => localStorage.setItem('theme', 'dark'))
+  await page.reload()
+  await page.getByRole('tab', { name: 'Split View' }).click()
+  await expect(page.getByTestId('markdown-preview-scroll')).toBeVisible()
+  await assertAligned()
+  await page.screenshot({ path: testInfo.outputPath('split-dark.png'), fullPage: false })
+  await page.close({ runBeforeUnload: false })
+})
+
+test('asset rows remain compact and keep all actions reachable from narrow through inline drawers', async ({ page }, testInfo) => {
+  await installEditorApiMocks(page, undefined, { withAssets: true })
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/drafts/edit?draftId=fixture-draft')
+  await page.getByRole('button', { name: 'Resources and document info' }).click()
+
+  const items = page.getByTestId('markdown-asset-item')
+  await expect(items).toHaveCount(2)
+  const tempItem = items.filter({ hasText: fixtureTempAssets[0]!.filename })
+  const sourceItem = items.filter({ hasText: fixtureSourceAssets[0]!.filename })
+  await expect(tempItem.getByRole('button', { name: `Insert: ${fixtureTempAssets[0]!.filename}` })).toBeVisible()
+  await expect(tempItem.getByRole('button', { name: `More actions: ${fixtureTempAssets[0]!.filename}` })).toBeVisible()
+
+  for (const width of [320, 360, 480, 600, 1920]) {
+    await page.setViewportSize({ width, height: width === 1920 ? 960 : 800 })
+    for (const item of [tempItem, sourceItem]) {
+      const geometry = await item.evaluate((node) => {
+        const filename = node.querySelector('[data-testid="markdown-asset-filename"]')
+        const rect = node.getBoundingClientRect()
+        return {
+          height: rect.height,
+          width: rect.width,
+          scrollWidth: node.scrollWidth,
+          clientWidth: node.clientWidth,
+          filenameWidth: filename?.getBoundingClientRect().width ?? 0,
+          whiteSpace: filename ? getComputedStyle(filename).whiteSpace : '',
+          textOverflow: filename ? getComputedStyle(filename).textOverflow : '',
+        }
+      })
+      expect(geometry.height).toBeLessThan(92)
+      expect(geometry.width).toBeGreaterThan(200)
+      expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth)
+      expect(geometry.filenameWidth).toBeGreaterThan(72)
+      expect(geometry.whiteSpace).toBe('nowrap')
+      expect(geometry.textOverflow).toBe('ellipsis')
+    }
+  }
+
+  await tempItem.getByRole('button', { name: `More actions: ${fixtureTempAssets[0]!.filename}` }).click()
+  await expect(page.getByRole('menuitem', { name: 'Copy' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Preview' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Compress' })).toBeVisible()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  const deleteDialog = page.getByRole('dialog')
+  await expect(deleteDialog).toContainText(fixtureTempAssets[0]!.filename)
+  await deleteDialog.getByRole('button', { name: 'Cancel' }).click()
+
+  await page.setViewportSize({ width: 1920, height: 960 })
+  await page.screenshot({ path: testInfo.outputPath('assets-light.png'), fullPage: false })
+  await page.evaluate(() => localStorage.setItem('theme', 'dark'))
+  await page.reload()
+  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await expect(items).toHaveCount(2)
+  const panel = page.getByTestId('markdown-asset-panel')
+  await expect(panel).toBeVisible()
+  const inlineDrawer = page.getByTestId('article-inline-drawer')
+  await expect.poll(async () => {
+    const rect = await inlineDrawer.boundingBox()
+    return rect ? Math.abs(rect.x + rect.width - 1920) : Infinity
+  }).toBeLessThanOrEqual(2)
+  const drawerRect = await inlineDrawer.boundingBox()
+  const panelRect = await panel.boundingBox()
+  expect(drawerRect?.width).toBe(320)
+  expect(panelRect!.x).toBeGreaterThanOrEqual(drawerRect!.x)
+  expect(panelRect!.x + panelRect!.width).toBeLessThanOrEqual(drawerRect!.x + drawerRect!.width)
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1920)
+  await page.screenshot({ path: testInfo.outputPath('assets-dark.png'), fullPage: false })
+  await inlineDrawer.getByRole('button', { name: 'Close side panel' }).click()
+  await expect(inlineDrawer).toHaveCount(0)
+  await expect(page.locator('.cm-editor')).toBeVisible()
+  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await expect(items).toHaveCount(2)
 })

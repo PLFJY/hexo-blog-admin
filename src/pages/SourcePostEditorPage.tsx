@@ -169,6 +169,17 @@ export function SourcePostEditorPage() {
   const assetPanelRef = useRef<MarkdownAssetPanelHandle>(null)
   const saveDraftInFlightRef = useRef(false)
   const operationInFlightRef = useRef(false)
+  const editorComposingRef = useRef(false)
+  const onCompositionStateChange = useCallback((composing: boolean) => {
+    editorComposingRef.current = composing
+  }, [])
+  const blockOperationDuringComposition = useCallback(() => {
+    if (!editorComposingRef.current) return false
+    setState((current) => current.status === 'ready'
+      ? { ...current, message: t('editor.finishCompositionBeforeAction') }
+      : current)
+    return true
+  }, [t])
   const reportAssetOperationBusy = useCallback((busy: boolean) => {
     assetOperationsInFlightRef.current = busy
     setState((current) => current.status === 'ready' && current.assetOperationsInFlight !== busy
@@ -185,7 +196,8 @@ export function SourcePostEditorPage() {
         baseRevision: state.baseRevision,
       }
     : null
-  const { status: recoveryStatus } = useEditorSnapshotPersistence(recoverySnapshotRef, recoverySnapshot, showRecoverySaveFailure)
+  const activeSnapshotScope = `source:${state.status === 'ready' ? state.post.post.relativeId : relativeId}`
+  const { status: recoveryStatus } = useEditorSnapshotPersistence(recoverySnapshotRef, recoverySnapshot, showRecoverySaveFailure, activeSnapshotScope)
 
   useEffect(() => {
     let disposed = false
@@ -300,9 +312,14 @@ export function SourcePostEditorPage() {
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={() => window.location.reload()} />
 
   const setMarkdown = (markdown: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, markdown, message: undefined } : current))
-  const insertMarkdown = (text: string, anchorId?: string) => setState((current) => current.status === 'ready' && !current.committing && !current.publishingDirectly
-    ? appendMarkdownEditRequest(current, { id: createMarkdownEditRequestId(), documentKey: current.post.post.relativeId, kind: 'insert', text, anchorId })
-    : current)
+  const insertMarkdown = (text: string, anchorId?: string) => {
+    if (state.status !== 'ready' || state.committing || state.publishingDirectly) return undefined
+    const id = createMarkdownEditRequestId()
+    setState((current) => current.status === 'ready' && !current.committing && !current.publishingDirectly
+      ? appendMarkdownEditRequest(current, { id, documentKey: current.post.post.relativeId, kind: 'insert', text, anchorId })
+      : current)
+    return id
+  }
   const replaceMarkdownPath = (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => {
     if (operationInFlightRef.current) return
     const replacements = createMarkdownAssetReplacements(oldPath, newPath, oldFilename, newFilename)
@@ -316,6 +333,7 @@ export function SourcePostEditorPage() {
       : current))
   }
   const renameSourceAsset = (asset: PostAsset, filename: string) => {
+    if (blockOperationDuringComposition()) return
     if (operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
     operationInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
@@ -336,6 +354,7 @@ export function SourcePostEditorPage() {
       .finally(() => { operationInFlightRef.current = false })
   }
   const deleteSourceAsset = (asset: PostAsset) => {
+    if (blockOperationDuringComposition()) return
     if (operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
     operationInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
@@ -356,7 +375,8 @@ export function SourcePostEditorPage() {
       .finally(() => { operationInFlightRef.current = false })
   }
   const saveAsDraft = () => {
-    if (saveDraftInFlightRef.current || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.savingDraft || state.committing || state.publishingDirectly || state.changingId) return
+    if (blockOperationDuringComposition()) return
+    if (state.editRequests?.length || saveDraftInFlightRef.current || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.savingDraft || state.committing || state.publishingDirectly || state.changingId) return
     saveDraftInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
     const submittedMarkdown = markdownRef.current
@@ -387,7 +407,8 @@ export function SourcePostEditorPage() {
       })
   }
   const publishDirectly = async () => {
-    if (state.status !== 'ready' || state.publishingDirectly || state.committing || state.changingId || state.savingDraft || state.assetOperationsInFlight || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || operationInFlightRef.current || saveDraftInFlightRef.current) return
+    if (blockOperationDuringComposition()) return
+    if (state.status !== 'ready' || state.editRequests?.length || state.publishingDirectly || state.committing || state.changingId || state.savingDraft || state.assetOperationsInFlight || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || operationInFlightRef.current || saveDraftInFlightRef.current) return
     const operationRelativeId = state.post.post.relativeId
     const markdown = state.markdown
     operationInFlightRef.current = true
@@ -442,6 +463,7 @@ export function SourcePostEditorPage() {
     }
   }
   const deletePost = () => {
+    if (blockOperationDuringComposition()) return
     if (operationInFlightRef.current || saveDraftInFlightRef.current || state.assetOperationsInFlight || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
     operationInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
@@ -460,11 +482,13 @@ export function SourcePostEditorPage() {
       .finally(() => { operationInFlightRef.current = false })
   }
   const resolveConflictWithCloud = () => {
+    if (blockOperationDuringComposition()) return
     deleteEditorSnapshot(`source:${relativeId}`)
     const markdown = state.conflict?.cloudMarkdown ?? state.markdown
     setState(appendMarkdownEditRequest({ ...state, markdown, conflict: undefined, message: undefined, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown }, { id: createMarkdownEditRequestId(), documentKey: state.post.post.relativeId, kind: 'replace-document', markdown }))
   }
   const resolveConflictWithLocal = (markdown = state.conflict?.localMarkdown ?? state.markdown, message = t('conflict.cloudBehindLocal')) => {
+    if (blockOperationDuringComposition()) return
     const recoveryStored = writeEditorSnapshot({
       scope: `source:${relativeId}`,
       source: 'source',
@@ -515,18 +539,18 @@ export function SourcePostEditorPage() {
             onBack={() => navigate('/posts')}
             title={state.post.post.title || state.post.post.relativeId}
             status={state.savingDraft ? t('actions.saving') : state.message || (recoveryStatus === 'pending' ? t('editor.recovery.savingLocally') : recoveryStatus === 'saved' ? t('editor.recovery.savedLocally') : t('posts.localCloudDraftNote'))}
-            mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>}
+            mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={saveAsDraft} disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>}
             mobileMoreActions={[
-              { id: 'publish', label: t('posts.directPublish'), disabled: state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: () => setState((current) => current.status === 'ready' ? { ...current, directPublishConfirmOpen: true } : current) },
+              { id: 'publish', label: t('posts.directPublish'), disabled: Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: () => setState((current) => current.status === 'ready' && !current.editRequests?.length ? { ...current, directPublishConfirmOpen: true } : current) },
               { id: 'change-id', label: t('posts.changeId'), disabled: state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight, onSelect: () => setChangeIdOpen(true) },
               { id: 'delete', label: t('posts.deletePost'), disabled: state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight, onSelect: () => setDeleteConfirmationOpen(true) },
             ]}
             actions={<>
-          <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>
+          <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>
           <Button
             icon={<RocketRegular />}
             onClick={() => setState({ ...state, directPublishConfirmOpen: true })}
-            disabled={state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0}
+            disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0}
           >
             {state.publishingDirectly ? t('actions.publishing') : t('posts.directPublish')}
           </Button>
@@ -538,7 +562,7 @@ export function SourcePostEditorPage() {
             markdown={state.markdown}
             disabled={state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight}
             onStart={() => {
-              if (operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveDraftInFlightRef.current || state.committing || state.publishingDirectly || state.savingDraft) return false
+              if (blockOperationDuringComposition() || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveDraftInFlightRef.current || state.committing || state.publishingDirectly || state.savingDraft) return false
               operationInFlightRef.current = true
               setState((current) => current.status === 'ready' && current.post.post.relativeId === state.post.post.relativeId
                 ? { ...current, changingId: true }
@@ -600,14 +624,21 @@ export function SourcePostEditorPage() {
         onEditConsumed={(id) =>
           setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
         }
-        onPasteImages={(files, anchorId, releaseAnchor) => {
+        onPasteImages={(files, anchorId, finishAnchor) => {
           if (!saveDraftInFlightRef.current && !operationInFlightRef.current && !assetOperationsInFlightRef.current
             && !assetPanelRef.current?.isOperationBusy() && !state.committing && !state.publishingDirectly && !state.savingDraft) {
-            void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste', undefined, anchorId).finally(releaseAnchor)
+            const operation = assetPanelRef.current?.handleIncomingImageFiles(files, 'paste', undefined, anchorId)
+            if (operation) void operation.then(finishAnchor, () => finishAnchor([]))
+            else {
+              finishAnchor([])
+              setState((current) => current.status === 'ready' ? { ...current, message: t('editor.imagePasteBusy') } : current)
+            }
           } else {
-            releaseAnchor()
+            finishAnchor([])
+            setState((current) => current.status === 'ready' ? { ...current, message: t('editor.imagePasteBusy') } : current)
           }
         }}
+            onCompositionStateChange={onCompositionStateChange}
         onSaveShortcut={saveAsDraft}
         onMermaidRenderErrorsChange={setMermaidRenderErrors}
         onMermaidValidationErrorsChange={setMermaidErrors}
@@ -706,7 +737,7 @@ function DeletePostPopover({ onConfirm, open, onOpenChange, disabled }: { onConf
   return (
     <Popover open={open} onOpenChange={(_, data) => onOpenChange(data.open)}>
       <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={disabled}>{t('posts.deletePost')}</Button>
+        <Button appearance="subtle" icon={<DeleteRegular />} disabled={disabled}>{t('posts.deletePost')}</Button>
       </PopoverTrigger>
       <PopoverSurface className={styles.confirmSurface}>
         <Text weight="semibold">{t('posts.confirmDeleteTitle')}</Text>

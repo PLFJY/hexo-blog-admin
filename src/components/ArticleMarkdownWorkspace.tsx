@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view";
-import { Button, DrawerBody, DrawerHeader, DrawerHeaderTitle, InlineDrawer, makeStyles, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, mergeClasses, OverlayDrawer, Tab, TabList, tokens } from "@fluentui/react-components";
+import { Button, DrawerBody, DrawerHeader, DrawerHeaderTitle, InlineDrawer, makeStyles, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, mergeClasses, OverlayDrawer, Tab, TabList, Tooltip, tokens } from "@fluentui/react-components";
+import { DismissRegular } from "@fluentui/react-icons";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -14,13 +15,14 @@ import type { DraftAsset } from "../shared/assetTypes";
 import { useEditorWorkspace } from "../app/EditorWorkspaceContext";
 
 const MarkdownPreview = lazy(() => import("./MarkdownPreview").then((module) => ({ default: module.MarkdownPreview })));
+const INLINE_DRAWER_WIDTH = 320;
 
 const useStyles = makeStyles({
   root: {
     position: "relative",
     display: "grid",
     gridTemplateColumns: "minmax(0, 1fr)",
-    gridTemplateRows: "auto auto minmax(0, 1fr) auto",
+    gridTemplateRows: "auto auto auto minmax(0, 1fr) auto",
     alignItems: "stretch",
     height: "100%",
     minHeight: 0,
@@ -33,7 +35,7 @@ const useStyles = makeStyles({
   commandBar: { gridColumn: "1 / -1", minWidth: 0 },
   contentArea: {
     gridColumn: "1",
-    gridRow: "3",
+    gridRow: "4",
     display: "grid",
     minWidth: 0,
     minHeight: 0,
@@ -42,7 +44,7 @@ const useStyles = makeStyles({
   },
   inlineDrawer: {
     gridColumn: "2",
-    gridRow: "3",
+    gridRow: "4",
     minWidth: 0,
     minHeight: 0,
     overflow: "hidden",
@@ -61,14 +63,20 @@ const useStyles = makeStyles({
     display: "flex",
     flexDirection: "column",
   },
-  previewColumn: {
-    justifyContent: "flex-end",
+  toolbarSlot: {
+    gridColumn: "1 / -1",
+    gridRow: "3",
+    display: "flex",
+    alignItems: "center",
+    minWidth: 0,
+    backgroundColor: tokens.colorNeutralBackground1,
+    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
   },
   singleColumnRoot: {
     gridTemplateColumns: "minmax(0, 1fr)",
   },
   compactWorkspace: {
-    gridTemplateRows: "auto auto minmax(0, 1fr) 0",
+    gridTemplateRows: "auto auto auto minmax(0, 1fr) 0",
   },
   modeBar: {
     gridColumn: "1 / -1",
@@ -451,7 +459,8 @@ type ArticleMarkdownWorkspaceProps = {
   onAssetObjectUrlsChange?: (urls: Record<string, string>) => void;
   editRequest?: MarkdownEditRequest;
   onEditConsumed?: (id: string) => void;
-  onPasteImages?: (files: File[], anchorId: string, releaseAnchor: () => void) => void;
+  onPasteImages?: (files: File[], anchorId: string, finishAnchor: (requestIds: string[]) => void) => void;
+  onCompositionStateChange?: (composing: boolean) => void;
   onSaveShortcut?: () => void;
   onMermaidRenderErrorsChange?: (errors: MermaidRenderError[]) => void;
   onMermaidValidationErrorsChange?: (errors: MermaidRenderError[]) => void;
@@ -804,6 +813,7 @@ export function ArticleMarkdownWorkspace({
   editRequest,
   onEditConsumed,
   onPasteImages,
+  onCompositionStateChange,
   onSaveShortcut,
   onMermaidRenderErrorsChange,
   onMermaidValidationErrorsChange,
@@ -824,9 +834,10 @@ export function ArticleMarkdownWorkspace({
   const [auxiliaryPortalTarget] = useState<HTMLElement | null>(() =>
     typeof document === "undefined" ? null : document.createElement("div"),
   );
+  const [formattingToolbarHost, setFormattingToolbarHost] = useState<HTMLDivElement | null>(null);
   const useInlineDrawer = workspaceWidth >= 1240;
   const inlineDrawerOpen = Boolean(auxiliaryPanelOpen && useInlineDrawer);
-  const splitUnavailable = workspaceWidth - (inlineDrawerOpen ? 360 : 0) <= 960;
+  const splitUnavailable = workspaceWidth - (inlineDrawerOpen ? INLINE_DRAWER_WIDTH : 0) <= 960;
   const effectiveMode: MarkdownEditorMode =
     preferredMode === "split" && splitUnavailable ? "live" : preferredMode;
   const isSplitMode = effectiveMode === "split";
@@ -849,14 +860,14 @@ export function ArticleMarkdownWorkspace({
   const previewRootRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
-    if (!auxiliaryPortalTarget || !auxiliaryPanel) return;
+    if (!auxiliaryPortalTarget) return;
     const target = useInlineDrawer ? inlineDrawerHost : overlayDrawerHost;
     if (!target) return;
     target.appendChild(auxiliaryPortalTarget);
     return () => {
       if (auxiliaryPortalTarget.parentElement === target) auxiliaryPortalTarget.remove();
     };
-  }, [auxiliaryPanel, auxiliaryPortalTarget, inlineDrawerHost, overlayDrawerHost, useInlineDrawer]);
+  }, [auxiliaryPortalTarget, inlineDrawerHost, overlayDrawerHost, useInlineDrawer]);
 
   const scrollMapRef = useRef<PreviewLineMap | undefined>(undefined);
   const scrollMapDirtyRef = useRef(true);
@@ -2173,8 +2184,9 @@ export function ArticleMarkdownWorkspace({
     <>
     <div
       ref={workspaceRootRef}
+      data-testid="article-markdown-workspace"
       className={mergeClasses(styles.root, !isSplitMode && styles.singleColumnRoot, workspaceWidth <= 720 && styles.compactWorkspace)}
-      style={{ gridTemplateColumns: inlineDrawerOpen ? "minmax(0, 1fr) 360px" : "minmax(0, 1fr)" }}
+      style={{ gridTemplateColumns: inlineDrawerOpen ? `minmax(0, 1fr) ${INLINE_DRAWER_WIDTH}px` : "minmax(0, 1fr)" }}
     >
       <div className={styles.commandBar}>{commandBar}</div>
       <div className={styles.modeBar}>
@@ -2238,6 +2250,9 @@ export function ArticleMarkdownWorkspace({
           ) : null}
         </div>
       </div>
+      {effectiveMode === "preview" ? null : (
+        <div ref={setFormattingToolbarHost} className={styles.toolbarSlot} />
+      )}
       <div
         ref={contentAreaRef}
         className={styles.contentArea}
@@ -2261,6 +2276,7 @@ export function ArticleMarkdownWorkspace({
             onPreviewSyncPositionChange={handlePreviewSyncPositionChange}
             onCursorPositionChange={handleCursorPositionChange}
             onEditorViewChange={handleEditorViewChange}
+            onCompositionStateChange={onCompositionStateChange}
             onContentEdit={handleEditorContentEdit}
             editRequest={editRequest}
             onEditConsumed={onEditConsumed}
@@ -2268,6 +2284,7 @@ export function ArticleMarkdownWorkspace({
             onOpenAssets={auxiliaryPanel ? () => setAuxiliaryPanelOpen(true) : undefined}
             onSaveShortcut={onSaveShortcut}
             documentKey={documentKey}
+            toolbarPortalTarget={effectiveMode === "preview" ? null : formattingToolbarHost}
           />
         </div>
         {isSplitMode ? (
@@ -2306,7 +2323,7 @@ export function ArticleMarkdownWorkspace({
         ) : null}
         {effectiveMode === "split" || effectiveMode === "preview" ? (
           <div
-            className={mergeClasses(styles.column, styles.previewColumn)}
+            className={styles.column}
             onPointerEnter={handlePreviewPointerEnter}
             onPointerLeave={handlePreviewPointerLeave}
             onPointerDown={handlePreviewPointerEnter}
@@ -2316,6 +2333,7 @@ export function ArticleMarkdownWorkspace({
               <MarkdownPreview
                 markdown={markdown}
                 resolveResourceUrl={resolveResourceUrl}
+                fill
                 onPreviewRootReady={handlePreviewRootReady}
                 onPreviewContentChange={handlePreviewContentChange}
                 onMermaidRenderErrorsChange={onMermaidRenderErrorsChange}
@@ -2329,17 +2347,21 @@ export function ArticleMarkdownWorkspace({
         <span className={styles.statusLowPriority}>{t("editor.status.lines", { count: lineCount })}</span>
         <span>{t("editor.status.position", cursorPosition)}</span>
       </footer>
-      {auxiliaryPanel && useInlineDrawer ? (
+      {auxiliaryPanel && inlineDrawerOpen ? (
         <InlineDrawer
           className={styles.inlineDrawer}
+          data-testid="article-inline-drawer"
           open={auxiliaryPanelOpen}
           position="end"
-          size="medium"
+          size="small"
           separator
-          unmountOnClose={false}
         >
           <DrawerHeader>
-            <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setAuxiliaryPanelOpen(false)}>{t("editor.closeAuxiliaryPanel")}</Button>}>
+            <DrawerHeaderTitle action={(
+              <Tooltip content={t("editor.closeAuxiliaryPanel")} relationship="label">
+                <Button appearance="subtle" icon={<DismissRegular />} aria-label={t("editor.closeAuxiliaryPanel")} onClick={() => setAuxiliaryPanelOpen(false)} />
+              </Tooltip>
+            )}>
               {t("editor.auxiliaryPanel")}
             </DrawerHeaderTitle>
           </DrawerHeader>
@@ -2347,16 +2369,19 @@ export function ArticleMarkdownWorkspace({
         </InlineDrawer>
       ) : null}
     </div>
-    {auxiliaryPanel && !useInlineDrawer ? (
+    {auxiliaryPanel && auxiliaryPanelOpen && !useInlineDrawer ? (
       <OverlayDrawer
         open={auxiliaryPanelOpen}
         onOpenChange={(_, data) => setAuxiliaryPanelOpen(data.open)}
         position="end"
         size="medium"
-        unmountOnClose={false}
       >
         <DrawerHeader>
-          <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setAuxiliaryPanelOpen(false)}>{t("editor.closeAuxiliaryPanel")}</Button>}>
+          <DrawerHeaderTitle action={(
+            <Tooltip content={t("editor.closeAuxiliaryPanel")} relationship="label">
+              <Button appearance="subtle" icon={<DismissRegular />} aria-label={t("editor.closeAuxiliaryPanel")} onClick={() => setAuxiliaryPanelOpen(false)} />
+            </Tooltip>
+          )}>
             {t("editor.auxiliaryPanel")}
           </DrawerHeaderTitle>
         </DrawerHeader>

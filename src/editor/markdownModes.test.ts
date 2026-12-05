@@ -119,6 +119,30 @@ describe('Draftly editor extensions', () => {
     expect(first[0]).not.toBe(second[0])
   })
 
+  it('keeps table row layout decorated without normalizing the Markdown source', () => {
+    const source = [
+      '| Name | Value |',
+      '| :--- | ---: |',
+      ...Array.from({ length: 28 }, (_, index) => `| Row ${index + 1} | ${'cell content '.repeat(3)} |`),
+      '',
+      'After the table.',
+    ].join('\n')
+    const plugins = createDraftlyPlugins((src) => src)
+    view = new EditorView({
+      state: EditorState.create({ doc: source, extensions: [liveMarkdown(plugins)] }),
+      parent: document.body,
+    })
+
+    expect(view.dom.querySelector('.cm-draftly-table-header-row')).not.toBeNull()
+    expect(view.dom.querySelector('.cm-draftly-table-delimiter-row')).not.toBeNull()
+    expect(view.dom.querySelectorAll('.cm-draftly-table-body-row').length).toBeGreaterThan(0)
+    expect(view.state.doc.toString()).toBe(source)
+
+    view.dispatch({ selection: { anchor: source.indexOf('Row 18') + 5 } })
+    expect(view.dom.querySelector('.cm-draftly-table-header-row')).not.toBeNull()
+    expect(view.state.doc.toString()).toBe(source)
+  })
+
   it('keeps the extended Hexo Markdown syntax in source mode', () => {
     const source = [
       '==highlight==, H~2~O, and X^2^.',

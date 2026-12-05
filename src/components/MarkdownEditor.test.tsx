@@ -304,18 +304,50 @@ describe('MarkdownEditor sessions', () => {
       view.dom.dispatchEvent(paste)
     })
     expect(onPasteImages).toHaveBeenCalledTimes(1)
-    const [, anchorId, releaseAnchor] = onPasteImages.mock.calls[0] as [File[], string, () => void]
-
-    await act(async () => {
-      view.dispatch({ changes: { from: 7, insert: 'typed ' } })
-    })
-    const request = {
-      id: 'paste-result',
+    const [, anchorId, finishAnchor] = onPasteImages.mock.calls[0] as [File[], string, (requestIds: string[]) => void]
+    const firstRequest = {
+      id: 'paste-result-1',
       documentKey: 'same-document',
       kind: 'insert' as const,
       text: '![clip](clip.png)',
       anchorId,
     }
+    const secondRequest = {
+      ...firstRequest,
+      id: 'paste-result-2',
+      text: '![clip-2](clip-2.png)',
+    }
+    await act(async () => finishAnchor([firstRequest.id, secondRequest.id]))
+
+    await act(async () => {
+      view.dispatch({ changes: { from: 7, insert: 'typed ' } })
+    })
+    await act(async () => {
+      view.dispatch({ changes: { from: 2, insert: 'X' }, selection: { anchor: 3 } })
+    })
+    const renderRequest = (request: typeof firstRequest) => root?.render(createElement(MarkdownEditor, {
+      value: 'before after',
+      onChange,
+      onPasteImages,
+      onEditConsumed,
+      onEditorViewChange,
+      editRequest: request,
+      documentKey: 'same-document',
+    }))
+    await act(async () => {
+      renderRequest(firstRequest)
+    })
+    expect(view.state.doc.toString()).toBe('beXfore typed ![clip](clip.png)after')
+    expect(view.state.selection.main.head).toBe(3)
+    expect(onEditConsumed).toHaveBeenCalledWith(firstRequest.id)
+
+    await act(async () => {
+      renderRequest(secondRequest)
+    })
+    expect(view.state.doc.toString()).toBe('beXfore typed ![clip](clip.png)![clip-2](clip-2.png)after')
+    expect(view.state.selection.main.head).toBe(3)
+    expect(onEditConsumed).toHaveBeenCalledWith(secondRequest.id)
+
     await act(async () => {
       root?.render(createElement(MarkdownEditor, {
         value: 'before after',
@@ -323,15 +355,100 @@ describe('MarkdownEditor sessions', () => {
         onPasteImages,
         onEditConsumed,
         onEditorViewChange,
-        editRequest: request,
         documentKey: 'same-document',
       }))
     })
-    expect(view.state.doc.toString()).toBe('before typed ![clip](clip.png)after')
-    expect(view.state.selection.main.head).toBe('before typed ![clip](clip.png)'.length)
-    expect(onEditConsumed).toHaveBeenCalledWith(request.id)
+    expect(view.state.doc.toString()).toBe('beXfore typed ![clip](clip.png)![clip-2](clip-2.png)after')
+  })
 
-    await act(async () => releaseAnchor())
-    expect(view.state.doc.toString()).toBe('before typed ![clip](clip.png)after')
+  it('does not apply a queued external document over newer local input on blur', async () => {
+    const onChange = vi.fn()
+    const onEditorViewChange = vi.fn()
+    root = createRoot(container)
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, {
+        value: 'original document',
+        onChange,
+        onEditorViewChange,
+        documentKey: 'same-document',
+      }))
+    })
+    const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
+
+    await act(async () => {
+      view.focus()
+      root?.render(createElement(MarkdownEditor, {
+        value: 'external replacement',
+        onChange,
+        onEditorViewChange,
+        documentKey: 'same-document',
+      }))
+    })
+    expect(view.state.doc.toString()).toBe('original document')
+
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: ' plus local input' } })
+      view.contentDOM.blur()
+    })
+
+    expect(view.state.doc.toString()).toBe('original document plus local input')
+  })
+
+  it('waits until IME composition settles before applying queued editor requests', async () => {
+    const originalRequestAnimationFrame = window.requestAnimationFrame
+    const originalCancelAnimationFrame = window.cancelAnimationFrame
+    window.requestAnimationFrame = ((callback: FrameRequestCallback) => window.setTimeout(() => callback(performance.now()), 0)) as typeof window.requestAnimationFrame
+    window.cancelAnimationFrame = ((handle: number) => window.clearTimeout(handle)) as typeof window.cancelAnimationFrame
+    const onChange = vi.fn()
+    const onEditConsumed = vi.fn()
+    const onEditorViewChange = vi.fn()
+    const onCompositionStateChange = vi.fn()
+    root = createRoot(container)
+
+    try {
+      await act(async () => {
+        root?.render(createElement(MarkdownEditor, {
+          value: 'document',
+          onChange,
+          onEditConsumed,
+          onEditorViewChange,
+          onCompositionStateChange,
+          documentKey: 'same-document',
+        }))
+      })
+      const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
+      const request = { id: 'queued-request', documentKey: 'same-document', kind: 'insert' as const, text: ' !' }
+
+      await act(async () => {
+        view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        root?.render(createElement(MarkdownEditor, {
+          value: 'document',
+          onChange,
+          editRequest: request,
+          onEditConsumed,
+          onEditorViewChange,
+          onCompositionStateChange,
+          documentKey: 'same-document',
+        }))
+      })
+      expect(view.state.doc.toString()).toBe('document')
+      expect(onEditConsumed).not.toHaveBeenCalled()
+
+      await act(async () => {
+        const position = view.state.doc.length
+        view.dispatch({ changes: { from: position, insert: ' 世界' }, selection: { anchor: position + ' 世界'.length } })
+        view.dom.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+        await new Promise((resolve) => window.setTimeout(resolve, 30))
+      })
+
+      expect(view.state.doc.toString()).toBe('document 世界 !')
+      expect(onEditConsumed).toHaveBeenCalledWith(request.id)
+      expect(onCompositionStateChange).toHaveBeenNthCalledWith(1, true)
+      expect(onCompositionStateChange).toHaveBeenLastCalledWith(false)
+    } finally {
+      window.requestAnimationFrame = originalRequestAnimationFrame
+      window.cancelAnimationFrame = originalCancelAnimationFrame
+    }
   })
 })

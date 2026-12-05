@@ -1,5 +1,4 @@
 import {
-  Badge,
   Button,
   Dialog,
   DialogBody,
@@ -7,16 +6,22 @@ import {
   DialogSurface,
   DialogTitle,
   Input,
+  Menu,
+  MenuButton,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
   Popover,
   PopoverSurface,
   PopoverTrigger,
   Text,
-  Title3,
+  Tooltip,
   makeStyles,
   mergeClasses,
   tokens,
 } from '@fluentui/react-components'
-import { CopyRegular, DeleteRegular, ImageAddRegular, OpenRegular, RenameRegular, ResizeImageRegular } from '@fluentui/react-icons'
+import { ArrowClockwiseRegular, CopyRegular, DeleteRegular, ImageAddRegular, MoreHorizontalRegular, OpenRegular, RenameRegular, ResizeImageRegular } from '@fluentui/react-icons'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
@@ -26,55 +31,44 @@ import { formatBytes } from '../lib/formatBytes'
 import { IMAGE_COMPRESSION_THRESHOLD_BYTES, compressImageToWebp, isCompressibleImage } from '../lib/imageCompression'
 import type { DraftAsset, DraftAssetListResponse, DraftAssetUploadResponse, ImageWarehouseSourceAsset, RenameDraftAssetResponse } from '../shared/assetTypes'
 import type { PostAsset } from '../shared/postTypes'
-import { usePageStyles } from '../pages/pageStyles'
 import { ImageCompressionDialog } from './ImageCompressionDialog'
 import { ImagePreviewDialog } from './ImagePreviewDialog'
 
 const useStyles = makeStyles({
   hiddenInput: { display: 'none' },
+  panel: {
+    display: 'grid',
+    alignContent: 'start',
+    gap: tokens.spacingVerticalS,
+    minWidth: 0,
+  },
+  panelActions: {
+    display: 'flex',
+    justifyContent: 'flex-end',
+    gap: tokens.spacingHorizontalXS,
+    minWidth: 0,
+  },
   assetList: {
     display: 'grid',
-    gap: tokens.spacingVerticalS,
+    gap: 0,
     margin: 0,
     padding: 0,
     listStyleType: 'none',
   },
   assetItem: {
     display: 'grid',
-    gridTemplateColumns: '72px minmax(0, 1fr) auto',
-    gap: tokens.spacingHorizontalM,
+    gridTemplateColumns: '68px minmax(0, 1fr) auto',
+    gap: tokens.spacingHorizontalS,
     alignItems: 'center',
-    padding: tokens.spacingVerticalS,
-    borderTopWidth: '1px',
-    borderTopStyle: 'solid',
-    borderTopColor: tokens.colorNeutralStroke2,
-    borderRightWidth: '1px',
-    borderRightStyle: 'solid',
-    borderRightColor: tokens.colorNeutralStroke2,
+    minWidth: 0,
+    padding: `${tokens.spacingVerticalS} 0`,
     borderBottomWidth: '1px',
     borderBottomStyle: 'solid',
     borderBottomColor: tokens.colorNeutralStroke2,
-    borderLeftWidth: '1px',
-    borderLeftStyle: 'solid',
-    borderLeftColor: tokens.colorNeutralStroke2,
-    borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorNeutralBackground1,
-    transition: 'all 0.15s cubic-bezier(0.4, 0, 0.2, 1)',
-    '@media (max-width: 600px)': {
-      gridTemplateColumns: '72px 1fr',
-      alignItems: 'start',
-    },
-    ':hover': {
-      borderTopColor: tokens.colorNeutralStroke1Hover,
-      borderRightColor: tokens.colorNeutralStroke1Hover,
-      borderBottomColor: tokens.colorNeutralStroke1Hover,
-      borderLeftColor: tokens.colorNeutralStroke1Hover,
-      backgroundColor: tokens.colorNeutralBackground1Hover,
-    },
   },
   preview: {
-    width: '72px',
-    height: '48px',
+    width: '68px',
+    height: '52px',
     objectFit: 'cover',
     borderRadius: tokens.borderRadiusSmall,
     backgroundColor: tokens.colorNeutralBackground3,
@@ -82,8 +76,8 @@ const useStyles = makeStyles({
   previewFrame: {
     position: 'relative',
     display: 'block',
-    width: '72px',
-    height: '48px',
+    width: '68px',
+    height: '52px',
     padding: 0,
     border: 0,
     backgroundColor: 'transparent',
@@ -109,23 +103,40 @@ const useStyles = makeStyles({
   },
   meta: {
     display: 'grid',
-    gap: '2px',
+    gap: tokens.spacingVerticalXXS,
     minWidth: 0,
-    '& > *': {
-      overflowWrap: 'anywhere',
-      whiteSpace: 'normal',
-    },
+    overflow: 'hidden',
+  },
+  filename: {
+    display: 'block',
+    minWidth: 0,
+    overflow: 'hidden',
+    whiteSpace: 'nowrap',
+    textOverflow: 'ellipsis',
+  },
+  metaDetail: {
+    minWidth: 0,
+    overflow: 'hidden',
+    whiteSpace: 'nowrap',
+    textOverflow: 'ellipsis',
+    color: tokens.colorNeutralForeground3,
   },
   actions: {
     display: 'flex',
-    flexWrap: 'wrap',
+    alignItems: 'center',
+    flexShrink: 0,
+    gap: tokens.spacingHorizontalXS,
+  },
+  itemAction: {
+    minWidth: '32px',
+    width: '32px',
+    height: '32px',
+  },
+  header: {
+    display: 'flex',
     justifyContent: 'flex-end',
     gap: tokens.spacingHorizontalXS,
-    '@media (max-width: 600px)': {
-      gridColumn: '1 / span 2',
-      justifyContent: 'flex-start',
-      marginTop: tokens.spacingVerticalS,
-    },
+    minWidth: 0,
   },
   message: {
     padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
@@ -183,7 +194,7 @@ type MarkdownAssetPanelProps = {
   sourceAssets?: PostAsset[]
   onAssetsChange: (assets: DraftAsset[]) => void
   onDraftIdChange?: (draftId: string) => void
-  onInsertMarkdown: (markdown: string, anchorId?: string) => void
+  onInsertMarkdown: (markdown: string, anchorId?: string) => string | undefined
   onMarkdownPathReplace?: (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => void
   onSourceAssetRename?: (asset: PostAsset, filename: string) => void
   onSourceAssetDelete?: (asset: PostAsset) => void
@@ -195,7 +206,7 @@ type MarkdownAssetPanelProps = {
 export type IncomingImageSource = 'file-picker' | 'clipboard-button' | 'paste'
 
 export type MarkdownAssetPanelHandle = {
-  handleIncomingImageFiles: (files: File[], source: IncomingImageSource, expectedToken?: object, anchorId?: string) => Promise<void>
+  handleIncomingImageFiles: (files: File[], source: IncomingImageSource, expectedToken?: object, anchorId?: string) => Promise<string[]>
   isOperationBusy: () => boolean
 }
 
@@ -218,7 +229,6 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   onOperationBusyChange,
 }, ref) {
   const styles = useStyles()
-  const pageStyles = usePageStyles()
   const inputRef = useRef<HTMLInputElement>(null)
   const compressionDecisionRef = useRef<((decision: CompressionDecision) => void) | null>(null)
   const mountedRef = useRef(false)
@@ -228,6 +238,8 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   const [message, setMessage] = useState<{ operationToken: object; kind: 'success' | 'error' | 'info'; text: string } | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [sourceRenameAsset, setSourceRenameAsset] = useState<ImageWarehouseSourceAsset | null>(null)
+  const [tempRenameAsset, setTempRenameAsset] = useState<(DraftAsset & { kind: 'temp' }) | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<ImageWarehouseSourceAsset | (DraftAsset & { kind: 'temp' }) | null>(null)
   const [compressionDialog, setCompressionDialog] = useState<{ operationToken: object; file: File; busy?: boolean; busyLabel?: string } | null>(null)
   const [imagePreview, setImagePreview] = useState<{ src: string; fallbackSrc?: string; alt: string } | null>(null)
   const [publicPreviewFallbackKeys, setPublicPreviewFallbackKeys] = useState<Set<string>>(() => new Set())
@@ -320,7 +332,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     return btoa(binary)
   }
 
-  const upload = useCallback(async (file: File, options?: { insertMarkdown?: boolean; anchorId?: string }, expectedToken: object = contextRef.current.operationToken) => {
+  const upload = useCallback(async (file: File, options?: { insertMarkdown?: boolean; anchorId?: string; onInsertRequestCreated?: (id: string | undefined) => void }, expectedToken: object = contextRef.current.operationToken) => {
     const uploadContext = contextRef.current
     if (uploadContext.operationToken !== expectedToken) return null
     setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.uploading') })
@@ -342,7 +354,8 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     contextRef.current.onAssetsChange(response.manifest.assets)
     await refresh(response.asset.draftId, expectedToken, uploadContext.relativeId)
     if (options?.insertMarkdown !== false && isCurrentOperation(expectedToken)) {
-      contextRef.current.onInsertMarkdown(`![${response.asset.filename}](${response.asset.markdownPath})`, options?.anchorId)
+      const requestId = contextRef.current.onInsertMarkdown(`![${response.asset.filename}](${response.asset.markdownPath})`, options?.anchorId)
+      options?.onInsertRequestCreated?.(requestId)
     }
     return response.asset
   }, [isCurrentOperation, refresh, setMessageForOperation, t])
@@ -359,12 +372,13 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     if (decision !== 'compress') setCompressionDialog(null)
   }
 
-  const handleIncomingImageFiles = useCallback(async (files: File[], source: IncomingImageSource, expectedToken: object = contextRef.current.operationToken, anchorId?: string) => {
+  const handleIncomingImageFiles = useCallback(async (files: File[], source: IncomingImageSource, expectedToken: object = contextRef.current.operationToken, anchorId?: string): Promise<string[]> => {
     const finishOperation = beginOperation()
+    const requestIds: string[] = []
     try {
       void source
       for (const file of files) {
-        if (!isCurrentOperation(expectedToken)) return
+        if (!isCurrentOperation(expectedToken)) return requestIds
         if (!file.type.startsWith('image/')) {
           setMessageForOperation(expectedToken, { kind: 'error', text: t('assets.notImage') })
           continue
@@ -381,14 +395,14 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
             setMessageForOperation(expectedToken, { kind: 'info', text: uploadNote })
           } else {
             const decision = await askCompressionDecision(file, expectedToken)
-            if (!isCurrentOperation(expectedToken)) return
+            if (!isCurrentOperation(expectedToken)) return requestIds
             if (decision === 'cancel') continue
             if (decision === 'compress') {
               try {
                 setCompressionDialog({ operationToken: expectedToken, file, busy: true, busyLabel: t('assets.compressing') })
                 setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.compressing') })
                 const result = await compressImageToWebp(file)
-                if (!isCurrentOperation(expectedToken)) return
+                if (!isCurrentOperation(expectedToken)) return requestIds
                 if (result.compressedSize >= result.originalSize) {
                   uploadNote = t('assets.compressionNotUseful')
                   setMessageForOperation(expectedToken, { kind: 'info', text: uploadNote })
@@ -409,8 +423,8 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
 
         try {
           setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.uploading') })
-          const asset = await upload(uploadFile, { anchorId }, expectedToken)
-          if (!asset || !isCurrentOperation(expectedToken)) return
+          const asset = await upload(uploadFile, { anchorId, onInsertRequestCreated: (id) => { if (id) requestIds.push(id) } }, expectedToken)
+          if (!asset || !isCurrentOperation(expectedToken)) return requestIds
           setMessageForOperation(expectedToken, {
             kind: 'success',
             text: `${uploadNote ? `${uploadNote} ` : ''}${t('assets.uploadSuccessDetail', {
@@ -427,6 +441,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     } finally {
       finishOperation()
     }
+    return requestIds
   }, [askCompressionDecision, beginOperation, isCurrentOperation, setMessageForOperation, t, upload])
 
   useImperativeHandle(ref, () => ({ handleIncomingImageFiles, isOperationBusy }), [handleIncomingImageFiles, isOperationBusy])
@@ -573,18 +588,17 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   }
 
   return (
-    <section className={pageStyles.card}>
-      <div className={pageStyles.row}>
-        <Title3>{t('assets.warehouse')}</Title3>
-        <Button appearance="secondary" icon={<ImageAddRegular />} onClick={() => inputRef.current?.click()} disabled={!relativeId || uploadDisabled || operationsDisabled}>
-          {t('assets.upload')}
-        </Button>
-        <Button appearance="secondary" onClick={() => void uploadFromClipboard()} disabled={!relativeId || uploadDisabled || operationsDisabled}>
-          {t('assets.uploadFromClipboard')}
-        </Button>
-        <Button appearance="secondary" onClick={() => void refresh()} disabled={!draftId}>
-          {t('actions.refresh')}
-        </Button>
+    <section className={styles.panel} data-testid="markdown-asset-panel">
+      <div className={styles.header}>
+        <Tooltip content={t('assets.upload')} relationship="label">
+          <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ImageAddRegular />} aria-label={t('assets.upload')} onClick={() => inputRef.current?.click()} disabled={!relativeId || uploadDisabled || operationsDisabled} />
+        </Tooltip>
+        <Tooltip content={t('assets.uploadFromClipboard')} relationship="label">
+          <Button className={styles.itemAction} appearance="subtle" size="small" icon={<CopyRegular />} aria-label={t('assets.uploadFromClipboard')} onClick={() => void uploadFromClipboard()} disabled={!relativeId || uploadDisabled || operationsDisabled} />
+        </Tooltip>
+        <Tooltip content={t('actions.refresh')} relationship="label">
+          <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ArrowClockwiseRegular />} aria-label={t('actions.refresh')} onClick={() => void refresh()} disabled={!draftId} />
+        </Tooltip>
       </div>
       <input
         ref={inputRef}
@@ -611,7 +625,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
           const key = assetKey(asset)
           const usingPublicUrl = Boolean(asset.publicUrl && !publicPreviewFallbackKeys.has(key))
           return (
-            <li className={styles.assetItem} key={key}>
+            <li className={styles.assetItem} key={key} data-testid="markdown-asset-item">
               <button className={styles.previewFrame} type="button" onClick={() => openPreview(asset)} aria-label={`${t('assets.preview')}: ${asset.filename}`}>
                 <img
                   className={mergeClasses(styles.preview, assetPublicUrlDebug && usingPublicUrl && styles.publicUrlPreview)}
@@ -628,36 +642,40 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
                 />
                 {assetPublicUrlDebug && usingPublicUrl ? <span className={styles.publicUrlBadge}>PUBLIC</span> : null}
               </button>
-              <span className={styles.meta}>
-                <span>
-                  <Badge appearance="tint" color={asset.kind === 'source' ? 'brand' : 'success'}>{asset.kind === 'source' ? t('assets.source') : t('assets.temp')}</Badge>
-                </span>
-                <Text weight="semibold" truncate>{asset.filename}</Text>
-                <Text size={200} truncate>{asset.markdownPath}</Text>
-                <Text size={200}>{formatBytes(asset.size)}</Text>
-              </span>
+              <div className={styles.meta}>
+                <Tooltip content={asset.filename} relationship="label">
+                  <Text className={styles.filename} weight="semibold" truncate data-testid="markdown-asset-filename">{asset.filename}</Text>
+                </Tooltip>
+                <Text className={styles.metaDetail} size={200} truncate>
+                  {formatBytes(asset.size)} · {asset.kind === 'source' ? t('assets.source') : t('assets.temp')}
+                </Text>
+              </div>
               <span className={styles.actions}>
-                <Button appearance="subtle" icon={<CopyRegular />} onClick={() => copyPath(asset.markdownPath)}>{t('actions.copy')}</Button>
-                <Button appearance="subtle" icon={<ImageAddRegular />} onClick={() => onInsertMarkdown(`![${asset.filename}](${asset.markdownPath})`)}>{t('actions.insert')}</Button>
-                <Button appearance="subtle" icon={<OpenRegular />} onClick={() => openPreview(asset)}>{t('assets.preview')}</Button>
-                {asset.kind === 'source' && onSourceAssetRename ? (
-                  <Button appearance="subtle" icon={<RenameRegular />} onClick={() => setSourceRenameAsset(asset)} disabled={operationsDisabled}>{t('actions.rename')}</Button>
-                ) : asset.kind === 'temp' ? (
-                  <>
-                    <Button appearance="subtle" icon={<ResizeImageRegular />} disabled={operationsDisabled || busyKey === asset.key} onClick={() => void compressTemp(asset)}>{t('assets.compressCache')}</Button>
-                    <RenameAssetPopover
-                      initialFilename={asset.filename}
-                      busy={operationsDisabled || busyKey === asset.key}
-                      source={asset.kind}
-                      onConfirm={(filename) => renameTemp(asset, filename)}
-                    />
-                  </>
-                ) : null}
-                {asset.kind === 'temp' ? (
-                  <DeleteAssetPopover busy={operationsDisabled || busyKey === asset.key} onConfirm={() => removeTemp(asset)} />
-                ) : onSourceAssetDelete ? (
-                  <DeleteAssetPopover busy={operationsDisabled} onConfirm={() => onSourceAssetDelete?.(asset)} />
-                ) : null}
+                <Tooltip content={t('actions.insert')} relationship="label">
+                  <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ImageAddRegular />} aria-label={`${t('actions.insert')}: ${asset.filename}`} onClick={() => onInsertMarkdown(`![${asset.filename}](${asset.markdownPath})`)} />
+                </Tooltip>
+                <Menu positioning="below-end">
+                  <MenuTrigger disableButtonEnhancement>
+                  <MenuButton className={styles.itemAction} appearance="subtle" size="small" icon={<MoreHorizontalRegular />} aria-label={`${t('assets.moreActions')}: ${asset.filename}`} />
+                  </MenuTrigger>
+                  <MenuPopover>
+                    <MenuList>
+                      <MenuItem icon={<CopyRegular />} onClick={() => copyPath(asset.markdownPath)}>{t('actions.copy')}</MenuItem>
+                      <MenuItem icon={<OpenRegular />} onClick={() => openPreview(asset)}>{t('assets.preview')}</MenuItem>
+                      {asset.kind === 'source' && onSourceAssetRename ? (
+                        <MenuItem icon={<RenameRegular />} disabled={operationsDisabled} onClick={() => setSourceRenameAsset(asset)}>{t('actions.rename')}</MenuItem>
+                      ) : asset.kind === 'temp' ? (
+                        <>
+                          <MenuItem icon={<RenameRegular />} disabled={operationsDisabled || busyKey === asset.key} onClick={() => setTempRenameAsset(asset)}>{t('actions.rename')}</MenuItem>
+                          <MenuItem icon={<ResizeImageRegular />} disabled={operationsDisabled || busyKey === asset.key} onClick={() => void compressTemp(asset)}>{t('assets.compressCache')}</MenuItem>
+                        </>
+                      ) : null}
+                      {asset.kind === 'temp' || onSourceAssetDelete ? (
+                        <MenuItem icon={<DeleteRegular />} disabled={operationsDisabled || (asset.kind === 'temp' && busyKey === asset.key)} onClick={() => setDeleteTarget(asset)}>{t('actions.delete')}</MenuItem>
+                      ) : null}
+                    </MenuList>
+                  </MenuPopover>
+                </Menu>
               </span>
             </li>
           )
@@ -671,6 +689,31 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
           onConfirm={(filename) => {
             onSourceAssetRename?.(sourceRenameAsset, filename)
             setSourceRenameAsset(null)
+          }}
+        />
+      ) : null}
+      {tempRenameAsset ? (
+        <TempAssetRenameDialog
+          asset={tempRenameAsset}
+          existingFilenames={assets.filter((item) => item.key !== tempRenameAsset.key).map((item) => item.filename)}
+          busy={operationsDisabled || busyKey === tempRenameAsset.key}
+          onClose={() => setTempRenameAsset(null)}
+          onConfirm={(filename) => {
+            renameTemp(tempRenameAsset, filename)
+            setTempRenameAsset(null)
+          }}
+        />
+      ) : null}
+      {deleteTarget ? (
+        <AssetDeleteDialog
+          assetName={deleteTarget.filename}
+          open
+          busy={operationsDisabled || (deleteTarget.kind === 'temp' && busyKey === deleteTarget.key)}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={() => {
+            if (deleteTarget.kind === 'temp') removeTemp(deleteTarget)
+            else onSourceAssetDelete?.(deleteTarget)
+            setDeleteTarget(null)
           }}
         />
       ) : null}
@@ -737,65 +780,79 @@ function SourceAssetRenameDialog({
     </Dialog>
   )
 }
-
-function RenameAssetPopover({
-  initialFilename,
-  source,
+function TempAssetRenameDialog({
+  asset,
+  existingFilenames,
   busy,
+  onClose,
   onConfirm,
 }: {
-  initialFilename: string
-  source: 'source' | 'temp'
+  asset: DraftAsset
+  existingFilenames: string[]
   busy?: boolean
+  onClose: () => void
   onConfirm: (filename: string) => void
 }) {
   const styles = useStyles()
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const [filename, setFilename] = useState(initialFilename)
-  const unchanged = filename.trim() === initialFilename
+  const [filename, setFilename] = useState(asset.filename)
+  const trimmedFilename = filename.trim()
+  const duplicate = existingFilenames.includes(trimmedFilename)
   return (
-    <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-      <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="subtle" icon={<RenameRegular />} disabled={busy}>{t('actions.rename')}</Button>
-      </PopoverTrigger>
-      <PopoverSurface className={styles.popoverSurface}>
-        <Text weight="semibold">{source === 'source' ? t('assets.renameSourceAsset') : t('assets.renameTempAsset')}</Text>
-        {source === 'source' ? <Text>{t('assets.renameSourceWarning')}</Text> : null}
-        <Input value={filename} onChange={(_, data) => setFilename(data.value)} />
-        <div className={styles.confirmActions}>
-          <Button onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
-          <Button appearance="primary" onClick={() => { setOpen(false); onConfirm(filename.trim()) }} disabled={!filename.trim() || unchanged || busy}>
-            {t('actions.confirm')}
-          </Button>
-        </div>
-      </PopoverSurface>
-    </Popover>
+    <Dialog open onOpenChange={(_, data) => !data.open && onClose()}>
+      <DialogSurface>
+        <DialogBody>
+          <DialogTitle>{t('assets.renameTempAsset')}</DialogTitle>
+          <DialogContent>
+            <Input autoFocus value={filename} onChange={(_, data) => setFilename(data.value)} />
+            {duplicate ? <Text>{t('assets.filenameDuplicate')}</Text> : null}
+            <div className={styles.confirmActions}>
+              <Button onClick={onClose}>{t('actions.cancel')}</Button>
+              <Button appearance="primary" disabled={busy || !trimmedFilename || trimmedFilename === asset.filename || duplicate} onClick={() => onConfirm(trimmedFilename)}>
+                {t('actions.confirm')}
+              </Button>
+            </div>
+          </DialogContent>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
   )
 }
 
-function DeleteAssetPopover({ busy, onConfirm }: { busy?: boolean; onConfirm: () => void }) {
+function AssetDeleteDialog({
+  assetName,
+  open,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  assetName: string
+  open: boolean
+  busy?: boolean
+  onClose: () => void
+  onConfirm: () => void
+}) {
   const styles = useStyles()
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-
   return (
-    <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-      <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={busy}>
-          {t('actions.delete')}
-        </Button>
-      </PopoverTrigger>
-      <PopoverSurface className={styles.popoverSurface}>
-        <Text weight="semibold">{t('assets.confirmDeleteTitle')}</Text>
-        <Text>{t('assets.confirmDeleteDescription')}</Text>
-        <div className={styles.confirmActions}>
-          <Button appearance="secondary" onClick={() => setOpen(false)}>{t('actions.close')}</Button>
-          <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} onClick={() => { setOpen(false); onConfirm() }}>
-            {t('actions.delete')}
-          </Button>
-        </div>
-      </PopoverSurface>
-    </Popover>
+    <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
+      <DialogSurface>
+        <DialogBody>
+          <DialogTitle action={<Button appearance="subtle" aria-label={t('actions.close')} onClick={onClose}>{t('actions.close')}</Button>}>
+            {t('assets.confirmDeleteTitle')}
+          </DialogTitle>
+          <DialogContent>
+            <Text>{t('assets.confirmDeleteDescription')}</Text>
+            <Text weight="semibold">{assetName}</Text>
+            <div className={styles.confirmActions}>
+              <Button appearance="secondary" onClick={onClose}>{t('actions.cancel')}</Button>
+              <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={busy} onClick={onConfirm}>
+                {t('actions.delete')}
+              </Button>
+            </div>
+          </DialogContent>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
   )
 }

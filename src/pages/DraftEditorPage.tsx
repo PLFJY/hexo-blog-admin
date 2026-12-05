@@ -2,7 +2,7 @@ import { Button, Field, Input, Popover, PopoverSurface, PopoverTrigger, Text, ma
 import { DeleteRegular, RocketRegular, SaveRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { ArticleMarkdownWorkspace } from '../components/ArticleMarkdownWorkspace'
 import { DocumentCommandBar } from '../components/DocumentCommandBar'
@@ -20,6 +20,7 @@ import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
 import { getJson, sendJson } from '../lib/apiClient'
 import { resolveMarkdownResourceUrl } from '../lib/markdownResource'
 import { useEditorSnapshotPersistence } from '../lib/useEditorSnapshotPersistence'
+import { createTemporaryDraftSessionId, watchTemporaryDraftSession } from '../lib/draftSessionIdentity'
 import { validateMermaidMarkdown } from '../lib/mermaidValidation'
 import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
@@ -116,23 +117,22 @@ const emptyDraft = (): DraftRecord => ({
   updatedAt: new Date().toISOString(),
 })
 
-function createTemporaryDraftSessionId() {
-  const key = 'hexo-blog-admin:new-draft-session'
-  try {
-    const existing = window.sessionStorage.getItem(key)
-    if (existing) return existing
-    const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-    window.sessionStorage.setItem(key, id)
-    return id
-  } catch {
-    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-  }
-}
-
 const draftSnapshotScope = (draftId: string, sessionId: string) => draftId ? `draft:${draftId}` : `draft:new:${sessionId}`
 const draftDocumentKey = (draftId: string, sessionId: string) => draftId ? `draft:${draftId}` : `draft:new:${sessionId}`
+
+function migrateDraftSnapshotAfterIdAssignment(
+  fromScope: string,
+  toScope: string,
+  snapshotRef: { current: Parameters<typeof writeEditorSnapshot>[0] | null },
+) {
+  const current = snapshotRef.current
+  if (!current || current.scope !== fromScope) return true
+  const migrated = { ...current, scope: toScope }
+  if (!writeEditorSnapshot(migrated)) return false
+  deleteEditorSnapshot(fromScope)
+  snapshotRef.current = migrated
+  return true
+}
 
 
 function draftSnapshotMetadata(draft: DraftRecord): DraftSnapshotMetadata {
@@ -214,15 +214,18 @@ export function DraftEditorPage() {
   const localStyles = useStyles()
   const { t } = useTranslation()
   const { assetPublicUrlDebug } = useAdminBackground()
+  const location = useLocation()
   const navigate = useNavigate()
   const [params] = useSearchParams()
-  const [temporaryDraftSessionId] = useState(createTemporaryDraftSessionId)
+  const startNewDraft = Boolean((location.state as { newDraftSession?: unknown } | null)?.newDraftSession)
+  const [temporaryDraftSessionId, setTemporaryDraftSessionId] = useState(() => createTemporaryDraftSessionId(startNewDraft))
+  const [temporarySessionReady, setTemporarySessionReady] = useState(false)
+  const allowLegacySnapshotRecoveryRef = useRef(!startNewDraft)
   const draftId = params.get('draftId') ?? ''
   const activeDraftIdRef = useRef(draftId)
   activeDraftIdRef.current = draftId
   const renamedFrom = params.get('renamedFrom') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
-  const loadedDraftId = state.status === 'ready' ? state.draft.id : ''
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false)
   const draftRef = useRef<DraftRecord | null>(null)
   const [mermaidErrors, setMermaidErrors] = useState<MermaidRenderError[]>([])
@@ -232,10 +235,20 @@ export function DraftEditorPage() {
   const assetPanelRef = useRef<MarkdownAssetPanelHandle>(null)
   const retainedDraftIdRef = useRef('')
   const editorDocumentKeyRef = useRef('')
-  const activeSnapshotScopeRef = useRef<string | null>(null)
   const saveInFlightRef = useRef(false)
   const operationInFlightRef = useRef(false)
   const assetOperationsInFlightRef = useRef(false)
+  const editorComposingRef = useRef(false)
+  const onCompositionStateChange = useCallback((composing: boolean) => {
+    editorComposingRef.current = composing
+  }, [])
+  const blockOperationDuringComposition = useCallback(() => {
+    if (!editorComposingRef.current) return false
+    setState((current) => current.status === 'ready'
+      ? { ...current, message: t('editor.finishCompositionBeforeAction') }
+      : current)
+    return true
+  }, [t])
   const recoveryFailureMessage = t('conflict.recoverySaveFailed')
   draftRef.current = state.status === 'ready' ? state.draft : null
   const showRecoverySaveFailure = useCallback(() => {
@@ -262,27 +275,28 @@ export function DraftEditorPage() {
         baseDraftMetadata: state.baseDraftMetadata,
       }
     : null
-  const { status: recoveryStatus } = useEditorSnapshotPersistence(recoverySnapshotRef, recoverySnapshot, showRecoverySaveFailure)
+  const activeSnapshotScope = state.status === 'ready'
+    ? draftSnapshotScope(state.draft.id, temporaryDraftSessionId)
+    : draftSnapshotScope(draftId, temporaryDraftSessionId)
+  const { status: recoveryStatus } = useEditorSnapshotPersistence(recoverySnapshotRef, recoverySnapshot, showRecoverySaveFailure, activeSnapshotScope)
 
   useEffect(() => {
-    if (state.status !== 'ready') return
-    const nextScope = draftSnapshotScope(loadedDraftId, temporaryDraftSessionId)
-    const previousScope = activeSnapshotScopeRef.current
-    activeSnapshotScopeRef.current = nextScope
-    if (!previousScope || previousScope === nextScope || !loadedDraftId || !previousScope.startsWith('draft:new:')) return
-
-    const previous = readEditorSnapshot(previousScope)
-    if (previous.kind !== 'v2' || previous.snapshot.source !== 'draft') return
-    const current = readEditorSnapshot(nextScope)
-    const currentIsOlder = current.kind === 'none' || current.kind === 'v2' && Date.parse(current.snapshot.updatedAt) < Date.parse(previous.snapshot.updatedAt)
-    if (!currentIsOlder) return
-
-    const stored = writeEditorSnapshot({ ...previous.snapshot, scope: nextScope })
-    if (stored) deleteEditorSnapshot(previousScope)
-    else showRecoverySaveFailure()
-  }, [loadedDraftId, showRecoverySaveFailure, state.status, temporaryDraftSessionId])
+    if (draftId) {
+      setTemporarySessionReady(true)
+      return undefined
+    }
+    setTemporarySessionReady(false)
+    return watchTemporaryDraftSession(temporaryDraftSessionId, (duplicate) => {
+      if (duplicate) {
+        setTemporaryDraftSessionId(createTemporaryDraftSessionId(true))
+        return
+      }
+      setTemporarySessionReady(true)
+    })
+  }, [draftId, temporaryDraftSessionId])
 
   useEffect(() => {
+    if (!temporarySessionReady) return undefined
     if (draftId && retainedDraftIdRef.current === draftId) {
       retainedDraftIdRef.current = ''
       return
@@ -313,7 +327,7 @@ export function DraftEditorPage() {
           if (disposed) return
           const snapshotScope = draftSnapshotScope(draft.id, temporaryDraftSessionId)
           let snapshot = readEditorSnapshot(snapshotScope)
-          if (!draft.id && snapshot.kind === 'none') {
+          if (!draft.id && snapshot.kind === 'none' && allowLegacySnapshotRecoveryRef.current) {
             const legacyScope = readEditorSnapshot('draft:new')
             if (legacyScope.kind === 'v2' && legacyScope.snapshot.source === 'draft') {
               if (writeEditorSnapshot({ ...legacyScope.snapshot, scope: snapshotScope })) {
@@ -448,7 +462,7 @@ export function DraftEditorPage() {
       disposed = true
       window.clearTimeout(pollTimer.current)
     }
-  }, [draftId, renamedFrom, temporaryDraftSessionId])
+  }, [draftId, renamedFrom, temporaryDraftSessionId, temporarySessionReady])
 
   const resolveResourceUrl = useMemo(() => {
     if (state.status !== 'ready') return undefined
@@ -486,9 +500,14 @@ export function DraftEditorPage() {
   const duplicateDraft = state.drafts.some((draft) => draft.id !== state.draft.id && draft.relativeId === normalizedRelativeId)
   const duplicatePost = state.postRelativeIds.includes(normalizedRelativeId) && state.draft.sourceRelativeId !== normalizedRelativeId
   const canSaveDraft = isValidRelativeId(state.draft.relativeId) && !duplicateDraft && !duplicatePost
-  const insertMarkdown = (text: string, anchorId?: string) => setState((current) => current.status === 'ready' && !current.committing && !current.publishing && !current.deleting
-    ? appendMarkdownEditRequest(current, { id: createMarkdownEditRequestId(), documentKey: editorDocumentKeyRef.current || draftDocumentKey(current.draft.id, temporaryDraftSessionId), kind: 'insert', text, anchorId })
-    : current)
+  const insertMarkdown = (text: string, anchorId?: string) => {
+    if (state.status !== 'ready' || state.committing || state.publishing || state.deleting) return undefined
+    const id = createMarkdownEditRequestId()
+    setState((current) => current.status === 'ready' && !current.committing && !current.publishing && !current.deleting
+      ? appendMarkdownEditRequest(current, { id, documentKey: editorDocumentKeyRef.current || draftDocumentKey(current.draft.id, temporaryDraftSessionId), kind: 'insert', text, anchorId })
+      : current)
+    return id
+  }
   const replaceMarkdownPath = (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => {
     if (operationInFlightRef.current || state.committing || state.publishing || state.deleting) return
     const replacements = createMarkdownAssetReplacements(oldPath, newPath, oldFilename, newFilename)
@@ -504,6 +523,7 @@ export function DraftEditorPage() {
     )
   }
   const deleteSourceAssetFromDraft = (asset: PostAsset) => {
+    if (blockOperationDuringComposition()) return
     if (operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.status !== 'ready' || state.committing || state.publishing || state.deleting) return
     operationInFlightRef.current = true
     const operationDocumentKey = editorDocumentKeyRef.current
@@ -560,7 +580,8 @@ export function DraftEditorPage() {
       .finally(() => { operationInFlightRef.current = false })
   }
   const save = () => {
-    if (saveInFlightRef.current || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.status !== 'ready' || state.committing || state.publishing || state.deleting) return
+    if (blockOperationDuringComposition()) return
+    if (state.editRequests?.length || saveInFlightRef.current || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.status !== 'ready' || state.committing || state.publishing || state.deleting) return
     if (!canSaveDraft) {
       setState({ ...state, message: t('drafts.relativeIdRequired') })
       return
@@ -645,6 +666,7 @@ export function DraftEditorPage() {
   }
 
   const remove = () => {
+    if (blockOperationDuringComposition()) return
     if (!state.draft.id || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
     operationInFlightRef.current = true
     const operationDraftId = state.draft.id
@@ -662,7 +684,8 @@ export function DraftEditorPage() {
   }
 
   const publish = async () => {
-    if (!state.draft.id || !canSaveDraft || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
+    if (blockOperationDuringComposition()) return
+    if (state.editRequests?.length || !state.draft.id || !canSaveDraft || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
     operationInFlightRef.current = true
     const operationDraftId = state.draft.id
     const operationDocumentKey = editorDocumentKeyRef.current
@@ -750,8 +773,10 @@ export function DraftEditorPage() {
   }
 
   const showStatusPanel = Boolean(state.message)
+  const hasPendingEditRequests = Boolean(state.editRequests?.length)
   const snapshotScope = state.draft.id ? `draft:${state.draft.id}` : ''
   const resolveConflictWithCloud = () => {
+    if (blockOperationDuringComposition()) return
     if (snapshotScope) deleteEditorSnapshot(snapshotScope)
     const cloudDraftMetadata = state.conflict?.cloudDraftMetadata ?? state.baseDraftMetadata
     setState({
@@ -765,6 +790,7 @@ export function DraftEditorPage() {
     })
   }
   const resolveConflictWithLocal = (markdown = state.conflict?.localMarkdown ?? state.draft.markdown, message = t('conflict.cloudBehindLocal')) => {
+    if (blockOperationDuringComposition()) return
     const localDraftMetadata = state.conflict?.localDraftMetadata ?? draftSnapshotMetadata(state.draft)
     const cloudDraftMetadata = state.conflict?.cloudDraftMetadata ?? state.baseDraftMetadata
     let recoveryStored = true
@@ -823,16 +849,16 @@ export function DraftEditorPage() {
             onBack={() => navigate('/drafts')}
             title={state.draft.title.trim() || state.draft.relativeId || t('drafts.newDraft')}
             status={state.saving ? t('actions.saving') : state.message || (recoveryStatus === 'pending' ? t('editor.recovery.savingLocally') : recoveryStatus === 'saved' ? t('editor.recovery.savedLocally') : t('drafts.localCloudDraftNote'))}
-            mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight}>{state.saving ? t('actions.saving') : t('drafts.saveDraft')}</Button>}
+            mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight}>{state.saving ? t('actions.saving') : t('drafts.saveDraft')}</Button>}
             mobileMoreActions={[
-              { id: 'publish', label: t('drafts.publishDraft'), disabled: !state.draft.id || !canSaveDraft || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: publish },
+              { id: 'publish', label: t('drafts.publishDraft'), disabled: !state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: publish },
               { id: 'delete', label: t('drafts.deleteDraft'), disabled: !state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight, onSelect: () => setDeleteConfirmationOpen(true) },
             ]}
             actions={<>
-          <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight}>
+          <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight}>
             {state.saving ? t('actions.saving') : t('drafts.saveDraft')}
           </Button>
-          <Button icon={<RocketRegular />} onClick={publish} disabled={!state.draft.id || !canSaveDraft || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0}>
+          <Button icon={<RocketRegular />} onClick={publish} disabled={!state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0}>
             {state.publishing ? t('actions.publishing') : t('drafts.publishDraft')}
           </Button>
           <DeleteDraftPopover open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen} disabled={!state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight} onConfirm={remove} />
@@ -866,7 +892,14 @@ export function DraftEditorPage() {
           assets={state.assets}
           sourceAssets={state.sourceAssets}
           onAssetsChange={updateAssets}
-          onDraftIdChange={(id) => updateDraft({ id })}
+          onDraftIdChange={(id) => {
+            if (!state.draft.id && id) {
+              const fromScope = draftSnapshotScope('', temporaryDraftSessionId)
+              const migrated = migrateDraftSnapshotAfterIdAssignment(fromScope, draftSnapshotScope(id, temporaryDraftSessionId), recoverySnapshotRef)
+              if (!migrated) showRecoverySaveFailure()
+            }
+            updateDraft({ id })
+          }}
           onInsertMarkdown={insertMarkdown}
           onMarkdownPathReplace={replaceMarkdownPath}
           onSourceAssetDelete={deleteSourceAssetFromDraft}
@@ -889,14 +922,21 @@ export function DraftEditorPage() {
         onEditConsumed={(id) =>
           setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
         }
-        onPasteImages={(files, anchorId, releaseAnchor) => {
+        onPasteImages={(files, anchorId, finishAnchor) => {
           if (!saveInFlightRef.current && !operationInFlightRef.current && !assetOperationsInFlightRef.current
             && !assetPanelRef.current?.isOperationBusy() && !state.saving && !state.committing && !state.publishing && !state.deleting) {
-            void assetPanelRef.current?.handleIncomingImageFiles(files, 'paste', undefined, anchorId).finally(releaseAnchor)
+            const operation = assetPanelRef.current?.handleIncomingImageFiles(files, 'paste', undefined, anchorId)
+            if (operation) void operation.then(finishAnchor, () => finishAnchor([]))
+            else {
+              finishAnchor([])
+              setState((current) => current.status === 'ready' ? { ...current, message: t('editor.imagePasteBusy') } : current)
+            }
           } else {
-            releaseAnchor()
+            finishAnchor([])
+            setState((current) => current.status === 'ready' ? { ...current, message: t('editor.imagePasteBusy') } : current)
           }
         }}
+          onCompositionStateChange={onCompositionStateChange}
         onSaveShortcut={save}
         onMermaidRenderErrorsChange={setMermaidRenderErrors}
         onMermaidValidationErrorsChange={setMermaidErrors}
@@ -959,7 +999,7 @@ function DeleteDraftPopover({ disabled, onConfirm, open, onOpenChange }: { disab
   return (
     <Popover open={open} onOpenChange={(_, data) => onOpenChange(data.open)}>
       <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="primary" className={localStyles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={disabled}>
+        <Button appearance="subtle" icon={<DeleteRegular />} disabled={disabled}>
           {t('drafts.deleteDraft')}
         </Button>
       </PopoverTrigger>

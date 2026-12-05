@@ -159,8 +159,9 @@ KV 保存：
 
 - `MarkdownEditor` 保留一个 CodeMirror `EditorView` / `EditorState`，用 `Compartment` 更新模式、主题和发布期间的只读状态。只有 `documentKey` 变化或真正重置文档时才重建实例。
 - 编辑器格式命令使用 Fluent `Toolbar` 与 priority overflow；窄屏时保留常用命令，其他操作可从“更多格式命令”菜单访问。
+- 格式工具栏位于工作区正文上方；Workspace 通过稳定 Portal 容器复用 MarkdownEditor 的同一份工具栏。编辑器工作区使用普通 Grid/Flex 与 `100dvh`，不依赖全局 VisualViewport 或软键盘状态监听。
 - 标题、链接、表格和代码块提供结构化插入对话框，最终仍由 CodeMirror Transaction 编辑 Markdown 原文；链接插入只接受安全协议或相对地址。
-- Live 模式通过 `src/editor/markdownModes.ts` 把 Draftly 3.0.1 作为扩展接入。插件由编辑器会话工厂创建；`TablePlugin` 保留解析、装饰和显式命令，但禁用会自动规范化文档的视图生命周期回调。
+- Live 模式通过 `src/editor/markdownModes.ts` 把 Draftly 3.0.1 作为扩展接入。插件由编辑器会话工厂创建；`StableTablePlugin` 保留解析和显式命令，将改变行布局的装饰交给 StateField 直接提供，并禁用自动规范化文档的视图回调。
 - Source / Split 源码模式使用 GFM、Draftly 行内扩展语法及 Front Matter / Hexo Note 解析器，仍显示完整 Markdown 原文。
 - 多行 HTMLBlock 由 `htmlBlockDecorationField` StateField 直接向 CodeMirror 提供完整范围的 block replacement；内置 HTMLPlugin 只处理安全的 inline HTML，避免 viewport-scoped inline Widget 加 `display:none` 隐藏源码行造成高度映射失步。HTML、图片、数学、Mermaid 和 Note Widget 用 `estimatedHeight` 与合并后的 `requestMeasure()` / `ResizeObserver` 管理异步尺寸。
 - `markdownParseRefreshExtension` 通过 CodeMirror `forceParsing()` 在短任务中推进当前视口的语法树，解析推进后才派发不进入历史的 `refreshMarkdownBlockDecorations` effect。块级 StateField 据此刷新已解析范围；普通选区移动不遍历整篇文档，也不会为阅读滚动 reveal 光标。该边界同时保证 CodeMirror 的已解析上下文与 StateField 使用的树快照同步。
@@ -193,6 +194,8 @@ KV 保存：
 - 当前本地 Markdown。
 - 打开页面时的云端 Markdown。
 - base hash、revision 或 updatedAt。
+
+新建草稿会生成独立的临时文档 ID；显式新建不会迁移旧版 `draft:new` 快照。未完成草稿仍可在原标签页恢复，复制标签页会通过 BroadcastChannel 认领检查切换到新的临时 ID。临时快照只在同一草稿成功取得云端 ID 后迁移；切换文档前会先保护旧 scope 的待保存快照。
 
 `decideEditorConflict` 根据“本地、base、云端”三者关系判断：
 

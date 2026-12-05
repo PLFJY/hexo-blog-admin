@@ -1,4 +1,4 @@
-import { makeStyles, tokens } from '@fluentui/react-components'
+import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import 'katex/dist/katex.min.css'
@@ -251,10 +251,16 @@ const useStyles = makeStyles({
       backgroundColor: tokens.colorPaletteGreenBackground1,
     },
   },
+  rootFill: {
+    height: '100%',
+    flex: '1 1 auto',
+    minHeight: 0,
+  },
 })
 
 type MarkdownPreviewProps = {
   markdown: string
+  fill?: boolean
   resolveResourceUrl?: (src: string) => ResolvedMarkdownResourceUrl
   onPreviewRootReady?: (element: HTMLDivElement | null) => void
   onPreviewContentChange?: () => void
@@ -315,6 +321,7 @@ const sourceLineCount = (markdown: string) => Math.max(1, markdown.replace(/\r\n
 
 export function MarkdownPreview({
   markdown,
+  fill = false,
   resolveResourceUrl,
   onPreviewRootReady,
   onPreviewContentChange,
@@ -528,7 +535,8 @@ export function MarkdownPreview({
   return (
     <>
       <div
-        className={styles.root}
+      className={mergeClasses(styles.root, fill && styles.rootFill)}
+      data-testid="markdown-preview-scroll"
         ref={rootRef}
         onClick={handleImageClick}
         onKeyDown={handleImageKeyDown}

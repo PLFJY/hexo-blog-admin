@@ -57,7 +57,7 @@ describe('MarkdownAssetPanel document scope', () => {
       throw new Error(`Unexpected asset request: ${path}`)
     })
 
-    const renderPanel = (documentKey: string, relativeId: string, onAssetsChange: (assets: DraftAsset[]) => void, onInsertMarkdown: (markdown: string) => void, onOperationBusyChange?: (busy: boolean) => void) =>
+    const renderPanel = (documentKey: string, relativeId: string, onAssetsChange: (assets: DraftAsset[]) => void, onInsertMarkdown: (markdown: string) => string | undefined, onOperationBusyChange?: (busy: boolean) => void) =>
       createElement(MarkdownAssetPanel, {
         ref,
         documentKey,
@@ -71,7 +71,7 @@ describe('MarkdownAssetPanel document scope', () => {
 
     await act(async () => root.render(createElement(StrictMode, null, renderPanel('draft:one', 'first/post', oldAssetsChange, oldInsert, oldBusyChange))))
 
-    let uploadOperation!: Promise<void>
+    let uploadOperation!: Promise<string[]>
     await act(async () => {
       uploadOperation = ref.current!.handleIncomingImageFiles([new File(['image'], 'cover.png', { type: 'image/png' })], 'paste')
     })

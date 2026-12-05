@@ -13,7 +13,6 @@ import {
   ListPlugin,
   ParagraphPlugin,
   QuotePlugin,
-  TablePlugin,
 } from 'draftly/plugins'
 import { resolveWidgetRange, safeUrl } from 'draftly/lib'
 import MarkdownIt from 'markdown-it'
@@ -25,6 +24,7 @@ import { htmlBlockDecorationField, InlineHTMLPlugin } from './plugins/htmlBlocks
 import { observeWidgetSize } from './plugins/widgetMeasure'
 import { markdownParseRefreshExtension } from './plugins/markdownParseRefresh'
 import { refreshMarkdownBlockDecorations } from './plugins/markdownParseRefresh'
+import { StableTablePlugin } from './plugins/stableTable'
 
 export type MarkdownEditorMode = 'live' | 'source' | 'split' | 'preview'
 export type MarkdownEditorTheme = 'light' | 'dark'
@@ -521,9 +521,8 @@ class ResourceLinkPlugin extends LinkPlugin {
 }
 
 /**
- * Return a fresh, editor-owned plugin set. TablePlugin's stock lifecycle performs
- * initial and post-edit document normalization, so this adapter keeps its parser,
- * decorations and explicit table commands while disabling those background writes.
+ * Return a fresh, editor-owned plugin set. StableTablePlugin keeps Draftly's table
+ * parser and commands while moving layout-changing row decorations into a StateField.
  */
 export function createDraftlyPlugins(
   resolve: MarkdownResourceResolver,
@@ -536,7 +535,7 @@ export function createDraftlyPlugins(
     new InlinePlugin(),
     new ResourceLinkPlugin(resolve, labels),
     new ListPlugin(),
-    new PassiveTablePlugin(),
+    new StableTablePlugin(),
     new InlineHTMLPlugin(),
     new ResourceImagePlugin(resolve, labels),
     new CodePlugin(),
@@ -546,12 +545,6 @@ export function createDraftlyPlugins(
     new FrontMatterPlugin(labels),
     ...extensionPlugins,
   ]
-}
-
-class PassiveTablePlugin extends TablePlugin {
-  override onViewReady(): void {}
-
-  override onViewUpdate(): void {}
 }
 
 export function createMarkdownModeExtensions(
@@ -706,7 +699,6 @@ export function createFluentEditorTheme(theme: MarkdownEditorTheme): Extension {
         textDecoration: 'none',
       },
       '.cm-draftly-link-open:hover': { backgroundColor: 'var(--colorNeutralBackground3)' },
-      '.cm-hexo-mermaid-source-hidden': { display: 'none' },
       '.cm-hexo-html-block-preview': {
         display: 'block',
         width: '100%',

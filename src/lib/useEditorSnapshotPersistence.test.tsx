@@ -8,9 +8,9 @@ import { useEditorSnapshotPersistence } from './useEditorSnapshotPersistence'
 
 type Snapshot = Parameters<typeof writeEditorSnapshot>[0]
 
-function Harness({ snapshot, onStatus }: { snapshot: Snapshot | null; onStatus: (status: string) => void }) {
+function Harness({ snapshot, scope, onStatus }: { snapshot: Snapshot | null; scope?: string; onStatus: (status: string) => void }) {
   const latest = useRef<Snapshot | null>(snapshot)
-  const { status } = useEditorSnapshotPersistence(latest, snapshot, () => undefined)
+  const { status } = useEditorSnapshotPersistence(latest, snapshot, () => undefined, scope)
   onStatus(status)
   return null
 }
@@ -72,5 +72,15 @@ describe('editor recovery persistence', () => {
     act(() => vi.advanceTimersByTime(2500))
 
     expect(readEditorSnapshot('source:article')).toMatchObject({ kind: 'v2', snapshot: { markdown: '# persisted' } })
+  })
+
+  it('persists the previous document before switching snapshot scopes', () => {
+    const first: Snapshot = { scope: 'source:first', source: 'source', markdown: '# first latest', baseMarkdown: '# first base' }
+    const second: Snapshot = { scope: 'source:second', source: 'source', markdown: '# second', baseMarkdown: '# second base' }
+    act(() => root.render(createElement(Harness, { snapshot: first, scope: first.scope, onStatus: () => undefined })))
+
+    act(() => root.render(createElement(Harness, { snapshot: second, scope: second.scope, onStatus: () => undefined })))
+
+    expect(readEditorSnapshot(first.scope)).toMatchObject({ kind: 'v2', snapshot: { markdown: first.markdown } })
   })
 })
