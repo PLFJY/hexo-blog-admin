@@ -37,6 +37,7 @@ export function MarkdownStructureDialog({
   kind,
   initialText,
   initialUrl,
+  validationMessage,
   onClose,
   onConfirm,
 }: {
@@ -44,6 +45,7 @@ export function MarkdownStructureDialog({
   kind: MarkdownStructureKind | null
   initialText: string
   initialUrl: string
+  validationMessage?: string
   onClose: () => void
   onConfirm: <K extends MarkdownStructureKind>(kind: K, values: MarkdownStructureValues[K]) => void
 }) {
@@ -69,6 +71,7 @@ export function MarkdownStructureDialog({
         <DialogBody>
           <DialogTitle>{title}</DialogTitle>
           <DialogContent className={styles.content}>
+            {validationMessage ? <span role="alert">{validationMessage}</span> : null}
             {kind === 'heading' ? (
               <Field label={t('editor.headingLevel')}>
                 <Select value={headingLevel} onChange={(_, data) => setHeadingLevel(data.value)}>

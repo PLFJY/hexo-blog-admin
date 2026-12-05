@@ -102,4 +102,36 @@ describe('MarkdownAssetPanel document scope', () => {
     expect(ref.current?.isOperationBusy()).toBe(false)
     expect(oldBusyChange).toHaveBeenLastCalledWith(false)
   })
+
+  it('reports a recoverable insertion failure when an upload cannot create its edit request', async () => {
+    const ref = createRef<MarkdownAssetPanelHandle>()
+    const onAssetsChange = vi.fn()
+    const onInsertMarkdown = vi.fn(() => undefined)
+    const uploadedAsset = { draftId: 'draft-id', filename: 'cover.png', markdownPath: 'images/cover.png' } as DraftAsset
+    vi.mocked(getJson).mockImplementation(async (path, init) => {
+      if (path === '/assets' && init?.method === 'POST') return { asset: uploadedAsset, manifest: { assets: [uploadedAsset] } } as never
+      if (String(path).startsWith('/assets?')) return { manifest: { assets: [uploadedAsset] } } as never
+      throw new Error(`Unexpected asset request: ${String(path)}`)
+    })
+
+    await act(async () => root.render(createElement(MarkdownAssetPanel, {
+      ref,
+      documentKey: 'draft:one',
+      relativeId: 'first/post',
+      draftId: 'draft-id',
+      assets: [],
+      onAssetsChange,
+      onInsertMarkdown,
+    })))
+
+    let requestIds!: string[]
+    await act(async () => {
+      requestIds = await ref.current!.handleIncomingImageFiles([new File(['image'], 'cover.png', { type: 'image/png' })], 'paste', undefined, 'paste-anchor')
+    })
+
+    expect(requestIds).toEqual([])
+    expect(onInsertMarkdown).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('assets.uploadedButInsertNotQueued')
+    expect(onAssetsChange).toHaveBeenCalledWith([uploadedAsset])
+  })
 })

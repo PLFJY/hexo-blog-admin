@@ -111,7 +111,7 @@ export function useEditorSnapshotPersistence(
     }
   }, [clearTimers, flush, hasSnapshot, snapshotKey, snapshotScope])
 
-  const status = !snapshot || snapshotIsClean(snapshot)
+  const status: 'clean' | 'pending' | 'saved' | 'failed' = !snapshot || snapshotIsClean(snapshot)
     ? 'clean'
     : saveResult?.key === snapshotKey ? saveResult.status : 'pending'
 

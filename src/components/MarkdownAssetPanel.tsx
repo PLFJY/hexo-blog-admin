@@ -423,9 +423,19 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
 
         try {
           setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.uploading') })
-          const asset = await upload(uploadFile, { anchorId, onInsertRequestCreated: (id) => { if (id) requestIds.push(id) } }, expectedToken)
+          let insertionRequestMissing = false
+          const asset = await upload(uploadFile, {
+            anchorId,
+            onInsertRequestCreated: (id) => {
+              if (id) requestIds.push(id)
+              else insertionRequestMissing = true
+            },
+          }, expectedToken)
           if (!asset || !isCurrentOperation(expectedToken)) return requestIds
-          setMessageForOperation(expectedToken, {
+          setMessageForOperation(expectedToken, insertionRequestMissing ? {
+            kind: 'error',
+            text: t('assets.uploadedButInsertNotQueued', { filename: asset.filename }),
+          } : {
             kind: 'success',
             text: `${uploadNote ? `${uploadNote} ` : ''}${t('assets.uploadSuccessDetail', {
               filename: asset.filename,
@@ -652,7 +662,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
               </div>
               <span className={styles.actions}>
                 <Tooltip content={t('actions.insert')} relationship="label">
-                  <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ImageAddRegular />} aria-label={`${t('actions.insert')}: ${asset.filename}`} onClick={() => onInsertMarkdown(`![${asset.filename}](${asset.markdownPath})`)} />
+                  <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ImageAddRegular />} aria-label={`${t('actions.insert')}: ${asset.filename}`} disabled={operationsDisabled} onClick={() => onInsertMarkdown(`![${asset.filename}](${asset.markdownPath})`)} />
                 </Tooltip>
                 <Menu positioning="below-end">
                   <MenuTrigger disableButtonEnhancement>

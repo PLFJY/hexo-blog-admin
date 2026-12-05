@@ -252,7 +252,7 @@ describe('MarkdownEditor sessions', () => {
     await act(async () => {
       view.dispatch({ changes: { from: view.state.doc.length, insert: ' edit' }, selection: { anchor: view.state.doc.length + 5 } })
     })
-    const request = { id: 'replace-one', documentKey: 'same-document', kind: 'replace-document' as const, markdown: 'merged cloud document' }
+    const request = { id: 'replace-one', documentKey: 'same-document', kind: 'replace-document' as const, markdown: 'merged cloud document', expectedMarkdown: 'local document edit', source: 'conflict-resolution' as const }
 
     await act(async () => {
       root?.render(createElement(MarkdownEditor, {
@@ -272,6 +272,50 @@ describe('MarkdownEditor sessions', () => {
       expect(undo(view)).toBe(true)
     })
     expect(view.state.doc.toString()).toBe('local document edit')
+  })
+
+  it('does not let an unversioned same-document value overwrite editor text', async () => {
+    const onChange = vi.fn()
+    const onEditorViewChange = vi.fn()
+    root = createRoot(container)
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, { value: 'initial', onChange, onEditorViewChange, documentKey: 'same-document' }))
+    })
+    const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: ' local' } })
+    })
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, { value: 'stale external value', onChange, onEditorViewChange, documentKey: 'same-document' }))
+    })
+
+    expect(view.state.doc.toString()).toBe('initial local')
+  })
+
+  it('rejects a versioned whole-document update when its expected Markdown is stale', async () => {
+    const onChange = vi.fn()
+    const onEditConsumed = vi.fn()
+    const onEditRejected = vi.fn()
+    const onEditorViewChange = vi.fn()
+    root = createRoot(container)
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, { value: 'base', onChange, onEditConsumed, onEditRejected, onEditorViewChange, documentKey: 'same-document' }))
+    })
+    const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: ' local' } })
+    })
+    const request = { id: 'stale-replace', documentKey: 'same-document', kind: 'replace-document' as const, markdown: 'server response', expectedMarkdown: 'base', source: 'server-response' as const }
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, { value: request.markdown, onChange, onEditConsumed, onEditRejected, onEditorViewChange, editRequest: request, documentKey: 'same-document' }))
+    })
+
+    expect(view.state.doc.toString()).toBe('base local')
+    expect(onEditRejected).toHaveBeenCalledWith(request, 'base local')
+    expect(onEditConsumed).not.toHaveBeenCalled()
   })
 
   it('maps a pasted-image insertion anchor across edits while the upload is pending', async () => {

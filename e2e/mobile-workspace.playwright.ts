@@ -35,7 +35,7 @@ const fixtureSourceAssets = [{
   publicUrl: 'https://assets.example.test/natsumi.svg',
 }]
 
-async function installEditorApiMocks(page: Page, markdown = '# Mobile writing workspace\n\nA line to edit.\n', options: { withAssets?: boolean } = {}) {
+async function installEditorApiMocks(page: Page, markdown = '# Mobile writing workspace\n\nA line to edit.\n', options: { withAssets?: boolean; draftRelativeId?: string } = {}) {
   await page.addInitScript(() => localStorage.setItem('language', 'en'))
   await page.route('https://assets.example.test/**', (route) => route.fulfill({
     status: 200,
@@ -57,7 +57,7 @@ async function installEditorApiMocks(page: Page, markdown = '# Mobile writing wo
     }
     else if (path.startsWith('/drafts/')) body = {
       id: decodeURIComponent(path.split('/').at(-1) ?? ''),
-      relativeId: 'notes/mobile-editor',
+      relativeId: options.draftRelativeId ?? 'notes/mobile-editor',
       sourceRelativeId: options.withAssets ? 'notes/mobile-editor' : undefined,
       title: 'Mobile writing workspace',
       markdown,
@@ -145,6 +145,62 @@ test('mobile article workspace keeps its editor and exposes the primary actions 
   await expect(page.getByRole('menuitem', { name: 'Publish draft' })).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Delete draft' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'More actions' })).toBeVisible()
+})
+
+test('mobile draft deletion opens an independent confirmation dialog', async ({ page }) => {
+  await installEditorApiMocks(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const deleteRequests: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'DELETE') deleteRequests.push(request.url())
+  })
+  await page.goto('/drafts/edit?draftId=fixture-draft')
+  await page.getByRole('button', { name: 'More actions' }).click()
+  await page.getByRole('menuitem', { name: 'Delete draft' }).click()
+
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('This action cannot be undone.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  expect(deleteRequests).toHaveLength(0)
+})
+
+test('a draft with no post ID explains the save path and opens its field', async ({ page }) => {
+  await installEditorApiMocks(page, undefined, { draftRelativeId: '' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/drafts/edit?draftId=fixture-draft')
+
+  const save = page.getByRole('button', { name: 'Save to cloud drafts' })
+  await expect(save).toBeDisabled()
+  await expect(page.getByRole('alert')).toContainText('Open Resources and document info')
+  await page.getByRole('button', { name: 'Resources and document info' }).click()
+
+  const postId = page.getByRole('textbox', { name: 'Post ID' })
+  await expect(postId).toBeVisible()
+  await postId.fill('notes/new-post')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Close side panel' }).click()
+  await expect(save).toBeEnabled()
+})
+
+test('mobile source-post deletion opens an independent confirmation dialog', async ({ page }) => {
+  await installEditorApiMocks(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const deleteRequests: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/posts/delete')) deleteRequests.push(request.url())
+  })
+  await page.goto('/posts/edit?relativeId=notes/mobile-editor')
+  await page.getByRole('button', { name: 'More actions' }).click()
+  await page.getByRole('menuitem', { name: 'Delete post' }).click()
+
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('This action cannot be undone.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  expect(deleteRequests).toHaveLength(0)
 })
 
 test('source workspace uses the same responsive toolbar and hides global navigation on phones', async ({ page }) => {

@@ -459,6 +459,7 @@ type ArticleMarkdownWorkspaceProps = {
   onAssetObjectUrlsChange?: (urls: Record<string, string>) => void;
   editRequest?: MarkdownEditRequest;
   onEditConsumed?: (id: string) => void;
+  onEditRejected?: (request: MarkdownEditRequest, currentMarkdown: string) => void;
   onPasteImages?: (files: File[], anchorId: string, finishAnchor: (requestIds: string[]) => void) => void;
   onCompositionStateChange?: (composing: boolean) => void;
   onSaveShortcut?: () => void;
@@ -812,6 +813,7 @@ export function ArticleMarkdownWorkspace({
   onAssetObjectUrlsChange,
   editRequest,
   onEditConsumed,
+  onEditRejected,
   onPasteImages,
   onCompositionStateChange,
   onSaveShortcut,
@@ -2280,6 +2282,7 @@ export function ArticleMarkdownWorkspace({
             onContentEdit={handleEditorContentEdit}
             editRequest={editRequest}
             onEditConsumed={onEditConsumed}
+            onEditRejected={onEditRejected}
             onPasteImages={onPasteImages}
             onOpenAssets={auxiliaryPanel ? () => setAuxiliaryPanelOpen(true) : undefined}
             onSaveShortcut={onSaveShortcut}

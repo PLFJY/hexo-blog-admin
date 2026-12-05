@@ -160,7 +160,9 @@ KV 保存：
 - `MarkdownEditor` 保留一个 CodeMirror `EditorView` / `EditorState`，用 `Compartment` 更新模式、主题和发布期间的只读状态。只有 `documentKey` 变化或真正重置文档时才重建实例。
 - 编辑器格式命令使用 Fluent `Toolbar` 与 priority overflow；窄屏时保留常用命令，其他操作可从“更多格式命令”菜单访问。
 - 格式工具栏位于工作区正文上方；Workspace 通过稳定 Portal 容器复用 MarkdownEditor 的同一份工具栏。编辑器工作区使用普通 Grid/Flex 与 `100dvh`，不依赖全局 VisualViewport 或软键盘状态监听。
-- 标题、链接、表格和代码块提供结构化插入对话框，最终仍由 CodeMirror Transaction 编辑 Markdown 原文；链接插入只接受安全协议或相对地址。
+- 同一文档的整篇替换必须通过 `MarkdownEditRequest` 传递 `documentKey`、预期 Markdown 版本、更新来源和 `replace-document` 语义。版本不匹配会保留当前编辑内容并进入冲突处理；裸 `value` 回流不会覆盖当前文档。
+- 标题、链接、表格和代码块提供结构化插入对话框，最终仍由 CodeMirror Transaction 编辑 Markdown 原文；链接插入只接受安全协议或相对地址。对话框打开期间的文档变更会映射原位置；目标范围冲突时保留表单并提示。
+- 命令栏保存状态根据当前文档与云端基线、本地恢复快照和冲突状态计算；历史操作消息单独展示。手机菜单触发的删除确认使用不依赖隐藏 Trigger 的 Fluent Dialog。
 - Live 模式通过 `src/editor/markdownModes.ts` 把 Draftly 3.0.1 作为扩展接入。插件由编辑器会话工厂创建；`StableTablePlugin` 保留解析和显式命令，将改变行布局的装饰交给 StateField 直接提供，并禁用自动规范化文档的视图回调。
 - Source / Split 源码模式使用 GFM、Draftly 行内扩展语法及 Front Matter / Hexo Note 解析器，仍显示完整 Markdown 原文。
 - 多行 HTMLBlock 由 `htmlBlockDecorationField` StateField 直接向 CodeMirror 提供完整范围的 block replacement；内置 HTMLPlugin 只处理安全的 inline HTML，避免 viewport-scoped inline Widget 加 `display:none` 隐藏源码行造成高度映射失步。HTML、图片、数学、Mermaid 和 Note Widget 用 `estimatedHeight` 与合并后的 `requestMeasure()` / `ResizeObserver` 管理异步尺寸。

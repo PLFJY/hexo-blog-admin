@@ -1,4 +1,4 @@
-import { Button, Field, Input, Popover, PopoverSurface, PopoverTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
+import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { DeleteRegular, RocketRegular, SaveRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -8,6 +8,7 @@ import { ArticleMarkdownWorkspace } from '../components/ArticleMarkdownWorkspace
 import { DocumentCommandBar } from '../components/DocumentCommandBar'
 import type { MarkdownEditRequest } from '../components/MarkdownEditor'
 import { appendMarkdownEditRequest, consumeMarkdownEditRequest, createMarkdownEditRequestId } from '../lib/markdownEditRequest'
+import { getEditorDocumentStatus } from '../lib/editorDocumentStatus'
 import { EditorConflictResolverDialog } from '../components/EditorConflictResolverDialog'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
@@ -202,6 +203,7 @@ type State =
         legacy?: boolean
         cloudMarkdown: string
         localMarkdown: string
+        baseMarkdown?: string
         cloudDraftMetadata: DraftSnapshotMetadata
         localDraftMetadata: DraftSnapshotMetadata
         draftMetadataConflict?: boolean
@@ -499,7 +501,34 @@ export function DraftEditorPage() {
   const normalizedRelativeId = normalizeRelativeId(state.draft.relativeId)
   const duplicateDraft = state.drafts.some((draft) => draft.id !== state.draft.id && draft.relativeId === normalizedRelativeId)
   const duplicatePost = state.postRelativeIds.includes(normalizedRelativeId) && state.draft.sourceRelativeId !== normalizedRelativeId
-  const canSaveDraft = isValidRelativeId(state.draft.relativeId) && !duplicateDraft && !duplicatePost
+  const relativeIdValidationMessage = !isValidRelativeId(state.draft.relativeId)
+    ? t('drafts.relativeIdRequired')
+    : duplicateDraft
+      ? t('drafts.relativeIdDuplicateDraft')
+      : duplicatePost
+        ? t('drafts.relativeIdDuplicatePost')
+        : undefined
+  const canSaveDraft = !relativeIdValidationMessage
+  const draftMetadataIsSynced = sameDraftMetadata(draftSnapshotMetadata(state.draft), state.baseDraftMetadata)
+  const draftContentIsSynced = state.draft.markdown === state.baseMarkdown && draftMetadataIsSynced
+  const documentStatus = relativeIdValidationMessage
+    ? t('drafts.relativeIdSaveGuidance')
+    : !state.draft.id && draftContentIsSynced
+    ? t('drafts.localCloudDraftNote')
+    : getEditorDocumentStatus({
+        hasConflict: Boolean(state.conflict),
+        busy: state.saving ? t('actions.saving') : state.committing || state.publishing ? t('actions.submitting') : undefined,
+        cloudSaved: Boolean(state.draft.id) && draftContentIsSynced,
+        recovery: recoveryStatus,
+        labels: {
+          conflict: t('editor.documentConflict'),
+          cloudSaved: t('editor.documentSaved'),
+          unsaved: t('editor.documentUnsaved'),
+          unsavedLocalSaved: t('editor.documentUnsavedLocalSaved'),
+          localSaving: t('editor.recovery.savingLocally'),
+          recoveryFailed: t('states.recoverySaveFailed'),
+        },
+      })
   const insertMarkdown = (text: string, anchorId?: string) => {
     if (state.status !== 'ready' || state.committing || state.publishing || state.deleting) return undefined
     const id = createMarkdownEditRequestId()
@@ -638,9 +667,11 @@ export function DraftEditorPage() {
           const hasNewerMarkdown = current.draft.markdown !== submittedMarkdown
           const currentDraftMetadata = draftSnapshotMetadata(current.draft)
           const hasNewerDraftMetadata = !sameDraftMetadata(currentDraftMetadata, submittedDraftMetadata)
-          return {
+          const hasServerMarkdownUpdate = !hasNewerMarkdown && draft.markdown !== submittedMarkdown
+          const nextDraft = { ...draft, ...(hasNewerDraftMetadata ? currentDraftMetadata : undefined), markdown: hasNewerMarkdown ? current.draft.markdown : draft.markdown }
+          const nextState = {
             ...current,
-            draft: { ...draft, ...(hasNewerDraftMetadata ? currentDraftMetadata : undefined), markdown: hasNewerMarkdown ? current.draft.markdown : draft.markdown },
+            draft: nextDraft,
             saving: false,
             message: recoveryStored ? t('drafts.saved') : recoveryFailureMessage,
             assets,
@@ -649,6 +680,16 @@ export function DraftEditorPage() {
             baseRelativeId: draft.relativeId,
             baseUpdatedAt: draft.updatedAt,
           }
+          return hasServerMarkdownUpdate
+            ? appendMarkdownEditRequest(nextState, {
+                id: createMarkdownEditRequestId(),
+                documentKey,
+                kind: 'replace-document',
+                markdown: draft.markdown,
+                expectedMarkdown: submittedMarkdown,
+                source: 'server-response',
+              })
+            : nextState
         })
         if (draftId !== draft.id) {
           const mappingParam = previousRelativeId && previousRelativeId !== draft.relativeId ? `&renamedFrom=${encodeURIComponent(previousRelativeId)}` : ''
@@ -779,10 +820,11 @@ export function DraftEditorPage() {
     if (blockOperationDuringComposition()) return
     if (snapshotScope) deleteEditorSnapshot(snapshotScope)
     const cloudDraftMetadata = state.conflict?.cloudDraftMetadata ?? state.baseDraftMetadata
+    const expectedMarkdown = markdownRef.current
     setState({
       ...state,
       draft: { ...state.draft, ...cloudDraftMetadata, markdown: state.conflict?.cloudMarkdown ?? state.draft.markdown },
-      editRequests: [...(state.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: editorDocumentKeyRef.current || draftDocumentKey(state.draft.id, temporaryDraftSessionId), kind: 'replace-document', markdown: state.conflict?.cloudMarkdown ?? state.draft.markdown }],
+      editRequests: [...(state.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: editorDocumentKeyRef.current || draftDocumentKey(state.draft.id, temporaryDraftSessionId), kind: 'replace-document', markdown: state.conflict?.cloudMarkdown ?? state.draft.markdown, expectedMarkdown, source: 'conflict-resolution' }],
       conflict: undefined,
       message: undefined,
       baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
@@ -805,10 +847,11 @@ export function DraftEditorPage() {
         baseDraftMetadata: cloudDraftMetadata,
       })
     }
+    const expectedMarkdown = markdownRef.current
     setState({
       ...state,
       draft: { ...state.draft, ...localDraftMetadata, markdown },
-      editRequests: [...(state.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: editorDocumentKeyRef.current || draftDocumentKey(state.draft.id, temporaryDraftSessionId), kind: 'replace-document', markdown }],
+      editRequests: [...(state.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: editorDocumentKeyRef.current || draftDocumentKey(state.draft.id, temporaryDraftSessionId), kind: 'replace-document', markdown, expectedMarkdown, source: 'conflict-resolution' }],
       conflict: undefined,
       message: recoveryStored ? message : recoveryFailureMessage,
       baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
@@ -817,6 +860,13 @@ export function DraftEditorPage() {
   }
   return (
     <section className={mergeClasses(styles.page, styles.editorWorkspacePage)}>
+      {relativeIdValidationMessage ? (
+        <section className={styles.pageBanner} role="alert" aria-live="polite">
+          <Text weight="semibold">{t('drafts.relativeIdSaveBlocked')}</Text>
+          <Text>{relativeIdValidationMessage}</Text>
+          <Text>{t('drafts.relativeIdSaveGuidance')}</Text>
+        </section>
+      ) : null}
       {mermaidErrors.length + mermaidRenderErrors.length > 0 ? (
         <section className={styles.pageBanner} role="alert" aria-live="polite">
           <Text weight="semibold">{t('editor.mermaidStatus')}</Text>
@@ -848,7 +898,7 @@ export function DraftEditorPage() {
             backLabel={t('actions.back')}
             onBack={() => navigate('/drafts')}
             title={state.draft.title.trim() || state.draft.relativeId || t('drafts.newDraft')}
-            status={state.saving ? t('actions.saving') : state.message || (recoveryStatus === 'pending' ? t('editor.recovery.savingLocally') : recoveryStatus === 'saved' ? t('editor.recovery.savedLocally') : t('drafts.localCloudDraftNote'))}
+            status={documentStatus}
             mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight}>{state.saving ? t('actions.saving') : t('drafts.saveDraft')}</Button>}
             mobileMoreActions={[
               { id: 'publish', label: t('drafts.publishDraft'), disabled: !state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: publish },
@@ -861,7 +911,7 @@ export function DraftEditorPage() {
           <Button icon={<RocketRegular />} onClick={publish} disabled={!state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0}>
             {state.publishing ? t('actions.publishing') : t('drafts.publishDraft')}
           </Button>
-          <DeleteDraftPopover open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen} disabled={!state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight} onConfirm={remove} />
+          <DeleteDraftDialog open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen} disabled={!state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight} onConfirm={remove} />
           <ChangeIdNote />
             </>}
           />
@@ -879,7 +929,7 @@ export function DraftEditorPage() {
         <Field
           label={t('drafts.relativeIdLabel')}
           validationState={!canSaveDraft ? 'error' : undefined}
-          validationMessage={!isValidRelativeId(state.draft.relativeId) ? t('drafts.relativeIdRequired') : duplicateDraft ? t('drafts.relativeIdDuplicateDraft') : duplicatePost ? t('drafts.relativeIdDuplicatePost') : undefined}
+          validationMessage={relativeIdValidationMessage}
         >
           <Input value={state.draft.relativeId} onChange={(_, data) => updateDraft({ relativeId: data.value })} placeholder="ap-csa/00-about-ap-csa" />
         </Field>
@@ -922,6 +972,26 @@ export function DraftEditorPage() {
         onEditConsumed={(id) =>
           setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
         }
+        onEditRejected={(request, currentMarkdown) => {
+          if (request.kind !== 'replace-document') return
+          setState((current) => {
+            if (current.status !== 'ready' || !current.editRequests?.some((item) => item.id === request.id)) return current
+            const localMetadata = draftSnapshotMetadata(current.draft)
+            const next = consumeMarkdownEditRequest(current, request.id)
+            return {
+              ...next,
+              draft: { ...current.draft, markdown: currentMarkdown },
+              conflict: {
+                baseMarkdown: request.expectedMarkdown,
+                cloudMarkdown: request.markdown,
+                localMarkdown: currentMarkdown,
+                cloudDraftMetadata: current.baseDraftMetadata,
+                localDraftMetadata: localMetadata,
+              },
+              message: t('editor.externalUpdateConflict'),
+            }
+          })
+        }}
         onPasteImages={(files, anchorId, finishAnchor) => {
           if (!saveInFlightRef.current && !operationInFlightRef.current && !assetOperationsInFlightRef.current
             && !assetPanelRef.current?.isOperationBusy() && !state.saving && !state.committing && !state.publishing && !state.deleting) {
@@ -992,36 +1062,29 @@ function DraftIdDebugPanel({
   )
 }
 
-function DeleteDraftPopover({ disabled, onConfirm, open, onOpenChange }: { disabled?: boolean; onConfirm: () => void; open: boolean; onOpenChange: (open: boolean) => void }) {
+function DeleteDraftDialog({ disabled, onConfirm, open, onOpenChange }: { disabled?: boolean; onConfirm: () => void; open: boolean; onOpenChange: (open: boolean) => void }) {
   const localStyles = useStyles()
   const { t } = useTranslation()
 
   return (
-    <Popover open={open} onOpenChange={(_, data) => onOpenChange(data.open)}>
-      <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="subtle" icon={<DeleteRegular />} disabled={disabled}>
-          {t('drafts.deleteDraft')}
-        </Button>
-      </PopoverTrigger>
-      <PopoverSurface className={localStyles.confirmSurface}>
-        <Text weight="semibold">{t('drafts.confirmDeleteTitle')}</Text>
-        <Text>{t('drafts.confirmDeleteDescription')}</Text>
-        <div className={localStyles.confirmActions}>
-          <Button appearance="secondary" onClick={() => onOpenChange(false)} disabled={disabled}>{t('actions.close')}</Button>
-          <Button
-            appearance="primary"
-            className={localStyles.dangerPrimaryButton}
-            icon={<DeleteRegular />}
-            disabled={disabled}
-            onClick={() => {
-              onOpenChange(false)
-              onConfirm()
-            }}
-          >
-            {t('drafts.deleteDraft')}
-          </Button>
-        </div>
-      </PopoverSurface>
-    </Popover>
+    <>
+      <Button appearance="subtle" icon={<DeleteRegular />} disabled={disabled} onClick={() => onOpenChange(true)}>
+        {t('drafts.deleteDraft')}
+      </Button>
+      <Dialog open={open} modalType="modal" onOpenChange={(_, data) => !disabled && onOpenChange(data.open)}>
+        <DialogSurface className={localStyles.confirmSurface}>
+          <DialogBody>
+            <DialogTitle>{t('drafts.confirmDeleteTitle')}</DialogTitle>
+            <DialogContent>{t('drafts.confirmDeleteDescription')}</DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => onOpenChange(false)} disabled={disabled}>{t('actions.cancel')}</Button>
+              <Button appearance="primary" className={localStyles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={disabled} onClick={() => { onOpenChange(false); onConfirm() }}>
+                {t('drafts.deleteDraft')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
   )
 }

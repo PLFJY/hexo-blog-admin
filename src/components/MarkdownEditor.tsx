@@ -73,6 +73,7 @@ import { serializeEditorDocument } from '../editor/document'
 import { hasMathSyntax } from '../editor/hasMathSyntax'
 import { extractImageFilesFromPasteEvent } from '../lib/clipboardImages'
 import { createMarkdownEditRequestId, type MarkdownEditRequest } from '../lib/markdownEditRequest'
+import { mapStructuredEditAnchor } from '../lib/structuredEditAnchor'
 import { isSafeMarkdownLinkUrl } from '../lib/markdownSanitizer'
 import { MarkdownStructureDialog, type MarkdownStructureKind, type MarkdownStructureValues } from './MarkdownStructureDialog'
 
@@ -223,6 +224,7 @@ type MarkdownEditorProps = {
   onSaveShortcut?: () => void
   editRequest?: MarkdownEditRequest
   onEditConsumed?: (id: string) => void
+  onEditRejected?: (request: MarkdownEditRequest, currentMarkdown: string) => void
   onPasteImages?: (files: File[], anchorId: string, finishAnchor: (requestIds: string[]) => void) => void
   onOpenAssets?: () => void
   documentKey?: string
@@ -555,6 +557,7 @@ export function MarkdownEditor({
   onSaveShortcut,
   editRequest,
   onEditConsumed,
+  onEditRejected,
   onPasteImages,
   onOpenAssets,
   documentKey,
@@ -622,22 +625,20 @@ export function MarkdownEditor({
     strikethrough: false,
     highlight: false,
   })
-  const [editorFocusRevision, setEditorFocusRevision] = useState(0)
   const [compositionRevision, setCompositionRevision] = useState(0)
-  const [structuredDialog, setStructuredDialog] = useState<{ kind: MarkdownStructureKind; text: string; url: string } | null>(null)
+  const [structuredDialog, setStructuredDialog] = useState<{ kind: MarkdownStructureKind; text: string; url: string; validationMessage?: string } | null>(null)
 
   const editorLiveValueRef = useRef(value)
   const editorDocumentKeyRef = useRef(documentKey)
   const editorViewRef = useRef<EditorView | null>(null)
-  const pendingExternalValueRef = useRef<string | null>(null)
   const structuredEditRef = useRef<{
     kind: MarkdownStructureKind
     view: EditorView
     documentKey: string | undefined
-    originalDocument: string
     from: number
     to: number
     selectedText: string
+    conflicted?: boolean
   } | null>(null)
   const composingRef = useRef(false)
   const compositionSessionRef = useRef<{ view: EditorView; documentKey: string | undefined } | null>(null)
@@ -652,6 +653,7 @@ export function MarkdownEditor({
   const onCompositionStateChangeRef = useRef(onCompositionStateChange)
   const onContentEditRef = useRef(onContentEdit)
   const onEditConsumedRef = useRef(onEditConsumed)
+  const onEditRejectedRef = useRef(onEditRejected)
   const anchorRequestLifecyclesRef = useRef(new Map<string, AnchorRequestLifecycle>())
   const [editRequestNotice, setEditRequestNotice] = useState<string | null>(null)
   const activeEditorSessionRef = useRef<MarkdownEditorSession | null>(null)
@@ -724,10 +726,9 @@ export function MarkdownEditor({
     onEditConsumedRef.current = onEditConsumed
   }, [onEditConsumed])
 
-  const isEditorFocused = useCallback(() => {
-    const view = editorViewRef.current
-    return Boolean(view && (view.hasFocus || view.dom.contains(document.activeElement)))
-  }, [])
+  useEffect(() => {
+    onEditRejectedRef.current = onEditRejected
+  }, [onEditRejected])
 
   const resetEditorDocument = useCallback((nextValue: string, nextDocumentKey = editorDocumentKeyRef.current) => {
     if (composingRef.current) onCompositionStateChangeRef.current?.(false)
@@ -741,7 +742,6 @@ export function MarkdownEditor({
     editorDocumentKeyRef.current = nextDocumentKey
     lastPropValueRef.current = nextValue
     editorLiveValueRef.current = nextValue
-    pendingExternalValueRef.current = null
     setEditorSeedValue(nextValue)
     setEditorSession(createSession(nextValue, editorModeRef.current, editorThemeRef.current, readOnlyRef.current, editorCompactRef.current))
     setEditorRevision((revision) => revision + 1)
@@ -757,61 +757,15 @@ export function MarkdownEditor({
       return
     }
 
-    const hasNewPropValue = value !== lastPropValueRef.current
-    if (hasNewPropValue) lastPropValueRef.current = value
-    const nextExternalValue = hasNewPropValue ? value : pendingExternalValueRef.current
-    if (nextExternalValue === null) return
+    if (value === lastPropValueRef.current) return
+    lastPropValueRef.current = value
+    if (value === editorLiveValueRef.current || editRequest?.documentKey === documentKey) return
 
-    if (nextExternalValue === editorLiveValueRef.current) {
-      pendingExternalValueRef.current = null
-      return
-    }
-
-    // Explicit editor requests own controlled-value changes such as conflict
-    // resolution and asset path replacement. Applying the prop first would
-    // erase their selection mapping and put them outside the edit queue.
-    if (editRequest?.documentKey === documentKey) {
-      pendingExternalValueRef.current = nextExternalValue
-      return
-    }
-
-    if (composingRef.current || isEditorFocused()) {
-      pendingExternalValueRef.current = nextExternalValue
-      return
-    }
-
-    const view = editorViewRef.current
-    if (!view || editorDocumentKeyRef.current !== documentKey) {
-      resetEditorDocument(nextExternalValue, documentKey)
-      return
-    }
-
-    const selection = EditorSelection.create(
-      view.state.selection.ranges.map((range) => EditorSelection.range(
-        Math.min(range.anchor, nextExternalValue.length),
-        Math.min(range.head, nextExternalValue.length),
-      )),
-      view.state.selection.mainIndex,
-    )
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: nextExternalValue },
-      selection,
-      annotations: Transaction.userEvent.of('external'),
-    })
-    editorLiveValueRef.current = nextExternalValue
-    pendingExternalValueRef.current = null
-  }, [documentKey, editRequest, editorFocusRevision, isEditorFocused, resetEditorDocument, value])
-
-  useEffect(() => {
-    if (!editorView) return undefined
-    const reportFocusChange = () => setEditorFocusRevision((revision) => revision + 1)
-    editorView.dom.addEventListener('focusin', reportFocusChange)
-    editorView.dom.addEventListener('focusout', reportFocusChange)
-    return () => {
-      editorView.dom.removeEventListener('focusin', reportFocusChange)
-      editorView.dom.removeEventListener('focusout', reportFocusChange)
-    }
-  }, [editorView])
+    // Same-document whole-document updates must carry an identity, expected
+    // Markdown version and source through MarkdownEditRequest. A value prop by
+    // itself is only a controlled echo and must never replace a newer editor.
+    setEditRequestNotice(t('editor.externalUpdateRequiresRequest'))
+  }, [documentKey, editRequest, resetEditorDocument, t, value])
 
   useEffect(() => {
     return () => {
@@ -858,7 +812,6 @@ export function MarkdownEditor({
       kind,
       view,
       documentKey: editorDocumentKeyRef.current,
-      originalDocument: view.state.doc.toString(),
       from,
       to,
       selectedText: view.state.sliceDoc(from, to),
@@ -874,15 +827,15 @@ export function MarkdownEditor({
   const applyStructuredEdit = useCallback(<K extends MarkdownStructureKind>(kind: K, values: MarkdownStructureValues[K]) => {
     const pending = structuredEditRef.current
     const view = editorViewRef.current
-    if (!pending || pending.kind !== kind || !view || pending.view !== view || pending.documentKey !== editorDocumentKeyRef.current || view.state.doc.toString() !== pending.originalDocument) {
-      closeStructuredDialog()
+    if (!pending || pending.kind !== kind || !view || pending.view !== view || pending.documentKey !== editorDocumentKeyRef.current) {
+      setStructuredDialog((current) => current ? { ...current, validationMessage: t('editor.structuredEditStale') } : current)
+      return
+    }
+    if (pending.conflicted || view.state.doc.sliceString(pending.from, pending.to) !== pending.selectedText) {
+      setStructuredDialog((current) => current ? { ...current, validationMessage: t('editor.structuredEditStale') } : current)
       return
     }
     const { from, to, selectedText } = pending
-    if (view.state.doc.sliceString(from, to) !== selectedText) {
-      closeStructuredDialog()
-      return
-    }
 
     if (kind === 'heading') {
       const level = (values as MarkdownStructureValues['heading']).level
@@ -941,7 +894,7 @@ export function MarkdownEditor({
     }
     dispatchCurrentValue(view)
     closeStructuredDialog()
-  }, [closeStructuredDialog, dispatchCurrentValue])
+  }, [closeStructuredDialog, dispatchCurrentValue, t])
 
   const wrapSelection = useCallback((view: EditorView, before: string, after: string, fallback = 'text') => {
     const selection = view.state.selection.main
@@ -1309,6 +1262,18 @@ export function MarkdownEditor({
     // has cleared editRequest.
     lastAppliedEditRequestIdRef.current = editRequest.id
 
+    if (editRequest.kind === 'replace-document') {
+      const currentMarkdown = serializeDocument(editorView)
+      if (currentMarkdown !== editRequest.expectedMarkdown) {
+        onEditRejectedRef.current?.(editRequest, currentMarkdown)
+        if (!onEditRejectedRef.current) {
+          onEditConsumedRef.current?.(editRequest.id)
+          setEditRequestNotice(t('editor.externalUpdateConflict'))
+        }
+        return undefined
+      }
+    }
+
     if (editRequest.kind === 'insert') {
       const anchor = editRequest.anchorId
         ? editorView.state.field(editInsertionAnchorField).get(editRequest.anchorId)
@@ -1373,7 +1338,7 @@ export function MarkdownEditor({
     onEditConsumedRef.current?.(editRequest.id)
     acknowledgeAnchoredRequest(editRequest)
     return undefined
-  }, [acknowledgeAnchoredRequest, compositionRevision, documentKey, editorView, editRequest, emitChange, readOnly, t])
+  }, [acknowledgeAnchoredRequest, compositionRevision, documentKey, editorView, editRequest, emitChange, readOnly, serializeDocument, t])
 
   useLayoutEffect(() => {
     if (!editorView) return undefined
@@ -1478,9 +1443,10 @@ export function MarkdownEditor({
   }, [documentKey, editorView, onPasteImages])
 
   const handleUpdate = (update: ViewUpdate) => {
-    // A queued whole-document replacement is no longer safe once the user has
-    // edited the newer local document. Let the owning page resolve that update.
-    if (update.docChanged) pendingExternalValueRef.current = null
+    const pendingStructuredEdit = structuredEditRef.current
+    if (update.docChanged && pendingStructuredEdit?.view === update.view && pendingStructuredEdit.documentKey === documentKey && !pendingStructuredEdit.conflicted) {
+      Object.assign(pendingStructuredEdit, mapStructuredEditAnchor(pendingStructuredEdit, update.changes))
+    }
     if (update.docChanged || update.selectionSet) updateToolbarState(update.view)
     if (update.selectionSet) emitCursorPosition(update.view)
     if (!onPreviewSyncPositionChangeRef.current) return
@@ -1603,6 +1569,7 @@ export function MarkdownEditor({
         initialText={structuredDialog?.text ?? ''}
         initialUrl={structuredDialog?.url ?? ''}
         onClose={closeStructuredDialog}
+        validationMessage={structuredDialog?.validationMessage}
         onConfirm={applyStructuredEdit}
       />
     </div>

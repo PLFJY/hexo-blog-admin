@@ -1,6 +1,13 @@
 export type MarkdownEditRequest =
   | { id: string; documentKey: string; kind: 'insert'; text: string; anchorId?: string }
-  | { id: string; documentKey: string; kind: 'replace-document'; markdown: string }
+  | {
+      id: string
+      documentKey: string
+      kind: 'replace-document'
+      markdown: string
+      expectedMarkdown: string
+      source: 'conflict-resolution' | 'asset-operation' | 'server-response' | 'external'
+    }
   | { id: string; documentKey: string; kind: 'replace-all'; replacements: MarkdownTextReplacement[] }
 
 export type MarkdownTextReplacement = { oldText: string; newText: string }
