@@ -155,7 +155,7 @@ const usePostStyles = makeStyles({
 
 type PostsState =
   | { status: 'loading' }
-  | { status: 'ready'; index: PostTreeResponse; openingRelativeId?: string; deletingRelativeId?: string; togglingRelativeId?: string; batchAction?: 'delete' | 'published'; confirmBatchAction?: 'delete' | 'publish' | 'unpublish'; selectedRelativeIds: string[]; query: string; filter: 'all' | 'published' | 'unpublished'; sort: 'title' | 'updated'; message?: string; syncing?: boolean }
+  | { status: 'ready'; index: PostTreeResponse; openingRelativeId?: string; deletingRelativeId?: string; togglingRelativeId?: string; batchAction?: 'delete' | 'published'; confirmBatchAction?: 'delete' | 'publish' | 'unpublish'; selectedRelativeIds: string[]; query: string; filter: 'all' | 'published' | 'unpublished'; sort: 'published' | 'title'; message?: string; syncing?: boolean }
   | { status: 'error'; message: string }
 
 type PostsLocationState = {
@@ -178,7 +178,7 @@ type TreeProps = {
 
 const isPostPublished = (post: PostFile) => (typeof post.published === 'boolean' ? post.published : post.metadata?.published !== false)
 
-function filterPostTree(nodes: PostTreeNode[], postsById: Map<string, PostFile>, predicate: (post: PostFile) => boolean, sort: 'title' | 'updated'): PostTreeNode[] {
+function filterPostTree(nodes: PostTreeNode[], postsById: Map<string, PostFile>, predicate: (post: PostFile) => boolean, sort: 'published' | 'title'): PostTreeNode[] {
   const filtered = nodes.flatMap((node) => {
     if (node.type === 'folder') {
       const children = filterPostTree(node.children ?? [], postsById, predicate, sort)
@@ -187,18 +187,48 @@ function filterPostTree(nodes: PostTreeNode[], postsById: Map<string, PostFile>,
     const post = (node.postRef ? postsById.get(node.postRef) : undefined) ?? node.post
     return post && predicate(post) ? [node] : []
   })
+  if (sort === 'published') return filtered
   return filtered.sort((left, right) => {
     if (left.type !== right.type) return left.type === 'folder' ? -1 : 1
     if (left.type === 'folder' && right.type === 'folder') return left.name.localeCompare(right.name)
     const leftPost = (left.postRef ? postsById.get(left.postRef) : undefined) ?? left.post
     const rightPost = (right.postRef ? postsById.get(right.postRef) : undefined) ?? right.post
     if (!leftPost || !rightPost) return 0
-    return sort === 'title'
-      ? leftPost.title.localeCompare(rightPost.title)
-      : (rightPost.updatedAt ?? rightPost.updated ?? rightPost.date ?? '').localeCompare(leftPost.updatedAt ?? leftPost.updated ?? leftPost.date ?? '')
+    return leftPost.title.localeCompare(rightPost.title)
   })
 }
 
+function publishedTimestamp(value?: string) {
+  const timestamp = value ? Date.parse(value) : Number.NaN
+  return Number.isFinite(timestamp) ? timestamp : 0
+}
+
+function sortTreeByPublishedAt(nodes: PostTreeNode[]): PostTreeNode[] {
+  return [...nodes].sort((left, right) => {
+    const dateDiff = publishedTimestamp(right.sortPublishedAt) - publishedTimestamp(left.sortPublishedAt)
+    if (dateDiff !== 0) return dateDiff
+    if (left.type !== right.type) return left.type === 'folder' ? -1 : 1
+    return left.name.localeCompare(right.name)
+  })
+}
+
+function refreshTreeSortDates(nodes: PostTreeNode[], postsById: Map<string, PostFile>): PostTreeNode[] {
+  return sortTreeByPublishedAt(nodes.flatMap((node) => {
+    if (node.type === 'folder') {
+      const children = refreshTreeSortDates(node.children ?? [], postsById)
+      if (children.length === 0) return []
+      const sortPublishedAt = children.reduce<string | undefined>((earliest, child) => {
+        if (!earliest) return child.sortPublishedAt
+        if (!child.sortPublishedAt) return earliest
+        return publishedTimestamp(child.sortPublishedAt) < publishedTimestamp(earliest) ? child.sortPublishedAt : earliest
+      }, undefined)
+      return [{ ...node, sortPublishedAt, children }]
+    }
+    const post = (node.postRef ? postsById.get(node.postRef) : undefined) ?? node.post
+    if (!post) return []
+    return [{ ...node, sortPublishedAt: post.metadata?.publishedAt ?? post.publishedAt ?? post.date }]
+  }))
+}
 function PostTree({ nodes, postsById, onOpen, onDelete, onTogglePublished, selectedRelativeIds, onToggleSelect, batchBusy, openingRelativeId, deletingRelativeId, togglingRelativeId }: TreeProps) {
   const localStyles = usePostStyles()
   if (nodes.length === 0) return null
@@ -206,7 +236,7 @@ function PostTree({ nodes, postsById, onOpen, onDelete, onTogglePublished, selec
     <div className={localStyles.treeGrid}>
       {nodes.map((node) =>
         node.type === 'folder' ? (
-          <section className={localStyles.folder} key={node.id}>
+          <section className={localStyles.folder} key={node.id} data-post-tree-node={`folder:${node.id}`}>
             <div className={localStyles.folderHeader}>
               <FolderRegular />
               <Text weight="semibold">{node.name}</Text>
@@ -266,7 +296,7 @@ function PostCard({
   const { t } = useTranslation()
   const published = isPostPublished(post)
   return (
-    <article className={styles.postCard}>
+    <article className={styles.postCard} data-post-tree-node={`post:${post.relativeId}`}>
       <Checkbox className={styles.selectionCheckbox} checked={selected} onChange={onToggleSelect} disabled={batchBusy} aria-label={post.title} />
       <span className={styles.postMeta}>
         <Text weight="semibold" truncate>{post.title}</Text>
@@ -308,9 +338,9 @@ export function PostsPage() {
     const statusMatches = state.filter === 'all' || isPostPublished(post) === (state.filter === 'published')
     return textMatches && statusMatches
   }
-  const visiblePosts = state.status === 'ready' ? state.index.posts.filter(matchesFilters).sort((left, right) => state.sort === 'title'
-    ? left.title.localeCompare(right.title)
-    : (right.updatedAt ?? right.updated ?? right.date ?? '').localeCompare(left.updatedAt ?? left.updated ?? left.date ?? '')) : []
+  const visiblePosts = state.status === 'ready'
+    ? state.index.posts.filter(matchesFilters).sort((left, right) => state.sort === 'title' ? left.title.localeCompare(right.title) : 0)
+    : []
   const filteredTree = state.status === 'ready' ? filterPostTree(state.index.tree, postsById, matchesFilters, state.sort) : []
 
   const load = useCallback(() => {
@@ -319,7 +349,7 @@ export function PostsPage() {
     if (cached) {
       setState((current) => current.status === 'ready'
         ? { ...current, index: cached, syncing: true }
-        : { status: 'ready', index: cached, selectedRelativeIds: [], query: '', filter: 'all', sort: 'updated', message: locationState?.message, syncing: true })
+        : { status: 'ready', index: cached, selectedRelativeIds: [], query: '', filter: 'all', sort: 'published', message: locationState?.message, syncing: true })
     } else {
       setState({ status: 'loading' })
     }
@@ -330,7 +360,7 @@ export function PostsPage() {
         setCachedAdminIndex(index)
         setState((current) => current.status === 'ready'
           ? { ...current, index, selectedRelativeIds: current.selectedRelativeIds.filter((id) => index.posts.some((post) => post.relativeId === id)), syncing: false }
-          : { status: 'ready', index, selectedRelativeIds: [], query: '', filter: 'all', sort: 'updated', message: locationState?.message, syncing: false })
+          : { status: 'ready', index, selectedRelativeIds: [], query: '', filter: 'all', sort: 'published', message: locationState?.message, syncing: false })
       })
       .catch((error: unknown) => {
         if (requestId !== requestSequence.current) return
@@ -358,7 +388,8 @@ export function PostsPage() {
         setState((current) => {
           if (current.status !== 'ready') return current
           const removed = new Set([post.relativeId])
-          const index = { ...current.index, posts: current.index.posts.filter((item) => item.relativeId !== post.relativeId), tree: removePostsFromTree(current.index.tree, removed) }
+          const posts = current.index.posts.filter((item) => item.relativeId !== post.relativeId)
+          const index = { ...current.index, posts, tree: refreshTreeSortDates(removePostsFromTree(current.index.tree, removed), new Map(posts.map((item) => [item.relativeId, item]))) }
           setCachedAdminIndex(index)
           return { ...current, index, selectedRelativeIds: current.selectedRelativeIds.filter((id) => id !== post.relativeId), deletingRelativeId: undefined, message: t('posts.deleteSuccess', { commitSha: response.commitSha }) }
         })
@@ -417,7 +448,8 @@ export function PostsPage() {
         const removed = new Set(response.relativeIds)
         setState((current) => {
           if (current.status !== 'ready') return current
-          const nextIndex = { ...current.index, posts: current.index.posts.filter((post) => !removed.has(post.relativeId)), tree: removePostsFromTree(current.index.tree, removed) }
+          const posts = current.index.posts.filter((post) => !removed.has(post.relativeId))
+          const nextIndex = { ...current.index, posts, tree: refreshTreeSortDates(removePostsFromTree(current.index.tree, removed), new Map(posts.map((post) => [post.relativeId, post]))) }
           setCachedAdminIndex(nextIndex)
           return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchDeleteSuccess', { count: removed.size, commitSha: response.commitSha }) }
         })
@@ -514,8 +546,8 @@ export function PostsPage() {
                 </Select>
               </Field>
               <Field label={t('posts.sort')} className={localStyles.filterSelect}>
-                <Select value={state.sort} onChange={(_, data) => setState((current) => current.status === 'ready' ? { ...current, sort: data.value as 'title' | 'updated', selectedRelativeIds: [] } : current)}>
-                  <option value="updated">{t('posts.sortUpdated')}</option>
+                <Select value={state.sort} onChange={(_, data) => setState((current) => current.status === 'ready' ? { ...current, sort: data.value as 'published' | 'title', selectedRelativeIds: [] } : current)}>
+                  <option value="published">{t('posts.sortPublished')}</option>
                   <option value="title">{t('posts.sortTitle')}</option>
                 </Select>
               </Field>
