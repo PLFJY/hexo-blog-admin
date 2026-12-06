@@ -2,9 +2,15 @@ import {
   Body1,
   Button,
   Checkbox,
-  Popover,
-  PopoverSurface,
-  PopoverTrigger,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  Field,
+  Input,
+  Select,
   Spinner,
   Text,
   Title1,
@@ -13,12 +19,11 @@ import {
   tokens,
 } from '@fluentui/react-components'
 import { DeleteRegular, DocumentEditRegular } from '@fluentui/react-icons'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
-import { deleteEditorSnapshot } from '../lib/editorSnapshot'
 import { getJson, sendJson } from '../lib/apiClient'
 import type { BatchDraftsResponse, DraftListResponse, DraftRecord } from '../shared/draftTypes'
 import { extractFrontMatterTitle } from '../shared/frontMatter'
@@ -74,6 +79,9 @@ const useDraftStyles = makeStyles({
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground3,
   },
+  toolbar: { display: 'grid', gap: tokens.spacingVerticalM },
+  searchRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: tokens.spacingHorizontalM, alignItems: 'end', '@media (max-width: 560px)': { gridTemplateColumns: 'minmax(0, 1fr)' } },
+  select: { minWidth: '150px' },
   dangerPrimaryButton: {
     color: tokens.colorNeutralForegroundOnBrand,
     backgroundColor: tokens.colorPaletteRedBackground3,
@@ -104,7 +112,7 @@ const useDraftStyles = makeStyles({
 
 type DraftsState =
   | { status: 'loading' }
-  | { status: 'ready'; drafts: DraftRecord[]; openingDraftId?: string; deletingDraftId?: string; batchDeleting?: boolean; selectedDraftIds: string[]; message?: string }
+  | { status: 'ready'; drafts: DraftRecord[]; openingDraftId?: string; deletingDraftId?: string; batchDeleting?: boolean; selectedDraftIds: string[]; query: string; sort: 'updated' | 'title'; refreshing?: boolean; message?: string }
   | { status: 'error'; message: string }
 
 export function DraftsPage() {
@@ -117,29 +125,50 @@ export function DraftsPage() {
     ? (location.state as { message: string }).message
     : undefined
   const [state, setState] = useState<DraftsState>({ status: 'loading' })
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false)
+  const requestSequence = useRef(0)
 
-  const load = () => {
-    setState({ status: 'loading' })
+  const load = useCallback(() => {
+    const requestId = ++requestSequence.current
+    setState((current) => current.status === 'ready' ? { ...current, refreshing: true } : { status: 'loading' })
     void getJson<DraftListResponse>('/drafts')
-      .then(({ drafts }) => setState({ status: 'ready', drafts, selectedDraftIds: [], message: routeMessage }))
-      .catch((error: unknown) => setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' }))
-  }
+      .then(({ drafts }) => setState((current) => {
+        if (requestId !== requestSequence.current) return current
+        return current.status === 'ready'
+          ? { ...current, drafts, selectedDraftIds: current.selectedDraftIds.filter((id) => drafts.some((draft) => draft.id === id)), refreshing: false }
+          : { status: 'ready', drafts, selectedDraftIds: [], query: '', sort: 'updated', message: routeMessage }
+      }))
+      .catch((error: unknown) => setState((current) => {
+        if (requestId !== requestSequence.current) return current
+        const message = error instanceof Error ? error.message : 'Unknown error'
+        return current.status === 'ready' ? { ...current, refreshing: false, message } : { status: 'error', message }
+      }))
+  }, [routeMessage])
+
+  const visibleDrafts = useMemo(() => {
+    if (state.status !== 'ready') return []
+    const query = state.query.trim().toLocaleLowerCase()
+    return state.drafts.filter((draft) => !query || [draft.relativeId, draft.title, extractFrontMatterTitle(draft.markdown)].some((value) => value.toLocaleLowerCase().includes(query)))
+      .sort((left, right) => state.sort === 'title'
+        ? (extractFrontMatterTitle(left.markdown) || left.relativeId).localeCompare(extractFrontMatterTitle(right.markdown) || right.relativeId)
+        : right.updatedAt.localeCompare(left.updatedAt))
+  }, [state])
 
   const openDraft = (draft: DraftRecord) => {
     if (state.status !== 'ready') return
-    setState({ ...state, openingDraftId: draft.id })
+    setState((current) => current.status === 'ready' ? { ...current, openingDraftId: draft.id } : current)
     navigate(`/drafts/edit?draftId=${encodeURIComponent(draft.id)}`)
   }
 
   const removeDraft = (draft: DraftRecord) => {
     if (state.status !== 'ready' || !draft.id) return
-    setState({ ...state, deletingDraftId: draft.id })
-    void sendJson<{ deleted: boolean }>(`/drafts/${encodeURIComponent(draft.id)}`, 'DELETE')
+    setState((current) => current.status === 'ready' ? { ...current, deletingDraftId: draft.id } : current)
+    void sendJson<{ deleted: boolean }>(`/drafts/${encodeURIComponent(draft.id)}`, 'DELETE', { expectedRevision: draft.revision, expectedGenerationId: draft.generationId })
       .then(() => {
-        deleteEditorSnapshot(`draft:${draft.id}`)
+        requestSequence.current += 1
         setState((current) =>
           current.status === 'ready'
-            ? { ...current, drafts: current.drafts.filter((item) => item.id !== draft.id), deletingDraftId: undefined }
+            ? { ...current, drafts: current.drafts.filter((item) => item.id !== draft.id), selectedDraftIds: current.selectedDraftIds.filter((id) => id !== draft.id), deletingDraftId: undefined, message: t('drafts.cloudDraftDeleted') }
             : current,
         )
       })
@@ -157,35 +186,35 @@ export function DraftsPage() {
     const selected = new Set(state.selectedDraftIds)
     if (selected.has(draft.id)) selected.delete(draft.id)
     else selected.add(draft.id)
-    setState({ ...state, selectedDraftIds: Array.from(selected) })
+    setState((current) => current.status === 'ready' ? { ...current, selectedDraftIds: Array.from(selected) } : current)
   }
 
   const selectAllDrafts = () => {
     if (state.status !== 'ready' || state.batchDeleting) return
-    const allSelected = state.selectedDraftIds.length === state.drafts.length
-    setState({ ...state, selectedDraftIds: allSelected ? [] : state.drafts.map((draft) => draft.id) })
+    const allSelected = visibleDrafts.length > 0 && visibleDrafts.every((draft) => state.selectedDraftIds.includes(draft.id))
+    setState((current) => current.status === 'ready' ? { ...current, selectedDraftIds: allSelected ? current.selectedDraftIds.filter((id) => !visibleDrafts.some((draft) => draft.id === id)) : Array.from(new Set([...current.selectedDraftIds, ...visibleDrafts.map((draft) => draft.id)])) } : current)
   }
 
   const removeSelectedDrafts = () => {
     if (state.status !== 'ready' || state.selectedDraftIds.length === 0 || state.batchDeleting) return
-    if (!window.confirm(t('drafts.confirmBatchDeleteDescription', { count: state.selectedDraftIds.length }))) return
     const drafts = state.drafts.filter((draft) => state.selectedDraftIds.includes(draft.id))
-    setState({ ...state, batchDeleting: true, message: undefined })
+    setBatchConfirmOpen(false)
+    setState((current) => current.status === 'ready' ? { ...current, batchDeleting: true, message: undefined } : current)
     void sendJson<BatchDraftsResponse>('/drafts/batch', 'POST', {
       drafts: drafts.map((draft) => ({ id: draft.id, expectedRevision: draft.revision, expectedGenerationId: draft.generationId })),
       action: 'delete',
     })
       .then((response) => {
-        response.draftIds.forEach((draftId) => deleteEditorSnapshot(`draft:${draftId}`))
+        requestSequence.current += 1
         const deleted = new Set(response.draftIds)
-        setState({ ...state, drafts: state.drafts.filter((draft) => !deleted.has(draft.id)), selectedDraftIds: [], batchDeleting: false, message: t('drafts.batchDeleteSuccess', { count: response.deleted }) })
+        setState((current) => current.status === 'ready' ? { ...current, drafts: current.drafts.filter((draft) => !deleted.has(draft.id)), selectedDraftIds: [], batchDeleting: false, message: t('drafts.batchDeleteSuccess', { count: response.deleted }) } : current)
       })
-      .catch((error: unknown) => setState({ ...state, batchDeleting: false, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchDeleting: false, message: error instanceof Error ? error.message : 'Unknown error' } : current))
   }
 
   useEffect(() => {
     queueMicrotask(load)
-  }, [])
+  }, [load])
 
   if (state.status === 'loading') return <LoadingState />
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
@@ -201,14 +230,30 @@ export function DraftsPage() {
           <Title3>{t('drafts.draftList')}</Title3>
           <Button onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
         </div>
-        {state.message ? <Text>{state.message}</Text> : null}
+        <div className={draftStyles.toolbar}>
+          <div className={draftStyles.searchRow}>
+            <Field label={t('drafts.search')}>
+              <Input aria-label={t('drafts.search')} value={state.query} onChange={(_, data) => setState((current) => current.status === 'ready' ? { ...current, query: data.value, selectedDraftIds: [] } : current)} />
+            </Field>
+            <div className={styles.row}>
+              <Field label={t('drafts.sort')} className={draftStyles.select}>
+                <Select value={state.sort} onChange={(_, data) => setState((current) => current.status === 'ready' ? { ...current, sort: data.value as 'updated' | 'title', selectedDraftIds: [] } : current)}>
+                  <option value="updated">{t('drafts.sortUpdated')}</option>
+                  <option value="title">{t('drafts.sortTitle')}</option>
+                </Select>
+              </Field>
+              <Button onClick={load} disabled={state.refreshing || state.batchDeleting} icon={state.refreshing ? <Spinner size="tiny" /> : undefined}>{t('drafts.refresh')}</Button>
+            </div>
+          </div>
+          {state.message ? <Text role="status">{state.message}</Text> : null}
+        </div>
         <div className={draftStyles.bulkBar}>
-          <Checkbox checked={state.drafts.length > 0 && state.selectedDraftIds.length === state.drafts.length} disabled={state.drafts.length === 0 || state.batchDeleting} onChange={selectAllDrafts} label={t('drafts.selectAll')} />
-          {state.selectedDraftIds.length > 0 ? <Text>{t('drafts.selectedCount', { count: state.selectedDraftIds.length })}</Text> : null}
-          <Button appearance="primary" className={draftStyles.dangerPrimaryButton} disabled={state.selectedDraftIds.length === 0 || state.batchDeleting} icon={state.batchDeleting ? <Spinner size="tiny" /> : <DeleteRegular />} onClick={removeSelectedDrafts}>{t('drafts.deleteSelected')}</Button>
+          <Checkbox checked={visibleDrafts.length > 0 && visibleDrafts.every((draft) => state.selectedDraftIds.includes(draft.id))} disabled={visibleDrafts.length === 0 || state.batchDeleting} onChange={selectAllDrafts} label={t('drafts.selectAll')} />
+          <Text>{t('drafts.selectedCount', { count: state.selectedDraftIds.length })}</Text>
+          {state.selectedDraftIds.length > 0 ? <Button appearance="secondary" disabled={Boolean(state.batchDeleting)} icon={state.batchDeleting ? <Spinner size="tiny" /> : <DeleteRegular />} onClick={() => setBatchConfirmOpen(true)}>{t('drafts.deleteSelected')}</Button> : null}
         </div>
         <ul className={draftStyles.draftList}>
-          {state.drafts.map((draft) => (
+          {visibleDrafts.map((draft) => (
             <li className={draftStyles.draftItem} key={draft.id}>
               <Checkbox className={draftStyles.selectionCheckbox} checked={state.selectedDraftIds.includes(draft.id)} onChange={() => toggleDraftSelection(draft)} aria-label={draft.relativeId || t('dashboard.untitledDraft')} />
               <Button
@@ -231,7 +276,20 @@ export function DraftsPage() {
             </li>
           ))}
         </ul>
+        {visibleDrafts.length === 0 ? <Text>{state.drafts.length ? t('drafts.noResults') : t('states.empty')}</Text> : null}
       </section>
+      <Dialog open={batchConfirmOpen} modalType="modal" onOpenChange={(_, data) => !state.batchDeleting && setBatchConfirmOpen(data.open)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t('drafts.confirmBatchDeleteTitle')}</DialogTitle>
+            <DialogContent>{t('drafts.confirmBatchDeleteDescription', { count: state.selectedDraftIds.length })}</DialogContent>
+            <DialogActions className={draftStyles.confirmActions}>
+              <Button onClick={() => setBatchConfirmOpen(false)}>{t('actions.cancel')}</Button>
+              <Button appearance="primary" className={draftStyles.dangerPrimaryButton} icon={<DeleteRegular />} onClick={removeSelectedDrafts}>{t('drafts.deleteSelected')}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
     </section>
   )
 }
@@ -242,30 +300,20 @@ function DeleteDraftPopover({ disabled, busy, onConfirm }: { disabled?: boolean;
   const [open, setOpen] = useState(false)
 
   return (
-    <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-      <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="primary" className={draftStyles.dangerPrimaryButton} icon={busy ? <Spinner size="tiny" /> : <DeleteRegular />} disabled={disabled}>
-          {t('drafts.deleteDraft')}
-        </Button>
-      </PopoverTrigger>
-      <PopoverSurface className={draftStyles.confirmSurface}>
-        <Text weight="semibold">{t('drafts.confirmDeleteTitle')}</Text>
-        <Text>{t('drafts.confirmDeleteDescription')}</Text>
-        <div className={draftStyles.confirmActions}>
-          <Button appearance="secondary" onClick={() => setOpen(false)}>{t('actions.close')}</Button>
-          <Button
-            appearance="primary"
-            className={draftStyles.dangerPrimaryButton}
-            icon={<DeleteRegular />}
-            onClick={() => {
-              setOpen(false)
-              onConfirm()
-            }}
-          >
-            {t('drafts.deleteDraft')}
-          </Button>
-        </div>
-      </PopoverSurface>
-    </Popover>
+    <>
+      <Button appearance="subtle" icon={busy ? <Spinner size="tiny" /> : <DeleteRegular />} disabled={disabled} onClick={() => setOpen(true)} aria-label={t('drafts.deleteDraft')} title={t('drafts.deleteDraft')} />
+      <Dialog open={open} modalType="modal" onOpenChange={(_, data) => !disabled && setOpen(data.open)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t('drafts.confirmDeleteTitle')}</DialogTitle>
+            <DialogContent>{t('drafts.confirmDeleteDescription')}</DialogContent>
+            <DialogActions className={draftStyles.confirmActions}>
+              <Button onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
+              <Button appearance="primary" className={draftStyles.dangerPrimaryButton} icon={<DeleteRegular />} onClick={() => { setOpen(false); onConfirm() }}>{t('drafts.deleteDraft')}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
   )
 }

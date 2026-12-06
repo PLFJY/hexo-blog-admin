@@ -2,54 +2,43 @@ import {
   Body1,
   Button,
   Checkbox,
-  Popover,
-  PopoverSurface,
-  PopoverTrigger,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  Field,
+  Input,
+  Spinner,
   Text,
   Title1,
   Title3,
   makeStyles,
   tokens,
 } from '@fluentui/react-components'
-import { DeleteRegular, OpenRegular } from '@fluentui/react-icons'
-import { useEffect, useState } from 'react'
+import { DeleteRegular, OpenRegular, SearchRegular } from '@fluentui/react-icons'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
 import { buildApiUrl, getJson, sendJson } from '../lib/apiClient'
-import type { AssetCacheListResponse } from '../shared/assetTypes'
+import type { AssetCacheListResponse, DeleteAssetCacheResponse } from '../shared/assetTypes'
 import { usePageStyles } from './pageStyles'
 
 const useStyles = makeStyles({
+  controls: { display: 'grid', gap: tokens.spacingVerticalM },
+  searchRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: tokens.spacingHorizontalM, alignItems: 'end', '@media (max-width: 560px)': { gridTemplateColumns: 'minmax(0, 1fr)' } },
+  selectedRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: tokens.spacingHorizontalS },
   groupList: { display: 'grid', gap: tokens.spacingVerticalM },
+  group: { display: 'grid', gap: tokens.spacingVerticalS, minWidth: 0 },
+  groupHeader: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: tokens.spacingHorizontalS, minWidth: 0 },
   assetList: { display: 'grid', gap: tokens.spacingVerticalXS, margin: 0, padding: 0, listStyleType: 'none' },
-  assetItem: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto auto', gap: tokens.spacingHorizontalS, alignItems: 'center' },
-  dangerPrimaryButton: {
-    color: tokens.colorNeutralForegroundOnBrand,
-    backgroundColor: tokens.colorPaletteRedBackground3,
-    ':hover': {
-      color: tokens.colorNeutralForegroundOnBrand,
-      backgroundColor: tokens.colorPaletteRedForeground1,
-    },
-    ':disabled': {
-      backgroundColor: tokens.colorNeutralBackgroundDisabled,
-      color: tokens.colorNeutralForegroundDisabled,
-      borderTopColor: tokens.colorNeutralStrokeDisabled,
-      borderRightColor: tokens.colorNeutralStrokeDisabled,
-      borderBottomColor: tokens.colorNeutralStrokeDisabled,
-      borderLeftColor: tokens.colorNeutralStrokeDisabled,
-    },
-  },
-  confirmSurface: {
-    display: 'grid',
-    gap: tokens.spacingVerticalM,
-    width: '320px',
-  },
-  confirmActions: {
-    display: 'flex',
-    justifyContent: 'flex-end',
-    gap: tokens.spacingHorizontalS,
-  },
+  assetItem: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto auto', gap: tokens.spacingHorizontalS, alignItems: 'center', minWidth: 0, padding: `${tokens.spacingVerticalXS} 0`, borderBottom: `1px solid ${tokens.colorNeutralStroke2}`, '@media (max-width: 600px)': { gridTemplateColumns: 'auto minmax(0, 1fr) auto' } },
+  assetName: { display: 'grid', minWidth: 0, gap: '2px' },
+  muted: { color: tokens.colorNeutralForeground3, overflowWrap: 'anywhere' },
+  confirmActions: { display: 'flex', justifyContent: 'flex-end', gap: tokens.spacingHorizontalS },
+  deleteButton: { color: tokens.colorNeutralForegroundOnBrand, backgroundColor: tokens.colorPaletteRedBackground3, ':hover': { color: tokens.colorNeutralForegroundOnBrand, backgroundColor: tokens.colorPaletteRedForeground1 }, ':disabled': { backgroundColor: tokens.colorNeutralBackgroundDisabled, color: tokens.colorNeutralForegroundDisabled, borderTopColor: tokens.colorNeutralStrokeDisabled, borderRightColor: tokens.colorNeutralStrokeDisabled, borderBottomColor: tokens.colorNeutralStrokeDisabled, borderLeftColor: tokens.colorNeutralStrokeDisabled } },
 })
 
 const formatSize = (size: number) => {
@@ -60,7 +49,7 @@ const formatSize = (size: number) => {
 
 type State =
   | { status: 'loading' }
-  | { status: 'ready'; data: AssetCacheListResponse; selectedKeys: string[]; deleting?: boolean; message?: string }
+  | { status: 'ready'; data: AssetCacheListResponse; selectedKeys: string[]; query: string; refreshing?: boolean; deleting?: boolean; message?: string }
   | { status: 'error'; message: string }
 
 export function CachePage() {
@@ -68,42 +57,79 @@ export function CachePage() {
   const styles = useStyles()
   const { t } = useTranslation()
   const [state, setState] = useState<State>({ status: 'loading' })
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const requestSequence = useRef(0)
 
-  const load = () => {
-    setState({ status: 'loading' })
+  const load = useCallback(() => {
+    const requestId = ++requestSequence.current
+    setState((current) => current.status === 'ready' ? { ...current, refreshing: true } : { status: 'loading' })
     void getJson<AssetCacheListResponse>('/assets/cache')
-      .then((data) => setState({ status: 'ready', data, selectedKeys: [] }))
-      .catch((error: unknown) => setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' }))
-  }
-
-  useEffect(() => {
-    queueMicrotask(load)
+      .then((data) => setState((current) => {
+        if (requestId !== requestSequence.current) return current
+        const keys = new Set(data.groups.flatMap((group) => group.assets.map((asset) => asset.key)))
+        return current.status === 'ready'
+          ? { ...current, data, selectedKeys: current.selectedKeys.filter((key) => keys.has(key)), refreshing: false }
+          : { status: 'ready', data, selectedKeys: [], query: '' }
+      }))
+      .catch((error: unknown) => setState((current) => {
+        if (requestId !== requestSequence.current) return current
+        const message = error instanceof Error ? error.message : 'Unknown error'
+        return current.status === 'ready' ? { ...current, refreshing: false, message } : { status: 'error', message }
+      }))
   }, [])
+
+  useEffect(() => { queueMicrotask(load) }, [load])
+
+  const visibleGroups = useMemo(() => {
+    if (state.status !== 'ready') return []
+    const query = state.query.trim().toLocaleLowerCase()
+    return state.data.groups.flatMap((group) => {
+      const groupMatches = !query || group.relativeId.toLocaleLowerCase().includes(query)
+      const assets = group.assets.filter((asset) => groupMatches || [asset.filename, asset.markdownPath, asset.finalRepoPath].some((value) => value.toLocaleLowerCase().includes(query)))
+      return assets.length ? [{ group, assets }] : []
+    })
+  }, [state])
 
   if (state.status === 'loading') return <LoadingState />
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
-  const toggle = (key: string) => {
-    setState({
-      ...state,
-      selectedKeys: state.selectedKeys.includes(key) ? state.selectedKeys.filter((item) => item !== key) : [...state.selectedKeys, key],
-    })
-  }
+  const visibleKeys = visibleGroups.flatMap(({ assets }) => assets.map((asset) => asset.key))
+  const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((key) => state.selectedKeys.includes(key))
+  const selectedKeys = [...state.selectedKeys]
+
+  const updateQuery = (query: string) => setState((current) => current.status === 'ready' ? { ...current, query, selectedKeys: [] } : current)
+  const toggle = (key: string) => setState((current) => {
+    if (current.status !== 'ready' || current.deleting) return current
+    return { ...current, selectedKeys: current.selectedKeys.includes(key) ? current.selectedKeys.filter((item) => item !== key) : [...current.selectedKeys, key] }
+  })
+  const toggleAllVisible = () => setState((current) => {
+    if (current.status !== 'ready' || current.deleting) return current
+    const allSelected = visibleKeys.length > 0 && visibleKeys.every((key) => current.selectedKeys.includes(key))
+    return { ...current, selectedKeys: allSelected ? current.selectedKeys.filter((key) => !visibleKeys.includes(key)) : Array.from(new Set([...current.selectedKeys, ...visibleKeys])) }
+  })
 
   const removeSelected = () => {
-    if (state.selectedKeys.length === 0) return
-    setState({ ...state, deleting: true })
-    void sendJson<{ deleted: number }>('/assets/cache', 'DELETE', { keys: state.selectedKeys })
+    if (selectedKeys.length === 0) return
+    setConfirmOpen(false)
+    setState((current) => current.status === 'ready' ? { ...current, deleting: true, message: undefined } : current)
+    void sendJson<DeleteAssetCacheResponse>('/assets/cache', 'DELETE', { keys: selectedKeys })
       .then((response) => {
-        setState({ ...state, deleting: false, message: t('cache.deleteSuccess', { count: response.deleted }), selectedKeys: [] })
+        setState((current) => current.status === 'ready' ? {
+          ...current,
+          deleting: false,
+          selectedKeys: [],
+          message: t('cache.deleteSuccess', { count: response.deleted }),
+        } : current)
         load()
       })
-      .catch((error: unknown) => setState({ ...state, deleting: false, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? {
+        ...current,
+        deleting: false,
+        message: error instanceof Error ? error.message : 'Unknown error',
+      } : current))
   }
 
-  const openPreview = (key: string) => {
-    window.open(buildApiUrl(`/assets/blob?key=${encodeURIComponent(key)}`), '_blank', 'noopener,noreferrer')
-  }
+  const openPreview = (key: string) => window.open(buildApiUrl(`/assets/blob?key=${encodeURIComponent(key)}`), '_blank', 'noopener,noreferrer')
 
   return (
     <section className={pageStyles.page}>
@@ -112,78 +138,62 @@ export function CachePage() {
         <Body1>{t('cache.description')}</Body1>
       </header>
       <section className={pageStyles.card}>
-        <div className={pageStyles.row}>
-          <Button onClick={load}>{t('cache.refresh')}</Button>
-          <DeleteCachePopover
-            count={state.selectedKeys.length}
-            deleting={state.deleting}
-            onConfirm={removeSelected}
-          />
+        <div className={styles.controls}>
+          <div className={styles.searchRow}>
+            <Field label={t('cache.search')}>
+              <Input aria-label={t('cache.search')} contentBefore={<SearchRegular />} value={state.query} onChange={(_, data) => updateQuery(data.value)} />
+            </Field>
+            <Button onClick={load} disabled={state.refreshing || state.deleting} icon={state.refreshing ? <Spinner size="tiny" /> : undefined}>{t('cache.refresh')}</Button>
+          </div>
+          <div className={styles.selectedRow}>
+            <Checkbox checked={allVisibleSelected} disabled={visibleKeys.length === 0 || state.deleting} onChange={toggleAllVisible} label={t('cache.selectAll')} />
+            <Text>{t('cache.selectedCount', { count: state.selectedKeys.length })}</Text>
+            {state.selectedKeys.length > 0 ? <Button appearance="subtle" disabled={Boolean(state.deleting)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, selectedKeys: [] } : current)}>{t('cache.clearSelection')}</Button> : null}
+            {state.selectedKeys.length > 0 ? <Button appearance="primary" className={styles.deleteButton} icon={state.deleting ? <Spinner size="tiny" /> : <DeleteRegular />} disabled={Boolean(state.deleting)} onClick={() => setConfirmOpen(true)}>
+              {state.deleting ? t('actions.deleting') : t('cache.deleteSelected', { count: state.selectedKeys.length })}
+            </Button> : null}
+          </div>
         </div>
-        {state.message ? <Text>{state.message}</Text> : null}
+        {state.message ? <Text role="status">{state.message}</Text> : null}
+        {visibleGroups.length === 0 ? <Text className={styles.muted}>{state.data.groups.length ? t('cache.noResults') : t('states.empty')}</Text> : null}
       </section>
       <div className={styles.groupList}>
-        {state.data.groups.map((group) => (
-          <section className={pageStyles.card} key={group.draftId}>
-            <Title3>{group.relativeId}</Title3>
-            <Text>draftId: {group.draftId}</Text>
-            <Text>{t('cache.groupInfo', { count: group.count, size: formatSize(group.totalSize) })}</Text>
+        {visibleGroups.map(({ group, assets }) => (
+          <section className={`${pageStyles.card} ${styles.group}`} key={group.draftId}>
+            <div className={styles.groupHeader}>
+              <Title3 title={group.relativeId}>{group.relativeId}</Title3>
+              <Text className={styles.muted}>{t('cache.groupInfo', { count: group.count, size: formatSize(group.totalSize) })}</Text>
+              <Text className={styles.muted}>{t('cache.groupUpdatedAt', { date: new Date(group.updatedAt).toLocaleString() })}</Text>
+            </div>
             <ul className={styles.assetList}>
-              {group.assets.map((asset) => (
+              {assets.map((asset) => (
                 <li className={styles.assetItem} key={asset.key}>
-                  <Checkbox checked={state.selectedKeys.includes(asset.key)} onChange={() => toggle(asset.key)} />
-                  <Text truncate>{asset.markdownPath}</Text>
-                  <Text>{formatSize(asset.size)}</Text>
-                  <Button appearance="subtle" icon={<OpenRegular />} onClick={() => openPreview(asset.key)}>
-                    {t('assets.preview')}
-                  </Button>
+                  <Checkbox checked={state.selectedKeys.includes(asset.key)} onChange={() => toggle(asset.key)} disabled={state.deleting} aria-label={t('cache.selectAsset', { filename: asset.filename })} />
+                  <span className={styles.assetName}>
+                    <Text title={asset.filename} truncate>{asset.filename}</Text>
+                    <Text size={200} title={asset.markdownPath} className={styles.muted} truncate>{asset.markdownPath}</Text>
+                  </span>
+                  <Text className={styles.muted}>{formatSize(asset.size)}</Text>
+                  <Button appearance="subtle" aria-label={t('assets.preview')} title={t('assets.preview')} icon={<OpenRegular />} onClick={() => openPreview(asset.key)} />
                 </li>
               ))}
             </ul>
           </section>
         ))}
       </div>
+      <Dialog open={confirmOpen} modalType="modal" onOpenChange={(_, data) => !state.deleting && setConfirmOpen(data.open)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t('cache.confirmDeleteTitle')}</DialogTitle>
+            <DialogContent>{t('cache.confirmDeleteDescription', { count: state.selectedKeys.length })}</DialogContent>
+            <DialogContent>{t('cache.confirmDeleteWarning')}</DialogContent>
+            <DialogActions className={styles.confirmActions}>
+              <Button onClick={() => setConfirmOpen(false)}>{t('actions.cancel')}</Button>
+              <Button appearance="primary" className={styles.deleteButton} icon={<DeleteRegular />} onClick={removeSelected}>{t('actions.delete')}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
     </section>
-  )
-}
-
-function DeleteCachePopover({ count, deleting, onConfirm }: { count: number; deleting?: boolean; onConfirm: () => void }) {
-  const styles = useStyles()
-  const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  if (count === 0 || deleting) {
-    return (
-      <Button appearance="primary" icon={<DeleteRegular />} disabled>
-        {deleting ? t('actions.deleting') : t('cache.deleteSelected', { count: 0 })}
-      </Button>
-    )
-  }
-
-  return (
-    <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-      <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />}>
-          {t('cache.deleteSelected', { count })}
-        </Button>
-      </PopoverTrigger>
-      <PopoverSurface className={styles.confirmSurface}>
-        <Text weight="semibold">{t('cache.confirmDeleteTitle')}</Text>
-        <Text>{t('cache.confirmDeleteDescription', { count })}</Text>
-        <div className={styles.confirmActions}>
-          <Button onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
-          <Button
-            appearance="primary"
-            className={styles.dangerPrimaryButton}
-            icon={<DeleteRegular />}
-            onClick={() => {
-              setOpen(false)
-              onConfirm()
-            }}
-          >
-            {t('actions.delete')}
-          </Button>
-        </div>
-      </PopoverSurface>
-    </Popover>
   )
 }

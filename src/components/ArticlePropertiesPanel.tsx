@@ -12,7 +12,7 @@ type PropertyState = {
   dirty: Set<PropertyKey>
   relativeId: string
   relativeIdBaseline: string
-  pendingApply?: { keys: Set<PropertyKey>; values: PropertyValues; relativeId: string }
+  pendingApply?: { requestId: string; keys: Set<PropertyKey>; values: PropertyValues; relativeId: string }
 }
 
 const propertyKeys: PropertyKey[] = ['title', 'date', 'updated', 'tags', 'categories', 'published']
@@ -47,7 +47,10 @@ function equalValue(key: PropertyKey, left: PropertyValues[PropertyKey], right: 
   return left === right
 }
 
-function synchronizePropertyState(current: PropertyState, markdown: string, relativeId: string): PropertyState {
+function synchronizePropertyState(current: PropertyState, markdown: string, relativeId: string, settledRequestId?: string): PropertyState {
+  if (current.pendingApply && current.pendingApply.requestId === settledRequestId) {
+    current = { ...current, pendingApply: undefined }
+  }
   if (current.markdown === markdown && current.relativeIdBaseline === relativeId) return current
   const nextValues = valuesFrom(markdown)
   const pendingApply = current.pendingApply
@@ -88,6 +91,7 @@ export function ArticlePropertiesPanel({
   onOpenChangeId,
   onOpenYamlSource,
   onApply,
+  settledRequestId,
   tagOptions = [],
   categoryOptions = [],
 }: {
@@ -97,7 +101,8 @@ export function ArticlePropertiesPanel({
   disabled?: boolean
   onOpenChangeId?: () => void
   onOpenYamlSource: () => void
-  onApply: (edits: FrontMatterPropertyEdit[], values: PropertyValues, changedKeys: Set<PropertyKey>, relativeId: string) => void
+  onApply: (edits: FrontMatterPropertyEdit[], values: PropertyValues, changedKeys: Set<PropertyKey>, relativeId: string) => string | undefined
+  settledRequestId?: string
   tagOptions?: string[]
   categoryOptions?: string[]
 }) {
@@ -109,9 +114,9 @@ export function ArticlePropertiesPanel({
     markdown,
     values: valuesFrom(markdown), baseline: valuesFrom(markdown), dirty: new Set(), relativeId, relativeIdBaseline: relativeId,
   }))
-  const form = useMemo(() => synchronizePropertyState(storedForm, markdown, relativeId), [markdown, relativeId, storedForm])
+  const form = useMemo(() => synchronizePropertyState(storedForm, markdown, relativeId, settledRequestId), [markdown, relativeId, settledRequestId, storedForm])
   const setForm = (update: (current: PropertyState) => PropertyState) => {
-    setStoredForm((current) => update(synchronizePropertyState(current, markdown, relativeId)))
+    setStoredForm((current) => update(synchronizePropertyState(current, markdown, relativeId, settledRequestId)))
   }
   const [tagEntry, setTagEntry] = useState('')
   const [categoryEntry, setCategoryEntry] = useState('')
@@ -160,9 +165,9 @@ export function ArticlePropertiesPanel({
         ...(key === 'published' ? { expectedPublishedInvalid: parsed.publishedInvalid } : {}),
       })
     }
-    onApply(edits, form.values, new Set(form.dirty), form.relativeId)
-    if (edits.length) {
-      setForm((current) => ({ ...current, pendingApply: { keys: new Set(current.dirty), values: { ...current.values }, relativeId: current.relativeId } }))
+    const requestId = onApply(edits, form.values, new Set(form.dirty), form.relativeId)
+    if (requestId) {
+      setForm((current) => ({ ...current, pendingApply: { requestId, keys: new Set(current.dirty), values: { ...current.values }, relativeId: current.relativeId } }))
     } else {
       setForm(() => ({ ...form, markdown, values: { ...form.values }, baseline: { ...form.values }, dirty: new Set(), relativeId: form.relativeId, relativeIdBaseline: form.relativeId }))
     }

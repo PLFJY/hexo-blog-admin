@@ -13,6 +13,9 @@ export type PublishOperationRecord = {
   status: 'pending' | 'committed'
   commitSha?: string
   markdownSha?: string
+  stagedDraftGenerationId?: string
+  stagedDraftRevision?: number
+  stagedAssetSnapshot?: string
 }
 
 type PublishOperationRow = {
@@ -27,6 +30,9 @@ type PublishOperationRow = {
   status: 'pending' | 'committed'
   commit_sha?: string | null
   markdown_sha?: string | null
+  staged_draft_generation_id?: string | null
+  staged_draft_revision?: number | null
+  staged_asset_snapshot?: string | null
 }
 
 export class OperationIdReuseError extends Error {
@@ -54,12 +60,16 @@ function toRecord(row: PublishOperationRow): PublishOperationRecord {
     status: row.status,
     commitSha: row.commit_sha ?? undefined,
     markdownSha: row.markdown_sha ?? undefined,
+    stagedDraftGenerationId: row.staged_draft_generation_id ?? undefined,
+    stagedDraftRevision: row.staged_draft_revision == null ? undefined : Number(row.staged_draft_revision),
+    stagedAssetSnapshot: row.staged_asset_snapshot ?? undefined,
   }
 }
 
 export async function getPublishOperation(env: WorkerEnv, operationId: string): Promise<PublishOperationRecord | null> {
   await ensureD1Schema(env)
-  const row = await db(env).prepare(`SELECT operation_id, operation_kind, document_id, generation_id, expected_revision, relative_id, asset_fingerprint, binding, status, commit_sha, markdown_sha
+  const row = await db(env).prepare(`SELECT operation_id, operation_kind, document_id, generation_id, expected_revision, relative_id, asset_fingerprint, binding, status, commit_sha, markdown_sha,
+      staged_draft_generation_id, staged_draft_revision, staged_asset_snapshot
     FROM publish_operations WHERE operation_id = ?1`).bind(operationId).first<PublishOperationRow>()
   return row ? toRecord(row) : null
 }
@@ -68,10 +78,12 @@ export async function registerPublishOperation(env: WorkerEnv, operation: Omit<P
   await ensureD1Schema(env)
   const now = new Date().toISOString()
   await db(env).prepare(`INSERT INTO publish_operations
-      (operation_id, operation_kind, document_id, generation_id, expected_revision, relative_id, asset_fingerprint, binding, status, commit_sha, created_at, updated_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', NULL, ?9, ?9)
+      (operation_id, operation_kind, document_id, generation_id, expected_revision, relative_id, asset_fingerprint, binding, status, commit_sha,
+       staged_draft_generation_id, staged_draft_revision, staged_asset_snapshot, created_at, updated_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', NULL, ?9, ?10, ?11, ?12, ?12)
     ON CONFLICT(operation_id) DO NOTHING`)
-    .bind(operation.operationId, operation.operationKind, operation.documentId, operation.generationId, operation.expectedRevision, operation.relativeId, operation.assetFingerprint, operation.binding, now)
+    .bind(operation.operationId, operation.operationKind, operation.documentId, operation.generationId, operation.expectedRevision, operation.relativeId, operation.assetFingerprint, operation.binding,
+      operation.stagedDraftGenerationId ?? null, operation.stagedDraftRevision ?? null, operation.stagedAssetSnapshot ?? null, now)
     .run()
   const current = await getPublishOperation(env, operation.operationId)
   if (!current) throw new Error('Could not register publish operation')
@@ -81,6 +93,9 @@ export async function registerPublishOperation(env: WorkerEnv, operation: Omit<P
     || current.expectedRevision !== operation.expectedRevision
     || current.relativeId !== operation.relativeId
     || current.assetFingerprint !== operation.assetFingerprint
+    || current.stagedDraftGenerationId !== operation.stagedDraftGenerationId
+    || current.stagedDraftRevision !== operation.stagedDraftRevision
+    || current.stagedAssetSnapshot !== operation.stagedAssetSnapshot
     || current.binding !== operation.binding) throw new OperationIdReuseError()
   return current
 }

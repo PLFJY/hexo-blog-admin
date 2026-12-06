@@ -119,7 +119,7 @@ BLOG_ASSET_PUBLIC_URL=https://blog-admin-cache.plfjy.top
 - `draft_assets` 表：草稿图片 metadata，包括 R2 key、Markdown 引用路径和最终 GitHub repo path。
 - `source_revision`：从正式文章派生的草稿打开时所见的 GitHub Markdown Blob SHA。
 - `generation_id`：草稿文档实例 ID；删除后同路径新建的草稿会得到新的实例 ID。
-- `publish_operations`：幂等发布记录，保存文档绑定、资源指纹、提交 SHA 和已发布 Markdown Blob SHA。
+- `publish_operations`：幂等发布记录，保存文档绑定、资源指纹、提交 SHA 和已发布 Markdown Blob SHA；Source Post 暂存发布还记录发布开始时锁定的草稿 `generation_id`、`revision` 和资源快照。
 - R2：保存草稿图片 blob。
 
 KV 保存：
@@ -133,7 +133,9 @@ KV 保存：
 
 GitHub 写操作使用文件 Blob SHA 作为 `expectedFiles` 条件，新增目标路径也会明确检查仍不存在。文章路径、图片移动和删除会同时校验受影响的源文件；文章直接发布及草稿发布会校验 Markdown 源 SHA 和暂存图片目标路径。Commit SHA 只表示提交对象，不作为后续 Markdown 写入基准。
 
-发布记录把 operation ID 绑定到 GitHub 仓库、分支、文章身份、文档 generation、revision、源文章 SHA、资源清单指纹和 Markdown。Commit message 的 operation / binding marker 按完整行匹配。D1 记录提交 SHA 和 Markdown Blob SHA；重试可恢复已提交结果，并在清理失败后继续删除原发布版本拥有的资源，不重复提交或删除后续资源。
+发布记录把 operation ID 绑定到 GitHub 仓库、分支、文章身份、文档 generation、revision、源文章 SHA、资源清单指纹和 Markdown。Commit message 的 operation / binding marker 按完整行匹配。D1 记录提交 SHA 和 Markdown Blob SHA；重试可恢复已提交结果。Source Post 恢复只有在 D1 记录仍能证明当前草稿属于原 generation / revision，且资源快照和指纹匹配时才会清理；旧记录没有该证明时保留现有草稿并报告待清理，不会用同名草稿授权删除。GitHub 未返回 Markdown Blob SHA 时客户端会读取并验证实际文件内容；仍无法确认时保留未知版本，不会拿 commit SHA 代替。
+
+Customize 原始文件和结构化面板保存都使用 GitHub 文件 Blob SHA 做条件写入。GET 返回各文件当前 SHA，PUT 必须携带读取时的 SHA（新文件使用 `null`）；缺少版本信息或版本已变化时返回客户端升级提示或 `CONFIG_FILE_CHANGED`，避免覆盖其他客户端的配置提交。
 
 ## 前端入口与路由
 
@@ -147,6 +149,8 @@ GitHub 写操作使用文件 Blob SHA 作为 `expectedFiles` 条件，新增目�
 - `/drafts/edit?draftId=...`：草稿编辑页；没有 `draftId` 时创建新草稿。
 - `/cache`：R2 暂存图片缓存管理。
 - `/settings`：配置状态、GitHub 状态、背景图、用户管理。
+
+Posts、Drafts 和 Cache 列表的搜索、筛选、排序与批量选择以当前可见结果为范围；云端刷新保留当前内容，破坏性批量操作使用 Fluent Dialog。草稿删除携带 `expectedRevision` 和 `expectedGenerationId`，冲突时保留最新草稿。Dashboard 只展示真实文章 / 草稿数量和可确认的连接状态，不生成流量或趋势数据。
 
 路由进入主应用后先经过 `SetupGate`，缺少变量、Secret 或绑定时显示初始化向导；配置完整后再经过 `AuthGate`，未登录时跳转 `/login`。
 

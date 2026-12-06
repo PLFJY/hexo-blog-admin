@@ -73,10 +73,13 @@ describe('D1 publish operation bindings', () => {
       operationId: 'publish-operation', operationKind: 'draft', documentId: 'draft-id',
       generationId: 'generation-a', expectedRevision: 2, relativeId: 'notes/article',
       assetFingerprint: 'assets-a', binding: 'binding-a',
+      stagedDraftGenerationId: 'staged-generation-a', stagedDraftRevision: 4,
+      stagedAssetSnapshot: '[{"key":"asset-a","finalRepoPath":"images/a.png","size":3}]',
     }
     await expect(registerPublishOperation(env, operation)).resolves.toMatchObject({ ...operation, status: 'pending' })
     await expect(registerPublishOperation(env, operation)).resolves.toMatchObject({ ...operation, status: 'pending' })
     await expect(registerPublishOperation(env, { ...operation, binding: 'binding-b' })).rejects.toBeInstanceOf(OperationIdReuseError)
+    await expect(registerPublishOperation(env, { ...operation, stagedDraftGenerationId: 'staged-generation-b' })).rejects.toBeInstanceOf(OperationIdReuseError)
 
     await completePublishOperation(env, operation.operationId, operation.binding, 'commit-a', 'blob-a')
     await expect(getPublishOperation(env, operation.operationId)).resolves.toMatchObject({

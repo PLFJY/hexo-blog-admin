@@ -1,6 +1,6 @@
-import { Body1, Button, Checkbox, Popover, PopoverSurface, PopoverTrigger, Spinner, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
+import { Body1, Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Spinner, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { DeleteRegular, DocumentEditRegular, FolderRegular, EyeOffRegular, EyeRegular } from '@fluentui/react-icons'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import { EmptyState } from '../components/EmptyState'
@@ -8,7 +8,7 @@ import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
 import { getJson, sendJson } from '../lib/apiClient'
 import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
-import type { BatchPostsResponse, PostFile, PostTreeNode, PostTreeResponse, TogglePostPublishedResponse } from '../shared/postTypes'
+import type { BatchPostsResponse, PostContentResponse, PostFile, PostTreeNode, PostTreeResponse, TogglePostPublishedResponse } from '../shared/postTypes'
 import { usePageStyles } from './pageStyles'
 
 const usePostStyles = makeStyles({
@@ -121,6 +121,9 @@ const usePostStyles = makeStyles({
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground3,
   },
+  controls: { display: 'grid', gap: tokens.spacingVerticalM },
+  controlRow: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: tokens.spacingHorizontalM, alignItems: 'end' },
+  filterSelect: { minWidth: 0 },
   dangerPrimaryButton: {
     color: tokens.colorNeutralForegroundOnBrand,
     backgroundColor: tokens.colorPaletteRedBackground3,
@@ -152,7 +155,7 @@ const usePostStyles = makeStyles({
 
 type PostsState =
   | { status: 'loading' }
-  | { status: 'ready'; index: PostTreeResponse; openingRelativeId?: string; deletingRelativeId?: string; togglingRelativeId?: string; batchAction?: 'delete' | 'published'; selectedRelativeIds: string[]; message?: string; syncing?: boolean }
+  | { status: 'ready'; index: PostTreeResponse; openingRelativeId?: string; deletingRelativeId?: string; togglingRelativeId?: string; batchAction?: 'delete' | 'published'; confirmBatchAction?: 'delete' | 'publish' | 'unpublish'; selectedRelativeIds: string[]; query: string; filter: 'all' | 'published' | 'unpublished'; sort: 'title' | 'updated'; message?: string; syncing?: boolean }
   | { status: 'error'; message: string }
 
 type PostsLocationState = {
@@ -174,6 +177,27 @@ type TreeProps = {
 }
 
 const isPostPublished = (post: PostFile) => (typeof post.published === 'boolean' ? post.published : post.metadata?.published !== false)
+
+function filterPostTree(nodes: PostTreeNode[], postsById: Map<string, PostFile>, predicate: (post: PostFile) => boolean, sort: 'title' | 'updated'): PostTreeNode[] {
+  const filtered = nodes.flatMap((node) => {
+    if (node.type === 'folder') {
+      const children = filterPostTree(node.children ?? [], postsById, predicate, sort)
+      return children.length ? [{ ...node, children }] : []
+    }
+    const post = (node.postRef ? postsById.get(node.postRef) : undefined) ?? node.post
+    return post && predicate(post) ? [node] : []
+  })
+  return filtered.sort((left, right) => {
+    if (left.type !== right.type) return left.type === 'folder' ? -1 : 1
+    if (left.type === 'folder' && right.type === 'folder') return left.name.localeCompare(right.name)
+    const leftPost = (left.postRef ? postsById.get(left.postRef) : undefined) ?? left.post
+    const rightPost = (right.postRef ? postsById.get(right.postRef) : undefined) ?? right.post
+    if (!leftPost || !rightPost) return 0
+    return sort === 'title'
+      ? leftPost.title.localeCompare(rightPost.title)
+      : (rightPost.updatedAt ?? rightPost.updated ?? rightPost.date ?? '').localeCompare(leftPost.updatedAt ?? leftPost.updated ?? leftPost.date ?? '')
+  })
+}
 
 function PostTree({ nodes, postsById, onOpen, onDelete, onTogglePublished, selectedRelativeIds, onToggleSelect, batchBusy, openingRelativeId, deletingRelativeId, togglingRelativeId }: TreeProps) {
   const localStyles = usePostStyles()
@@ -271,58 +295,75 @@ export function PostsPage() {
   const location = useLocation()
   const [state, setState] = useState<PostsState>({ status: 'loading' })
   const locationState = location.state as PostsLocationState | null
+  const requestSequence = useRef(0)
   const postsById = useMemo(
     () => new Map((state.status === 'ready' ? state.index.posts : []).map((post) => [post.relativeId, post])),
     [state],
   )
   const selectedRelativeIds = new Set(state.status === 'ready' ? state.selectedRelativeIds : [])
+  const matchesFilters = (post: PostFile) => {
+    if (state.status !== 'ready') return false
+    const query = state.query.trim().toLocaleLowerCase()
+    const textMatches = !query || [post.title, post.relativeId, post.path, post.folderPath ?? ''].some((value) => value.toLocaleLowerCase().includes(query))
+    const statusMatches = state.filter === 'all' || isPostPublished(post) === (state.filter === 'published')
+    return textMatches && statusMatches
+  }
+  const visiblePosts = state.status === 'ready' ? state.index.posts.filter(matchesFilters).sort((left, right) => state.sort === 'title'
+    ? left.title.localeCompare(right.title)
+    : (right.updatedAt ?? right.updated ?? right.date ?? '').localeCompare(left.updatedAt ?? left.updated ?? left.date ?? '')) : []
+  const filteredTree = state.status === 'ready' ? filterPostTree(state.index.tree, postsById, matchesFilters, state.sort) : []
 
-  const load = () => {
+  const load = useCallback(() => {
+    const requestId = ++requestSequence.current
     const cached = getCachedAdminIndex()
     if (cached) {
-      setState((current) => ({
-        status: 'ready',
-        index: cached,
-        selectedRelativeIds: current.status === 'ready' ? current.selectedRelativeIds : [],
-        message: current.status === 'ready' ? current.message : locationState?.message,
-        syncing: true,
-      }))
+      setState((current) => current.status === 'ready'
+        ? { ...current, index: cached, syncing: true }
+        : { status: 'ready', index: cached, selectedRelativeIds: [], query: '', filter: 'all', sort: 'updated', message: locationState?.message, syncing: true })
     } else {
       setState({ status: 'loading' })
     }
 
     void getJson<PostTreeResponse>('/posts/tree')
       .then((index) => {
+        if (requestId !== requestSequence.current) return
         setCachedAdminIndex(index)
-        setState((current) => ({
-          status: 'ready',
-          index,
-          openingRelativeId: current.status === 'ready' ? current.openingRelativeId : undefined,
-          deletingRelativeId: current.status === 'ready' ? current.deletingRelativeId : undefined,
-          togglingRelativeId: current.status === 'ready' ? current.togglingRelativeId : undefined,
-          selectedRelativeIds: current.status === 'ready' ? current.selectedRelativeIds.filter((id) => index.posts.some((post) => post.relativeId === id)) : [],
-          message: current.status === 'ready' ? current.message : locationState?.message,
-          syncing: false,
-        }))
+        setState((current) => current.status === 'ready'
+          ? { ...current, index, selectedRelativeIds: current.selectedRelativeIds.filter((id) => index.posts.some((post) => post.relativeId === id)), syncing: false }
+          : { status: 'ready', index, selectedRelativeIds: [], query: '', filter: 'all', sort: 'updated', message: locationState?.message, syncing: false })
       })
       .catch((error: unknown) => {
+        if (requestId !== requestSequence.current) return
         const message = error instanceof Error ? error.message : 'Unknown error'
         setState((current) => (current.status === 'ready' ? { ...current, syncing: false, message } : { status: 'error', message }))
       })
-  }
+  }, [locationState?.message])
 
   const openPost = (post: PostFile) => {
     if (state.status !== 'ready') return
-    setState({ ...state, openingRelativeId: post.relativeId, message: undefined })
+    setState((current) => current.status === 'ready' ? { ...current, openingRelativeId: post.relativeId, message: undefined } : current)
     navigate(`/posts/edit?relativeId=${encodeURIComponent(post.relativeId)}`)
   }
 
   const deletePost = (post: PostFile) => {
     if (state.status !== 'ready') return
-    setState({ ...state, deletingRelativeId: post.relativeId })
-    void sendJson<{ commitSha: string }>('/posts/delete', 'POST', { relativeId: post.relativeId })
-      .then((response) => setState({ ...state, deletingRelativeId: undefined, message: t('posts.deleteSuccess', { commitSha: response.commitSha }) }))
-      .catch((error: unknown) => setState({ ...state, deletingRelativeId: undefined, message: error instanceof Error ? error.message : 'Unknown error' }))
+    setState((current) => current.status === 'ready' ? { ...current, deletingRelativeId: post.relativeId, message: undefined } : current)
+    void getJson<PostContentResponse>(`/posts/content?relativeId=${encodeURIComponent(post.relativeId)}`)
+      .then((currentPost) => {
+        if (!currentPost.sha) throw new Error(t('posts.sourceRevisionMissing'))
+        return sendJson<{ commitSha: string }>('/posts/delete', 'POST', { relativeId: post.relativeId, expectedSha: currentPost.sha })
+      })
+      .then((response) => {
+        requestSequence.current += 1
+        setState((current) => {
+          if (current.status !== 'ready') return current
+          const removed = new Set([post.relativeId])
+          const index = { ...current.index, posts: current.index.posts.filter((item) => item.relativeId !== post.relativeId), tree: removePostsFromTree(current.index.tree, removed) }
+          setCachedAdminIndex(index)
+          return { ...current, index, selectedRelativeIds: current.selectedRelativeIds.filter((id) => id !== post.relativeId), deletingRelativeId: undefined, message: t('posts.deleteSuccess', { commitSha: response.commitSha }) }
+        })
+      })
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, deletingRelativeId: undefined, message: error instanceof Error ? error.message : 'Unknown error' } : current))
   }
 
   const togglePostSelection = (post: PostFile) => {
@@ -330,13 +371,13 @@ export function PostsPage() {
     const selected = new Set(state.selectedRelativeIds)
     if (selected.has(post.relativeId)) selected.delete(post.relativeId)
     else selected.add(post.relativeId)
-    setState({ ...state, selectedRelativeIds: Array.from(selected) })
+    setState((current) => current.status === 'ready' ? { ...current, selectedRelativeIds: Array.from(selected) } : current)
   }
 
   const selectAllPosts = () => {
     if (state.status !== 'ready' || state.batchAction) return
-    const allSelected = state.selectedRelativeIds.length === state.index.posts.length
-    setState({ ...state, selectedRelativeIds: allSelected ? [] : state.index.posts.map((post) => post.relativeId) })
+    const allSelected = visiblePosts.length > 0 && visiblePosts.every((post) => state.selectedRelativeIds.includes(post.relativeId))
+    setState((current) => current.status === 'ready' ? { ...current, selectedRelativeIds: allSelected ? current.selectedRelativeIds.filter((id) => !visiblePosts.some((post) => post.relativeId === id)) : Array.from(new Set([...current.selectedRelativeIds, ...visiblePosts.map((post) => post.relativeId)])) } : current)
   }
 
   const patchPostPublished = (nodes: PostTreeNode[], relativeId: string, published: boolean): PostTreeNode[] =>
@@ -364,70 +405,67 @@ export function PostsPage() {
 
   const batchDeletePosts = () => {
     if (state.status !== 'ready' || state.selectedRelativeIds.length === 0 || state.batchAction) return
-    if (!window.confirm(t('posts.confirmBatchDeleteDescription', { count: state.selectedRelativeIds.length }))) return
+    if (state.confirmBatchAction !== 'delete') {
+      setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: 'delete' } : current)
+      return
+    }
     const ids = state.selectedRelativeIds
-    setState({ ...state, batchAction: 'delete', message: undefined })
+    setState((current) => current.status === 'ready' ? { ...current, batchAction: 'delete', confirmBatchAction: undefined, message: undefined } : current)
     void sendJson<BatchPostsResponse>('/posts/batch', 'POST', { relativeIds: ids, action: 'delete' })
       .then((response) => {
+        requestSequence.current += 1
         const removed = new Set(response.relativeIds)
-        const nextIndex = {
-          ...state.index,
-          posts: state.index.posts.filter((post) => !removed.has(post.relativeId)),
-          tree: removePostsFromTree(state.index.tree, removed),
-        }
-        setCachedAdminIndex(nextIndex)
-        setState({ ...state, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchDeleteSuccess', { count: removed.size, commitSha: response.commitSha }) })
+        setState((current) => {
+          if (current.status !== 'ready') return current
+          const nextIndex = { ...current.index, posts: current.index.posts.filter((post) => !removed.has(post.relativeId)), tree: removePostsFromTree(current.index.tree, removed) }
+          setCachedAdminIndex(nextIndex)
+          return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchDeleteSuccess', { count: removed.size, commitSha: response.commitSha }) }
+        })
       })
-      .catch((error: unknown) => setState({ ...state, batchAction: undefined, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchAction: undefined, message: error instanceof Error ? error.message : 'Unknown error' } : current))
   }
 
   const batchTogglePublished = (published: boolean) => {
     if (state.status !== 'ready' || state.selectedRelativeIds.length === 0 || state.batchAction) return
-    if (!window.confirm(t(published ? 'posts.confirmBatchPublishDescription' : 'posts.confirmBatchUnpublishDescription', { count: state.selectedRelativeIds.length }))) return
+    const action = published ? 'publish' : 'unpublish'
+    if (state.confirmBatchAction !== action) {
+      setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: action } : current)
+      return
+    }
     const ids = state.selectedRelativeIds
-    setState({ ...state, batchAction: 'published', message: undefined })
+    setState((current) => current.status === 'ready' ? { ...current, batchAction: 'published', confirmBatchAction: undefined, message: undefined } : current)
     void sendJson<BatchPostsResponse>('/posts/batch', 'POST', { relativeIds: ids, action: 'published', published })
       .then((response) => {
+        requestSequence.current += 1
         const selected = new Set(response.relativeIds)
-        const nextIndex = {
-          ...state.index,
-          posts: state.index.posts.map((post) => selected.has(post.relativeId) ? { ...post, published, metadata: { ...post.metadata, published } } : post),
-          tree: patchPostPublishedMany(state.index.tree, selected, published),
-        }
-        setCachedAdminIndex(nextIndex)
-        setState({ ...state, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchPublishedToggleSuccess', { count: selected.size, status: published ? t('posts.publishedStatus') : t('posts.unpublishedStatus'), commitSha: response.commitSha }) })
+        setState((current) => {
+          if (current.status !== 'ready') return current
+          const nextIndex = { ...current.index, posts: current.index.posts.map((post) => selected.has(post.relativeId) ? { ...post, published, metadata: { ...post.metadata, published } } : post), tree: patchPostPublishedMany(current.index.tree, selected, published) }
+          setCachedAdminIndex(nextIndex)
+          return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchPublishedToggleSuccess', { count: selected.size, status: published ? t('posts.publishedStatus') : t('posts.unpublishedStatus'), commitSha: response.commitSha }) }
+        })
       })
-      .catch((error: unknown) => setState({ ...state, batchAction: undefined, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchAction: undefined, message: error instanceof Error ? error.message : 'Unknown error' } : current))
   }
 
   const togglePostPublished = (post: PostFile, published: boolean) => {
     if (state.status !== 'ready') return
-    setState({ ...state, togglingRelativeId: post.relativeId, message: undefined })
+    setState((current) => current.status === 'ready' ? { ...current, togglingRelativeId: post.relativeId, message: undefined } : current)
     void sendJson<TogglePostPublishedResponse>('/posts/published', 'POST', { relativeId: post.relativeId, published })
       .then((response) => {
-        const nextIndex = {
-          ...state.index,
-          posts: state.index.posts.map((item) =>
-            item.relativeId === response.relativeId
-              ? { ...item, published: response.published, metadata: { ...item.metadata, published: response.published } }
-              : item,
-          ),
-          tree: patchPostPublished(state.index.tree, response.relativeId, response.published),
-        }
-        setCachedAdminIndex(nextIndex)
-        setState({
-          ...state,
-          index: nextIndex,
-          togglingRelativeId: undefined,
-          message: t('posts.publishedToggleSuccess', { status: response.published ? t('posts.publishedStatus') : t('posts.unpublishedStatus'), commitSha: response.commitSha }),
+        setState((current) => {
+          if (current.status !== 'ready') return current
+          const nextIndex = { ...current.index, posts: current.index.posts.map((item) => item.relativeId === response.relativeId ? { ...item, published: response.published, metadata: { ...item.metadata, published: response.published } } : item), tree: patchPostPublished(current.index.tree, response.relativeId, response.published) }
+          setCachedAdminIndex(nextIndex)
+          return { ...current, index: nextIndex, togglingRelativeId: undefined, message: t('posts.publishedToggleSuccess', { status: response.published ? t('posts.publishedStatus') : t('posts.unpublishedStatus'), commitSha: response.commitSha }) }
         })
       })
-      .catch((error: unknown) => setState({ ...state, togglingRelativeId: undefined, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, togglingRelativeId: undefined, message: error instanceof Error ? error.message : 'Unknown error' } : current))
   }
 
   useEffect(() => {
     queueMicrotask(load)
-  }, [])
+  }, [load])
 
   useEffect(() => {
     if (!locationState) return
@@ -459,18 +497,44 @@ export function PostsPage() {
         <EmptyState title={t('posts.emptyTitle')} description={t('posts.emptyDescription')} />
       ) : (
         <section className={styles.card}>
-          <Title3>{t('posts.loaded')}: {state.index.posts.length}</Title3>
-          {state.index.generatedAt ? <Text>{t('posts.generatedAt')}: {state.index.generatedAt}</Text> : null}
-          {state.message ? <section className={localStyles.folder}><Text>{state.message}</Text></section> : null}
+          <div className={styles.row}>
+            <Title3>{t('posts.loaded')}: {state.index.posts.length}</Title3>
+            {state.index.generatedAt ? <Text>{t('posts.generatedAt')}: {state.index.generatedAt}</Text> : null}
+          </div>
+          <div className={localStyles.controls}>
+            <div className={localStyles.controlRow}>
+              <Field label={t('posts.search')}>
+                <Input aria-label={t('posts.search')} value={state.query} onChange={(_, data) => setState((current) => current.status === 'ready' ? { ...current, query: data.value, selectedRelativeIds: [] } : current)} />
+              </Field>
+              <Field label={t('posts.statusFilter')} className={localStyles.filterSelect}>
+                <Select value={state.filter} onChange={(_, data) => setState((current) => current.status === 'ready' ? { ...current, filter: data.value as 'all' | 'published' | 'unpublished', selectedRelativeIds: [] } : current)}>
+                  <option value="all">{t('posts.statusAll')}</option>
+                  <option value="published">{t('posts.publishedStatus')}</option>
+                  <option value="unpublished">{t('posts.unpublishedStatus')}</option>
+                </Select>
+              </Field>
+              <Field label={t('posts.sort')} className={localStyles.filterSelect}>
+                <Select value={state.sort} onChange={(_, data) => setState((current) => current.status === 'ready' ? { ...current, sort: data.value as 'title' | 'updated', selectedRelativeIds: [] } : current)}>
+                  <option value="updated">{t('posts.sortUpdated')}</option>
+                  <option value="title">{t('posts.sortTitle')}</option>
+                </Select>
+              </Field>
+              <Button onClick={load} disabled={state.syncing || Boolean(state.batchAction)} icon={state.syncing ? <Spinner size="tiny" /> : undefined}>{t('posts.refresh')}</Button>
+            </div>
+          </div>
+          {state.message ? <section className={localStyles.folder}><Text role="status">{state.message}</Text></section> : null}
           <div className={localStyles.bulkBar}>
-            <Checkbox checked={state.selectedRelativeIds.length === state.index.posts.length} onChange={selectAllPosts} label={t('posts.selectAll')} />
-            {state.selectedRelativeIds.length > 0 ? <Text>{t('posts.selectedCount', { count: state.selectedRelativeIds.length })}</Text> : null}
-            <Button appearance="primary" className={localStyles.dangerPrimaryButton} disabled={state.selectedRelativeIds.length === 0 || Boolean(state.batchAction)} icon={state.batchAction === 'delete' ? <Spinner size="tiny" /> : <DeleteRegular />} onClick={batchDeletePosts}>{t('posts.deleteSelected')}</Button>
-            <Button disabled={state.selectedRelativeIds.length === 0 || Boolean(state.batchAction)} icon={state.batchAction === 'published' ? <Spinner size="tiny" /> : <EyeRegular />} onClick={() => batchTogglePublished(true)}>{t('posts.publishSelected')}</Button>
-            <Button disabled={state.selectedRelativeIds.length === 0 || Boolean(state.batchAction)} icon={state.batchAction === 'published' ? <Spinner size="tiny" /> : <EyeOffRegular />} onClick={() => batchTogglePublished(false)}>{t('posts.unpublishSelected')}</Button>
+            <Checkbox checked={visiblePosts.length > 0 && visiblePosts.every((post) => state.selectedRelativeIds.includes(post.relativeId))} disabled={visiblePosts.length === 0 || Boolean(state.batchAction)} onChange={selectAllPosts} label={t('posts.selectAll')} />
+            <Text>{t('posts.selectedCount', { count: state.selectedRelativeIds.length })}</Text>
+            {state.selectedRelativeIds.length > 0 ? <>
+              <Button appearance="subtle" disabled={Boolean(state.batchAction)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, selectedRelativeIds: [] } : current)}>{t('posts.clearSelection')}</Button>
+              <Button appearance="secondary" disabled={Boolean(state.batchAction)} icon={state.batchAction === 'delete' ? <Spinner size="tiny" /> : <DeleteRegular />} onClick={batchDeletePosts}>{t('posts.deleteSelected')}</Button>
+              <Button disabled={Boolean(state.batchAction)} icon={state.batchAction === 'published' ? <Spinner size="tiny" /> : <EyeRegular />} onClick={() => batchTogglePublished(true)}>{t('posts.publishSelected')}</Button>
+              <Button disabled={Boolean(state.batchAction)} icon={state.batchAction === 'published' ? <Spinner size="tiny" /> : <EyeOffRegular />} onClick={() => batchTogglePublished(false)}>{t('posts.unpublishSelected')}</Button>
+            </> : null}
           </div>
           <PostTree
-            nodes={state.index.tree}
+            nodes={filteredTree}
             postsById={postsById}
             onOpen={openPost}
             onDelete={deletePost}
@@ -482,8 +546,27 @@ export function PostsPage() {
             deletingRelativeId={state.deletingRelativeId}
             togglingRelativeId={state.togglingRelativeId}
           />
+          {visiblePosts.length === 0 ? <Text>{t('posts.noResults')}</Text> : null}
         </section>
       )}
+      <Dialog open={Boolean(state.confirmBatchAction)} modalType="modal" onOpenChange={(_, data) => !state.batchAction && !data.open && setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: undefined } : current)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{state.confirmBatchAction === 'delete' ? t('posts.confirmBatchDeleteTitle') : state.confirmBatchAction === 'publish' ? t('posts.confirmBatchPublishTitle') : t('posts.confirmBatchUnpublishTitle')}</DialogTitle>
+            <DialogContent>{state.confirmBatchAction === 'delete'
+              ? t('posts.confirmBatchDeleteDescription', { count: state.selectedRelativeIds.length })
+              : state.confirmBatchAction === 'publish'
+                ? t('posts.confirmBatchPublishDescription', { count: state.selectedRelativeIds.length })
+                : t('posts.confirmBatchUnpublishDescription', { count: state.selectedRelativeIds.length })}</DialogContent>
+            <DialogActions className={localStyles.confirmActions}>
+              <Button onClick={() => setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: undefined } : current)}>{t('actions.cancel')}</Button>
+              <Button appearance={state.confirmBatchAction === 'delete' ? 'primary' : 'secondary'} className={state.confirmBatchAction === 'delete' ? localStyles.dangerPrimaryButton : undefined} icon={state.confirmBatchAction === 'delete' ? <DeleteRegular /> : <EyeRegular />} onClick={() => state.confirmBatchAction === 'delete' ? batchDeletePosts() : batchTogglePublished(state.confirmBatchAction === 'publish')}>
+                {state.confirmBatchAction === 'delete' ? t('posts.deleteSelected') : state.confirmBatchAction === 'publish' ? t('posts.publishSelected') : t('posts.unpublishSelected')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
     </section>
   )
 }
@@ -539,18 +622,20 @@ function DeletePostPopover({ disabled, busy, onConfirm }: { disabled?: boolean; 
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   return (
-    <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-      <PopoverTrigger disableButtonEnhancement>
-        <Button appearance="primary" className={styles.dangerPrimaryButton} icon={busy ? <Spinner size="tiny" /> : <DeleteRegular />} disabled={disabled}>{t('actions.delete')}</Button>
-      </PopoverTrigger>
-      <PopoverSurface className={styles.popoverSurface}>
-        <Text weight="semibold">{t('posts.confirmDeleteTitle')}</Text>
-        <Text>{t('posts.confirmDeleteDescription')}</Text>
-        <div className={styles.confirmActions}>
-          <Button onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
-          <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} onClick={() => { setOpen(false); onConfirm() }}>{t('actions.delete')}</Button>
-        </div>
-      </PopoverSurface>
-    </Popover>
+    <>
+      <Button appearance="subtle" icon={busy ? <Spinner size="tiny" /> : <DeleteRegular />} disabled={disabled} aria-label={t('actions.delete')} title={t('actions.delete')} onClick={() => setOpen(true)} />
+      <Dialog open={open} modalType="modal" onOpenChange={(_, data) => !disabled && setOpen(data.open)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t('posts.confirmDeleteTitle')}</DialogTitle>
+            <DialogContent>{t('posts.confirmDeleteDescription')}</DialogContent>
+            <DialogActions className={styles.confirmActions}>
+              <Button onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
+              <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} onClick={() => { setOpen(false); onConfirm() }}>{t('actions.delete')}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
   )
 }

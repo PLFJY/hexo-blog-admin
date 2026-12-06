@@ -55,21 +55,26 @@ export type CustomizeFileResponse = {
 
 export type CustomizeSaveResponse = {
   commitSha: string
+  sha?: string
+  fileShas?: Record<string, string | null>
 }
 
 export type CustomizePanelResponse<T = unknown> = {
   panel: CustomizePanelDescriptor
   data: T
+  fileShas: Record<string, string | null>
 }
 
 export type CustomizeFileSaveRequest = {
   id: string
   content: string
+  expectedSha: string | null
 }
 
 export type CustomizePanelSaveRequest<T = unknown> = {
   id: string
   data: T
+  expectedFileShas: Record<string, string | null>
 }
 
 export type MarkdownPageData = {

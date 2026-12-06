@@ -153,13 +153,17 @@ export async function handleSaveCustomizeFile(env: WorkerEnv, request: Request):
   const runtime = await getRuntime(env)
   const descriptor = runtime.descriptors.files.find((file) => file.id === body.id)
   if (!descriptor) return json({ error: 'NOT_FOUND', message: 'Editable file not found' }, { status: 404 })
+  if (body.expectedSha === undefined) return json({ error: 'CLIENT_UPDATE_REQUIRED', code: 'CLIENT_UPDATE_REQUIRED', message: 'Reload this settings page before saving so the file version can be checked.' }, { status: 409 })
+  const currentFile = await getGitHubFileOptional(env, descriptor.path)
+  if ((currentFile.sha ?? null) !== body.expectedSha) return json({ error: 'CONFLICT', code: 'CONFIG_FILE_CHANGED', message: 'This configuration file changed on GitHub. Reload it before saving.' }, { status: 409 })
   const config = requireConfig(env)
   const commit = await createBatchCommit(env, {
     branch: config.GITHUB_BRANCH,
     message: `Customize ${descriptor.path}`,
     files: [{ path: descriptor.path, encoding: 'utf-8', content: body.content }],
+    expectedFiles: { [descriptor.path]: body.expectedSha },
   })
-  const response: CustomizeSaveResponse = { commitSha: commit.commitSha }
+  const response: CustomizeSaveResponse = { commitSha: commit.commitSha, sha: commit.fileShas[descriptor.path] }
   return json(response)
 }
 
@@ -175,7 +179,11 @@ export async function handleCustomizePanel(env: WorkerEnv, request: Request): Pr
   const dependentDescriptors = runtime.descriptors.files.filter((file) => panel.fileIds.includes(file.id))
   const files = await readDescriptorFiles(env, dependentDescriptors)
   const data = adapter.readPanel(panel.id, { ...runtime.context, files })
-  const response: CustomizePanelResponse = { panel, data }
+  const response: CustomizePanelResponse = {
+    panel,
+    data,
+    fileShas: Object.fromEntries(dependentDescriptors.map((file) => [file.id, files[file.id]?.sha ?? null])),
+  }
   return json(response)
 }
 
@@ -183,6 +191,9 @@ export async function handleSaveCustomizePanel(env: WorkerEnv, request: Request)
   if (request.method !== 'PUT') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
   const body = await request.json() as CustomizePanelSaveRequest
   if (!body.id) return json({ error: 'BAD_REQUEST', message: 'id is required' }, { status: 400 })
+  if (!body.expectedFileShas || typeof body.expectedFileShas !== 'object' || Array.isArray(body.expectedFileShas)) {
+    return json({ error: 'CLIENT_UPDATE_REQUIRED', code: 'CLIENT_UPDATE_REQUIRED', message: 'Reload this settings panel before saving so configuration file versions can be checked.' }, { status: 409 })
+  }
   const runtime = await getRuntime(env)
   const panel = runtime.descriptors.panels.find((item) => item.id === body.id)
   if (!panel) return json({ error: 'NOT_FOUND', message: 'Customize panel not found' }, { status: 404 })
@@ -190,6 +201,12 @@ export async function handleSaveCustomizePanel(env: WorkerEnv, request: Request)
   if (!adapter) return json({ error: 'NOT_FOUND', message: 'Customize adapter not enabled' }, { status: 404 })
   const dependentDescriptors = runtime.descriptors.files.filter((file) => panel.fileIds.includes(file.id))
   const files = await readDescriptorFiles(env, dependentDescriptors)
+  const missingVersion = dependentDescriptors.some((file) => !Object.hasOwn(body.expectedFileShas, file.id))
+  if (missingVersion) return json({ error: 'CLIENT_UPDATE_REQUIRED', code: 'CLIENT_UPDATE_REQUIRED', message: 'Reload this settings panel before saving so configuration file versions can be checked.' }, { status: 409 })
+  const changedFiles = dependentDescriptors.filter((file) => (files[file.id]?.sha ?? null) !== body.expectedFileShas[file.id])
+  if (changedFiles.length) {
+    return json({ error: 'CONFLICT', code: 'CONFIG_FILE_CHANGED', changedFiles: changedFiles.map((file) => file.id), message: 'One or more configuration files changed on GitHub. Reload the panel before saving.' }, { status: 409 })
+  }
   const result = adapter.writePanel(panel.id, { ...runtime.context, files, data: body.data })
   const fileMap = new Map(runtime.descriptors.files.map((file) => [file.id, file]))
   const commitFiles = result.files.map((file) => {
@@ -207,7 +224,19 @@ export async function handleSaveCustomizePanel(env: WorkerEnv, request: Request)
     branch: config.GITHUB_BRANCH,
     message: `Customize ${panel.title}`,
     files: commitFiles,
+    expectedFiles: Object.fromEntries(commitFiles.map((file) => {
+      const descriptor = dependentDescriptors.find((item) => item.path === file.path)
+      return [file.path, descriptor ? body.expectedFileShas[descriptor.id] : null]
+    })),
   })
-  const response: CustomizeSaveResponse = { commitSha: commit.commitSha }
+  const fileShas: Record<string, string | null> = {}
+  for (const file of commitFiles) {
+    const descriptor = dependentDescriptors.find((item) => item.path === file.path)
+    if (descriptor) fileShas[descriptor.id] = commit.fileShas[file.path] ?? null
+  }
+  const response: CustomizeSaveResponse = {
+    commitSha: commit.commitSha,
+    fileShas,
+  }
   return json(response)
 }

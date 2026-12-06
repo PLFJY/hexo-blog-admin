@@ -3,6 +3,7 @@ import {
   NavDrawerBody,
   NavDrawerHeader,
   NavItem,
+  Tooltip,
   Button,
   Title2,
   makeStyles,
@@ -18,9 +19,10 @@ import {
   PaintBrushRegular,
   SettingsRegular,
   TextBulletListSquareRegular,
+  CodeRegular,
 } from '@fluentui/react-icons'
 import { useTranslation } from 'react-i18next'
-import { useLocation, useNavigate } from 'react-router'
+import { useMatches, useNavigate } from 'react-router'
 
 const useStyles = makeStyles({
   drawer: {
@@ -33,10 +35,10 @@ const useStyles = makeStyles({
     overflowX: 'hidden',
   },
   inlineDrawer: {
-    height: 'calc(100vh - 64px)',
+    height: '100%',
   },
   overlayDrawer: {
-    height: '100vh',
+    height: '100dvh',
   },
   header: {
     padding: `${tokens.spacingVerticalL} ${tokens.spacingHorizontalL}`,
@@ -50,6 +52,17 @@ const useStyles = makeStyles({
     ':active': {
       transform: 'scale(0.95)',
     },
+  },
+  visuallyHidden: {
+    position: 'absolute',
+    width: '1px',
+    height: '1px',
+    padding: 0,
+    margin: '-1px',
+    overflow: 'hidden',
+    clip: 'rect(0, 0, 0, 0)',
+    whiteSpace: 'nowrap',
+    border: 0,
   },
 })
 
@@ -66,40 +79,31 @@ const navItems = [
   { value: 'posts', path: '/posts', icon: <DocumentBulletListRegular />, labelKey: 'nav.posts' },
   { value: 'drafts', path: '/drafts', icon: <TextBulletListSquareRegular />, labelKey: 'nav.drafts' },
   { value: 'cache', path: '/cache', icon: <ImageRegular />, labelKey: 'nav.cache' },
-  { value: 'hexo-settings', path: '/hexo-settings', icon: <SettingsRegular />, labelKey: 'nav.hexoSettings' },
+  { value: 'hexo-settings', path: '/hexo-settings', icon: <CodeRegular />, labelKey: 'nav.hexoSettings' },
   { value: 'theme-settings', path: '/theme-settings', icon: <PaintBrushRegular />, labelKey: 'nav.themeSettings' },
   { value: 'settings', path: '/settings', icon: <SettingsRegular />, labelKey: 'nav.settings' },
 ] as const
 
-const selectedValue = (pathname: string) => {
-  if (pathname.startsWith('/posts')) return 'posts'
-  if (pathname.startsWith('/drafts')) return 'drafts'
-  if (pathname.startsWith('/cache')) return 'cache'
-  if (pathname.startsWith('/hexo-settings')) return 'hexo-settings'
-  if (pathname.startsWith('/theme-settings')) return 'theme-settings'
-  if (pathname.startsWith('/customize')) return 'hexo-settings'
-  if (pathname.startsWith('/settings')) return 'settings'
-  return 'dashboard'
-}
-
 export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange }: AppNavProps) {
   const styles = useStyles()
-  const location = useLocation()
+  const matches = useMatches()
   const navigate = useNavigate()
   const { t } = useTranslation()
+  const navigation = [...matches].reverse().map((match) => (match.handle as { navigation?: string } | null)?.navigation)
+    .find((value) => navItems.some((item) => item.value === value)) ?? 'dashboard'
 
   return (
     <NavDrawer
       className={mergeClasses(styles.drawer, type === 'inline' ? styles.inlineDrawer : styles.overlayDrawer)}
       type={type}
       open={type === 'inline' ? true : open}
-      selectedValue={selectedValue(location.pathname)}
+      selectedValue={navigation}
       style={type === 'inline' && collapsed ? { width: '72px' } : undefined}
       onOpenChange={(_, data: { open: boolean }) => onOpenChange?.(data.open)}
     >
       {type === 'overlay' && (
         <NavDrawerHeader className={styles.header}>
-          <Title2>Hexo Admin</Title2>
+          <Title2>{t('app.name')}</Title2>
         </NavDrawerHeader>
       )}
       <NavDrawerBody>
@@ -113,17 +117,19 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
           />
         ) : null}
         {navItems.map((item) => (
-          <NavItem
-            key={item.value}
-            icon={item.icon}
-            value={item.value}
-            onClick={() => {
-              navigate(item.path)
-              onOpenChange?.(false)
-            }}
-          >
-            {collapsed && type === 'inline' ? '' : t(item.labelKey)}
-          </NavItem>
+          <Tooltip key={item.value} content={t(item.labelKey)} relationship="label">
+            <NavItem
+              icon={item.icon}
+              value={item.value}
+              aria-label={t(item.labelKey)}
+              onClick={() => {
+                navigate(item.path)
+                onOpenChange?.(false)
+              }}
+            >
+              <span className={collapsed && type === 'inline' ? styles.visuallyHidden : undefined}>{t(item.labelKey)}</span>
+            </NavItem>
+          </Tooltip>
         ))}
       </NavDrawerBody>
     </NavDrawer>

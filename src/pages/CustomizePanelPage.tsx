@@ -301,7 +301,7 @@ type PageTemplatesData = {
 
 type State =
   | { status: 'loading' }
-  | { status: 'ready'; panel: CustomizePanelResponse; data: unknown; saving?: boolean; message?: string }
+  | { status: 'ready'; panel: CustomizePanelResponse; data: unknown; serverData: unknown; saving?: boolean; message?: string }
   | { status: 'error'; message: string }
 
 export function CustomizePanelPage() {
@@ -319,7 +319,7 @@ export function CustomizePanelPage() {
     }
     setState({ status: 'loading' })
     void getJson<CustomizePanelResponse>(`/customize/panel?id=${encodeURIComponent(panelId)}`)
-      .then((panel) => setState({ status: 'ready', panel, data: panel.data }))
+      .then((panel) => setState({ status: 'ready', panel, data: panel.data, serverData: panel.data }))
       .catch((error: unknown) => setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' }))
   }
 
@@ -335,7 +335,7 @@ export function CustomizePanelPage() {
     }
     void getJson<CustomizePanelResponse>(`/customize/panel?id=${encodeURIComponent(panelId)}`)
       .then((panel) => {
-        if (active) setState({ status: 'ready', panel, data: panel.data })
+        if (active) setState({ status: 'ready', panel, data: panel.data, serverData: panel.data })
       })
       .catch((error: unknown) => {
         if (active) setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
@@ -348,21 +348,25 @@ export function CustomizePanelPage() {
   if (state.status === 'loading') return <LoadingState />
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
-  const updateData = (data: unknown) => setState({ ...state, data })
+  const updateData = (data: unknown) => setState((current) => current.status === 'ready' ? { ...current, data } : current)
   const save = () => {
-    setState({ ...state, saving: true, message: undefined })
+    const submittedData = state.data
+    setState((current) => current.status === 'ready' ? { ...current, saving: true, message: undefined } : current)
     void sendJson<CustomizeSaveResponse>('/customize/panel', 'PUT', {
       id: state.panel.panel.id,
-      data: state.data,
+      data: submittedData,
+      expectedFileShas: state.panel.fileShas,
     })
       .then((response) => {
-        setState({
-          ...state,
+        setState((current) => current.status === 'ready' ? {
+          ...current,
+          panel: { ...current.panel, fileShas: { ...current.panel.fileShas, ...response.fileShas } },
+          serverData: submittedData,
           saving: false,
           message: t('customize.savedWithCommit', { commitSha: response.commitSha }),
-        })
+        } : current)
       })
-      .catch((error: unknown) => setState({ ...state, saving: false, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, saving: false, message: error instanceof Error ? error.message : 'Unknown error' } : current))
   }
 
   return (
@@ -383,6 +387,7 @@ export function CustomizePanelPage() {
         </section>
       ) : null}
       <section className={styles.card}>
+        {JSON.stringify(state.data) !== JSON.stringify(state.serverData) ? <Text role="status">{t('customize.unsavedChanges')}</Text> : null}
         <div className={styles.row}>
           <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={state.saving}>
             {state.saving ? t('actions.saving') : t('actions.save')}

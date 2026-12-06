@@ -48,6 +48,9 @@ const schemaStatements = [
     status TEXT NOT NULL DEFAULT 'pending',
     commit_sha TEXT,
     markdown_sha TEXT,
+    staged_draft_generation_id TEXT,
+    staged_draft_revision INTEGER,
+    staged_asset_snapshot TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
@@ -92,6 +95,9 @@ export async function ensureD1Schema(env: WorkerEnv): Promise<void> {
       await ensureColumn(env, 'drafts', 'publish_token', 'publish_token TEXT')
       await ensureColumn(env, 'drafts', 'publish_started_at', 'publish_started_at TEXT')
       await ensureColumn(env, 'publish_operations', 'markdown_sha', 'markdown_sha TEXT')
+      await ensureColumn(env, 'publish_operations', 'staged_draft_generation_id', 'staged_draft_generation_id TEXT')
+      await ensureColumn(env, 'publish_operations', 'staged_draft_revision', 'staged_draft_revision INTEGER')
+      await ensureColumn(env, 'publish_operations', 'staged_asset_snapshot', 'staged_asset_snapshot TEXT')
       await database.prepare('CREATE INDEX IF NOT EXISTS idx_drafts_source_relative_id ON drafts(source_relative_id)').run()
     })
     .then(() => undefined)

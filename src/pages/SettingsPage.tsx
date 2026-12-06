@@ -1,6 +1,6 @@
-import { Button, Body1, Field, Input, Popover, PopoverSurface, PopoverTrigger, Switch, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
+import { Button, Body1, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Divider, Field, Input, Switch, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowClockwiseRegular, DeleteRegular } from '@fluentui/react-icons'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { ErrorState } from '../components/ErrorState'
@@ -10,7 +10,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { ApiError, getJson, sendJson } from '../lib/apiClient'
 import { readDraftCloudAutoSaveEnabled, subscribeDraftCloudAutoSavePreference, writeDraftCloudAutoSaveEnabled } from '../lib/draftAutoSavePreference'
 import type { AdminUiSettingsResponse, GitHubRepoStatus, SetupIncompleteError, SetupStatus, UpdateAdminUiSettingsRequest } from '../shared/apiTypes'
-import type { AuthUser, CreateUserRequest } from '../shared/authTypes'
+import type { AuthStatusResponse, AuthUser, CreateUserRequest } from '../shared/authTypes'
 import { usePageStyles } from './pageStyles'
 
 const useSettingsStyles = makeStyles({
@@ -27,16 +27,38 @@ const useSettingsStyles = makeStyles({
       borderLeftColor: tokens.colorNeutralStrokeDisabled,
     },
   },
-  confirmSurface: { display: 'grid', gap: tokens.spacingVerticalM, width: '300px' },
-  confirmActions: { display: 'flex', justifyContent: 'flex-end', gap: tokens.spacingHorizontalS },
+  confirmSurface: { display: 'grid', gap: tokens.spacingVerticalM, width: 'min(360px, calc(100vw - 32px))' },
+  confirmActions: { display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: tokens.spacingHorizontalS },
   formActions: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS, alignItems: 'center' },
-  userForm: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS, alignItems: 'flex-end' },
+  userForm: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: tokens.spacingHorizontalS, alignItems: 'end' },
+  userList: { display: 'grid', gap: tokens.spacingVerticalS, margin: 0, padding: 0, listStyleType: 'none' },
+  userRow: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) auto auto',
+    gap: tokens.spacingHorizontalM,
+    alignItems: 'center',
+    paddingBlock: tokens.spacingVerticalS,
+    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    '@media (max-width: 540px)': { gridTemplateColumns: 'minmax(0, 1fr) auto', '& > :first-child': { gridColumn: '1 / -1' } },
+  },
   statusText: { color: tokens.colorNeutralForeground3 },
+  headerAction: { justifySelf: 'start', '@media (max-width: 480px)': { width: '100%' } },
 })
+
+type UserOperation = { type: 'create' } | { type: 'delete'; username: string }
 
 type SettingsState =
   | { status: 'loading' }
-  | { status: 'ready'; setup: SetupStatus; github: GitHubRepoStatus | SetupIncompleteError; users: AuthUser[]; uiSettings: AdminUiSettingsResponse }
+  | {
+      status: 'ready'
+      setup: SetupStatus
+      github: GitHubRepoStatus | SetupIncompleteError
+      users: AuthUser[]
+      uiSettings: AdminUiSettingsResponse
+      currentUsername?: string
+      userOperation?: UserOperation
+      userError?: string
+    }
   | { status: 'error'; message: string }
 
 const githubFallback = (error: unknown): GitHubRepoStatus | SetupIncompleteError => {
@@ -52,26 +74,46 @@ const githubFallback = (error: unknown): GitHubRepoStatus | SetupIncompleteError
 
 export function SettingsPage() {
   const styles = usePageStyles()
+  const localStyles = useSettingsStyles()
   const { t } = useTranslation()
   const { setAssetPublicUrlDebug, setBackgroundUrl } = useAdminBackground()
   const [state, setState] = useState<SettingsState>({ status: 'loading' })
+  const loadRequestRef = useRef(0)
+  const userOperationRef = useRef<UserOperation | undefined>(undefined)
+  const userMutationVersionRef = useRef(0)
+  const usersRef = useRef<AuthUser[]>([])
 
   const load = () => {
+    const requestId = ++loadRequestRef.current
+    const userMutationVersion = userMutationVersionRef.current
     setState({ status: 'loading' })
     void Promise.all([
       getJson<SetupStatus>('/setup/status'),
       getJson<GitHubRepoStatus>('/github/repo').catch(githubFallback),
       getJson<{ users: AuthUser[] }>('/users'),
       getJson<AdminUiSettingsResponse>('/settings/ui'),
+      getJson<AuthStatusResponse>('/auth/status'),
     ])
-      .then(([setup, github, users, uiSettings]) => setState({ status: 'ready', setup, github, users: users.users, uiSettings }))
+      .then(([setup, github, users, uiSettings, auth]) => {
+        if (loadRequestRef.current !== requestId) return
+        if (userMutationVersionRef.current === userMutationVersion && !userOperationRef.current) usersRef.current = users.users
+        setState((current) => ({
+          status: 'ready', setup, github,
+          users: userMutationVersionRef.current === userMutationVersion && !userOperationRef.current ? users.users : usersRef.current,
+          uiSettings, currentUsername: auth.user?.username,
+          ...(userOperationRef.current ? { userOperation: userOperationRef.current } : current.status === 'ready' && current.userOperation ? { userOperation: current.userOperation } : {}),
+          ...(current.status === 'ready' && current.userError ? { userError: current.userError } : {}),
+        }))
+      })
       .catch((error: unknown) => {
+        if (loadRequestRef.current !== requestId) return
         setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
       })
   }
 
   useEffect(() => {
     queueMicrotask(load)
+    return () => { loadRequestRef.current += 1 }
   }, [])
 
   if (state.status === 'loading') return <LoadingState />
@@ -79,21 +121,58 @@ export function SettingsPage() {
 
   const github = state.github
   const githubConnected = 'connected' in github && github.connected
-  const createUser = (request: CreateUserRequest) => {
-    void sendJson<AuthUser>('/users', 'POST', request).then((user) =>
-      setState({ ...state, users: [...state.users, user] }),
-    )
+  const createUser = async (request: CreateUserRequest) => {
+    if (userOperationRef.current) throw new Error('A user operation is already in progress')
+    const operation: UserOperation = { type: 'create' }
+    userOperationRef.current = operation
+    userMutationVersionRef.current += 1
+    setState((current) => current.status === 'ready' ? { ...current, userOperation: operation, userError: undefined } : current)
+    try {
+      const user = await sendJson<AuthUser>('/users', 'POST', request)
+      if (!usersRef.current.some((item) => item.username === user.username)) usersRef.current = [...usersRef.current, user]
+      userMutationVersionRef.current += 1
+      setState((current) => current.status === 'ready' && !current.users.some((item) => item.username === user.username)
+        ? { ...current, users: [...current.users, user], userError: undefined }
+        : current)
+      return user
+    } catch (error) {
+      setState((current) => current.status === 'ready'
+        ? { ...current, userError: error instanceof Error ? error.message : 'Unknown error' }
+        : current)
+      throw error
+    } finally {
+      userOperationRef.current = undefined
+      setState((current) => current.status === 'ready' ? { ...current, userOperation: undefined } : current)
+    }
   }
-  const deleteUser = (username: string) => {
-    void sendJson<{ deleted: boolean }>(`/users/${encodeURIComponent(username)}`, 'DELETE').then(() =>
-      setState({ ...state, users: state.users.filter((user) => user.username !== username) }),
-    )
+  const deleteUser = async (username: string) => {
+    if (userOperationRef.current) throw new Error('A user operation is already in progress')
+    const operation: UserOperation = { type: 'delete', username }
+    userOperationRef.current = operation
+    userMutationVersionRef.current += 1
+    setState((current) => current.status === 'ready' ? { ...current, userOperation: operation, userError: undefined } : current)
+    try {
+      await sendJson<{ deleted: boolean }>(`/users/${encodeURIComponent(username)}`, 'DELETE')
+      usersRef.current = usersRef.current.filter((user) => user.username !== username)
+      userMutationVersionRef.current += 1
+      setState((current) => current.status === 'ready'
+        ? { ...current, users: current.users.filter((user) => user.username !== username), userError: undefined }
+        : current)
+    } catch (error) {
+      setState((current) => current.status === 'ready'
+        ? { ...current, userError: error instanceof Error ? error.message : 'Unknown error' }
+        : current)
+      throw error
+    } finally {
+      userOperationRef.current = undefined
+      setState((current) => current.status === 'ready' ? { ...current, userOperation: undefined } : current)
+    }
   }
   const updateUiSettings = (request: UpdateAdminUiSettingsRequest) =>
     sendJson<AdminUiSettingsResponse>('/settings/ui', 'PUT', request).then((uiSettings) => {
       setBackgroundUrl(uiSettings.backgroundUrl)
       setAssetPublicUrlDebug(uiSettings.assetPublicUrlDebug)
-      setState({ ...state, uiSettings })
+      setState((current) => current.status === 'ready' ? { ...current, uiSettings } : current)
       return uiSettings
     })
 
@@ -102,39 +181,52 @@ export function SettingsPage() {
       <header className={styles.header}>
         <Title1>{t('settings.title')}</Title1>
         <Body1>{t('settings.description')}</Body1>
-        <Button appearance="secondary" icon={<ArrowClockwiseRegular />} onClick={load}>
+        <Button className={localStyles.headerAction} appearance="secondary" icon={<ArrowClockwiseRegular />} onClick={load}>
           {t('actions.refresh')}
         </Button>
       </header>
       <section className={styles.card}>
-        <Title3>{t('settings.setupStatus')}</Title3>
-        <StatusBadge status={state.setup.configured ? 'success' : 'danger'}>
-          {state.setup.configured ? t('setup.configured') : t('setup.incomplete')}
-        </StatusBadge>
-        <Text>{t('setup.missing')}</Text>
-        <ul>
-          {state.setup.missing.map((item) => (
-            <li key={item}>
-              <code>{item}</code>
-            </li>
-          ))}
-        </ul>
-        <pre className={styles.codeBlock}>
-          <code>{JSON.stringify(state.setup.config, null, 2)}</code>
-        </pre>
-      </section>
-      <section className={styles.card}>
-        <Title3>{t('settings.githubStatus')}</Title3>
-        <StatusBadge status={githubConnected ? 'success' : 'danger'}>
-          {githubConnected ? t('settings.connected') : t('settings.failed')}
-        </StatusBadge>
-        <pre className={styles.codeBlock}>
-          <code>{JSON.stringify(github, null, 2)}</code>
-        </pre>
+        <Title3>{t('settings.systemStatus')}</Title3>
+        <div className={styles.row}>
+          <Text weight="semibold">{t('settings.setupStatus')}</Text>
+          <StatusBadge status={state.setup.configured ? 'success' : 'danger'}>
+            {state.setup.configured ? t('setup.configured') : t('setup.incomplete')}
+          </StatusBadge>
+        </div>
+        {state.setup.missing.length > 0 ? (
+          <div>
+            <Text>{t('setup.missing')}</Text>
+            <ul>
+              {state.setup.missing.map((item) => <li key={item}><code>{item}</code></li>)}
+            </ul>
+          </div>
+        ) : null}
+        <details>
+          <summary>{t('settings.setupDetails')}</summary>
+          <pre className={styles.codeBlock}><code>{JSON.stringify(state.setup.config, null, 2)}</code></pre>
+        </details>
+        <Divider />
+        <div className={styles.row}>
+          <Text weight="semibold">{t('settings.githubStatus')}</Text>
+          <StatusBadge status={githubConnected ? 'success' : 'danger'}>
+            {githubConnected ? t('settings.connected') : t('settings.failed')}
+          </StatusBadge>
+        </div>
+        <details>
+          <summary>{t('settings.githubDetails')}</summary>
+          <pre className={styles.codeBlock}><code>{JSON.stringify(github, null, 2)}</code></pre>
+        </details>
       </section>
       <AppearanceSettings uiSettings={state.uiSettings} onUpdate={updateUiSettings} />
       <DraftWritingSettings />
-      <UserManager users={state.users} onCreate={createUser} onDelete={deleteUser} />
+      <UserManager
+        users={state.users}
+        currentUsername={state.currentUsername}
+        operation={state.userOperation}
+        error={state.userError}
+        onCreate={createUser}
+        onDelete={deleteUser}
+      />
     </section>
   )
 }
@@ -178,15 +270,27 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
   const [assetPublicUrlDebug, setAssetPublicUrlDebug] = useState(uiSettings.assetPublicUrlDebug)
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [message, setMessage] = useState('')
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
+  const currentValuesRef = useRef({ backgroundUrl, assetPublicUrlDebug })
 
   const save = () => {
+    const submitted = { backgroundUrl, assetPublicUrlDebug }
+    currentValuesRef.current = submitted
     setStatus('saving')
     setMessage('')
-    void onUpdate({ backgroundUrl, assetPublicUrlDebug })
+    void onUpdate(submitted)
       .then((settings) => {
-        setBackgroundUrl(settings.backgroundUrl)
-        setAssetPublicUrlDebug(settings.assetPublicUrlDebug)
-        setStatus('saved')
+        const editedDuringSave = currentValuesRef.current.backgroundUrl !== submitted.backgroundUrl
+          || currentValuesRef.current.assetPublicUrlDebug !== submitted.assetPublicUrlDebug
+        if (!editedDuringSave) {
+          currentValuesRef.current = { backgroundUrl: settings.backgroundUrl, assetPublicUrlDebug: settings.assetPublicUrlDebug }
+          setBackgroundUrl(settings.backgroundUrl)
+          setAssetPublicUrlDebug(settings.assetPublicUrlDebug)
+          setHasUnsavedChanges(false)
+        } else {
+          setHasUnsavedChanges(true)
+        }
+        setStatus(editedDuringSave ? 'idle' : 'saved')
       })
       .catch((error: unknown) => {
         setStatus('error')
@@ -198,13 +302,23 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
     <section className={styles.card}>
       <Title3>{t('settings.appearanceTitle')}</Title3>
       <Field label={t('settings.backgroundUrlLabel')} hint={t('settings.backgroundUrlHint')}>
-        <Input value={backgroundUrl} placeholder="https://example.com/background.jpg" onChange={(_, data) => setBackgroundUrl(data.value)} />
+        <Input value={backgroundUrl} placeholder="https://example.com/background.jpg" onChange={(_, data) => {
+          const next = { ...currentValuesRef.current, backgroundUrl: data.value }
+          currentValuesRef.current = next
+          setBackgroundUrl(data.value)
+          setHasUnsavedChanges(next.backgroundUrl !== uiSettings.backgroundUrl || next.assetPublicUrlDebug !== uiSettings.assetPublicUrlDebug)
+        }} />
       </Field>
       <Field label={t('settings.assetPublicUrlDebugLabel')}>
         <Switch
           checked={assetPublicUrlDebug}
           label={assetPublicUrlDebug ? t('actions.enabled') : t('actions.disabled')}
-          onChange={(_, data) => setAssetPublicUrlDebug(data.checked)}
+          onChange={(_, data) => {
+            const next = { ...currentValuesRef.current, assetPublicUrlDebug: data.checked }
+            currentValuesRef.current = next
+            setAssetPublicUrlDebug(data.checked)
+            setHasUnsavedChanges(next.backgroundUrl !== uiSettings.backgroundUrl || next.assetPublicUrlDebug !== uiSettings.assetPublicUrlDebug)
+          }}
         />
       </Field>
       <div className={localStyles.formActions}>
@@ -214,7 +328,10 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
         <Button
           appearance="secondary"
           onClick={() => {
+            const next = { ...currentValuesRef.current, backgroundUrl: '' }
+            currentValuesRef.current = next
             setBackgroundUrl('')
+            setHasUnsavedChanges(next.backgroundUrl !== uiSettings.backgroundUrl || next.assetPublicUrlDebug !== uiSettings.assetPublicUrlDebug)
             setStatus('idle')
             setMessage('')
           }}
@@ -222,6 +339,7 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
           {t('actions.clear')}
         </Button>
         {status === 'saved' && <Text className={localStyles.statusText}>{t('settings.saved')}</Text>}
+        {hasUnsavedChanges ? <Text className={localStyles.statusText}>{t('settings.unsavedChanges')}</Text> : null}
         {status === 'error' && <Text className={localStyles.statusText}>{message}</Text>}
       </div>
     </section>
@@ -230,11 +348,14 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
 
 type UserManagerProps = {
   users: AuthUser[]
-  onCreate: (request: CreateUserRequest) => void
-  onDelete: (username: string) => void
+  currentUsername?: string
+  operation?: { type: 'create' } | { type: 'delete'; username: string }
+  error?: string
+  onCreate: (request: CreateUserRequest) => Promise<AuthUser>
+  onDelete: (username: string) => Promise<void>
 }
 
-function UserManager({ users, onCreate, onDelete }: UserManagerProps) {
+function UserManager({ users, currentUsername, operation, error, onCreate, onDelete }: UserManagerProps) {
   const styles = usePageStyles()
   const localStyles = useSettingsStyles()
   const { t } = useTranslation()
@@ -253,22 +374,30 @@ function UserManager({ users, onCreate, onDelete }: UserManagerProps) {
         </Field>
         <Button
           appearance="primary"
+          disabled={Boolean(operation) || !username.trim() || !password}
           onClick={() => {
-            onCreate({ username, password })
-            setUsername('')
-            setPassword('')
+            void onCreate({ username, password }).then(() => {
+              setUsername('')
+              setPassword('')
+            }).catch(() => undefined)
           }}
         >
-          {t('auth.newUser')}
+          {operation?.type === 'create' ? t('actions.saving') : t('auth.newUser')}
         </Button>
       </div>
-      <ul>
+      {error ? <Text role="alert">{error}</Text> : null}
+      <ul className={localStyles.userList}>
         {users.map((user) => (
-          <li key={user.username} style={{margin: '10px 0 0 0'}}>
-            <div className={styles.row}>
+          <li key={user.username}>
+            <div className={localStyles.userRow}>
               <Text>{user.username}</Text>
-              <Text>{user.builtIn ? t('auth.builtInAdmin') : user.role}</Text>
-              <DeleteUserPopover disabled={user.builtIn} username={user.username} onConfirm={() => onDelete(user.username)} />
+              <Text>{user.username === currentUsername ? t('auth.currentUser') : user.builtIn ? t('auth.builtInAdmin') : user.role}</Text>
+              <DeleteUserDialog
+                disabled={user.builtIn || user.username === currentUsername || Boolean(operation)}
+                pending={operation?.type === 'delete' && operation.username === user.username}
+                username={user.username}
+                onConfirm={() => onDelete(user.username)}
+              />
             </div>
           </li>
         ))}
@@ -277,25 +406,29 @@ function UserManager({ users, onCreate, onDelete }: UserManagerProps) {
   )
 }
 
-function DeleteUserPopover({ username, disabled, onConfirm }: { username: string; disabled?: boolean; onConfirm: () => void }) {
+function DeleteUserDialog({ username, disabled, pending, onConfirm }: { username: string; disabled?: boolean; pending?: boolean; onConfirm: () => Promise<void> }) {
   const styles = useSettingsStyles()
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   return (
-    <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-      <PopoverTrigger disableButtonEnhancement>
+    <Dialog open={open} onOpenChange={(_, data) => setOpen(data.open)}>
+      <DialogTrigger disableButtonEnhancement>
         <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={disabled}>
           {t('auth.deleteUser')}
         </Button>
-      </PopoverTrigger>
-      <PopoverSurface className={styles.confirmSurface}>
-        <Text weight="semibold">{t('auth.confirmDeleteUserTitle')}</Text>
-        <Text>{t('auth.confirmDeleteUserDescription', { username })}</Text>
-        <div className={styles.confirmActions}>
-          <Button onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
-          <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} onClick={() => { setOpen(false); onConfirm() }}>{t('actions.delete')}</Button>
-        </div>
-      </PopoverSurface>
-    </Popover>
+      </DialogTrigger>
+      <DialogSurface className={styles.confirmSurface}>
+        <DialogBody>
+          <DialogTitle>{t('auth.confirmDeleteUserTitle')}</DialogTitle>
+          <DialogContent>{t('auth.confirmDeleteUserDescription', { username })}</DialogContent>
+          <DialogActions className={styles.confirmActions}>
+            <Button disabled={pending} onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
+            <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={pending} onClick={() => {
+              void onConfirm().then(() => setOpen(false)).catch(() => undefined)
+            }}>{pending ? t('actions.deleting') : t('actions.delete')}</Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
   )
 }

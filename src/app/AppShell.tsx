@@ -1,5 +1,5 @@
 import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet, useLocation, useMatches } from 'react-router'
 import { AppHeader } from './AppHeader'
 import { AppNav } from './AppNav'
@@ -31,8 +31,8 @@ const useStyles = makeStyles({
     '@media (max-width: 720px)': {
       display: 'flex',
       flexDirection: 'column',
-      height: 'auto',
-      overflowY: 'auto',
+      height: 0,
+      overflow: 'hidden',
     },
   },
   workspaceBody: {
@@ -59,7 +59,9 @@ const useStyles = makeStyles({
     '@media (max-width: 720px)': {
       padding: tokens.spacingHorizontalM,
       overflowX: 'hidden',
-      paddingBottom: '80px',
+      overflowY: 'auto',
+      minHeight: 0,
+      height: '100%',
     },
   },
   workspaceMain: {
@@ -104,7 +106,12 @@ export function AppShell() {
   const matches = useMatches()
   const editorWorkspace = matches.some((match) => (match.handle as { layout?: string } | null)?.layout === 'editor-workspace')
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [navCollapsed, setNavCollapsed] = useState(false)
+  const [navCollapsed, setNavCollapsed] = useState(() => {
+    try { return window.localStorage.getItem('admin-nav-collapsed') === 'true' } catch { return false }
+  })
+  useEffect(() => {
+    try { window.localStorage.setItem('admin-nav-collapsed', String(navCollapsed)) } catch { /* storage is optional */ }
+  }, [navCollapsed])
   const [focusModeState, setFocusModeState] = useState({ pathname: location.pathname, enabled: false })
   const focusMode = focusModeState.pathname === location.pathname && focusModeState.enabled
   const setFocusMode = (enabled: boolean) => setFocusModeState({ pathname: location.pathname, enabled })

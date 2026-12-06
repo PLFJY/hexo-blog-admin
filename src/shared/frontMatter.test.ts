@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseDocument } from 'yaml'
 import { ensureFrontMatterDate, extractFrontMatterTitle, matchesMarkdownAfterDateNormalization, readFrontMatterBoolean, readFrontMatterProperties, setFrontMatterBoolean, setFrontMatterProperty, stripFrontMatter } from './frontMatter'
 
 describe('front matter helpers', () => {
@@ -80,5 +81,31 @@ describe('front matter helpers', () => {
       .toBe('---\r\ntitle: Example\r\n---\r\n\r\nBody\r\n')
     const source = '---\ntitle: Example\ntags: [one]\nunknown: preserved\n---\nBody'
     expect(setFrontMatterProperty(source, 'title', undefined)).toBe('---\ntags: [one]\nunknown: preserved\n---\nBody')
+  })
+
+  it('keeps ambiguous string values as strings and validates the resulting YAML', () => {
+    for (const value of ['true', 'false', 'null', '123']) {
+      const updated = setFrontMatterProperty('---\ntitle: old\n---\nBody', 'title', value)!
+      const parsed = parseDocument(updated.slice(updated.indexOf('\n') + 1, updated.indexOf('\n---')))
+      expect(parsed.errors).toHaveLength(0)
+      expect(parsed.get('title')).toBe(value)
+      expect(typeof parsed.get('title')).toBe('string')
+    }
+  })
+
+  it('removes block scalar content while preserving CRLF and adjacent properties', () => {
+    const source = '---\r\ntitle: | # title note\r\n  first line\r\n  second line\r\ntags: [one]\r\n---\r\n\r\nBody\r\n'
+    const updated = setFrontMatterProperty(source, 'title', undefined)
+    expect(updated).toBe('---\r\n# title note\r\ntags: [one]\r\n---\r\n\r\nBody\r\n')
+    expect(parseDocument(updated!.slice(updated!.indexOf('\r\n') + 2, updated!.indexOf('\r\n---'))).errors).toHaveLength(0)
+  })
+
+  it('treats an unclosed Front Matter block as invalid across property helpers', () => {
+    const source = '---\ntitle: Example\nBody without a closing delimiter'
+    expect(readFrontMatterProperties(source).status).toBe('invalid')
+    expect(setFrontMatterProperty(source, 'title', 'Changed')).toBeUndefined()
+    expect(setFrontMatterBoolean(source, 'published', true)).toBe(source)
+    expect(ensureFrontMatterDate(source, '2026-12-04T00:00:00.000Z')).toBe(source)
+    expect(stripFrontMatter(source)).toBe(source)
   })
 })

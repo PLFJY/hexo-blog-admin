@@ -1,4 +1,4 @@
-import { Button, Text, Title3, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
+import { Button, Text, Title3, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { ArrowExitRegular, NavigationRegular } from '@fluentui/react-icons'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -32,9 +32,6 @@ const useStyles = makeStyles({
     flexGrow: 1,
     minWidth: 0,
   },
-  subtitle: {
-    color: tokens.colorNeutralForeground3,
-  },
 })
 
 type AppHeaderProps = {
@@ -60,23 +57,24 @@ export function AppHeader({ onOpenMenu, className }: AppHeaderProps) {
 
   return (
     <header className={mergeClasses(styles.root, className)}>
-      <Button
-        appearance="subtle"
-        aria-label={t('actions.menu')}
-        className={styles.menuButton}
-        icon={<NavigationRegular />}
-        onClick={onOpenMenu}
-      />
+      <Tooltip content={t('actions.menu')} relationship="label">
+        <Button
+          appearance="subtle"
+          aria-label={t('actions.menu')}
+          className={styles.menuButton}
+          icon={<NavigationRegular />}
+          onClick={onOpenMenu}
+        />
+      </Tooltip>
       <div className={styles.titleBlock}>
         <Title3 truncate>{t('app.name')}</Title3>
-        <Text className={styles.subtitle} size={200} truncate>
-          {t('app.subtitle')}
-        </Text>
       </div>
       {recoveryFailed ? <Text role="status">{t('conflict.recoverySaveFailed')}</Text> : null}
       <ThemeSwitcher />
       <LanguageSwitcher />
-      <Button appearance="subtle" aria-label={t('actions.logout')} icon={<ArrowExitRegular />} onClick={logout} />
+      <Tooltip content={t('actions.logout')} relationship="label">
+        <Button appearance="subtle" aria-label={t('actions.logout')} icon={<ArrowExitRegular />} onClick={logout} />
+      </Tooltip>
     </header>
   )
 }

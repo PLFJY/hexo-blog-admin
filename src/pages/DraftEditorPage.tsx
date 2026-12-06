@@ -345,6 +345,7 @@ type State =
       publicConfig?: PublicConfigResponse
       postRelativeIds: string[]
       editRequests?: MarkdownEditRequest[]
+      settledPropertyRequestId?: string
       assetObjectUrls: Record<string, string>
       message?: string
       saving?: boolean
@@ -1629,13 +1630,17 @@ export function DraftEditorPage() {
               <ArticlePropertiesPanel
                 markdown={state.draft.markdown}
                 relativeId={state.draft.relativeId}
+                settledRequestId={state.settledPropertyRequestId}
                 disabled={Boolean(state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight)}
                 onOpenYamlSource={controls.openSourceAtFrontMatter}
                 onApply={(edits, values, changedKeys, relativeId) => {
+                  let requestId: string | undefined
                   if (edits.length) {
+                    requestId = createMarkdownEditRequestId()
+                    const id = requestId
                     setState((current) => current.status === 'ready'
                       ? appendMarkdownEditRequest(current, {
-                          id: createMarkdownEditRequestId(),
+                          id,
                           documentKey: editorDocumentKeyRef.current || draftDocumentKey(current.draft.id, temporaryDraftSessionId),
                           kind: 'replace-front-matter-properties',
                           edits,
@@ -1643,6 +1648,7 @@ export function DraftEditorPage() {
                       : current)
                   }
                   updateDraft({ relativeId, ...(changedKeys.has('title') ? { title: values.title } : {}) })
+                  return requestId
                 }}
               />
             )}
@@ -1661,12 +1667,19 @@ export function DraftEditorPage() {
           if (request?.kind === 'replace-document' && request.source === 'conflict-resolution-cloud' && snapshotScope) {
             deleteEditorSnapshot(snapshotScope)
           }
-          setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
+          setState((current) => {
+            if (current.status !== 'ready') return current
+            const request = current.editRequests?.find((item) => item.id === id)
+            const next = consumeMarkdownEditRequest(current, id)
+            return request?.kind === 'replace-front-matter-properties'
+              ? { ...next, settledPropertyRequestId: id }
+              : next
+          })
         }}
         onEditRejected={(request, currentMarkdown) => {
           if (request.kind === 'replace-front-matter-properties') {
             setState((current) => current.status === 'ready' && current.editRequests?.some((item) => item.id === request.id)
-              ? { ...consumeMarkdownEditRequest(current, request.id), draft: { ...current.draft, markdown: currentMarkdown }, message: t('editor.structuredEditStale') }
+              ? { ...consumeMarkdownEditRequest(current, request.id), draft: { ...current.draft, markdown: currentMarkdown }, settledPropertyRequestId: request.id, message: t('editor.structuredEditStale') }
               : current)
             return
           }

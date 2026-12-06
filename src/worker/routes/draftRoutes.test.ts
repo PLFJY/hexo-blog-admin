@@ -345,6 +345,52 @@ describe('handlePublishPost', () => {
     expect(await getDraft(env, 'notes/direct-publish')).toBeNull()
   })
 
+  it('keeps a later same-name draft out of an earlier publish recovery cleanup', async () => {
+    mocks.getGitHubFile.mockResolvedValue({ content: '# Old', sha: 'source-blob-1' })
+    const markdown = '---\ntitle: Direct\ndate: 2026-01-01\n---\n\n# New'
+    const request = await sourceRequest(markdown, 'source-publish-stable')
+    const first = await handlePublishPost(env, request)
+    expect(first.status).toBe(200)
+    expect(await getDraft(env, 'notes/direct-publish')).toBeNull()
+
+    const laterDraft = await saveDraft(env, { relativeId: 'notes/direct-publish', title: 'Later', markdown: '# Later draft' })
+    const recovered = await handlePublishPost(env, await sourceRequest(markdown, 'source-publish-stable'))
+    const payload = await recovered.json() as { cleanupPending?: boolean }
+
+    expect(payload.cleanupPending).toBe(true)
+    expect(await getDraft(env, laterDraft.id)).toMatchObject({ generationId: laterDraft.generationId, markdown: '# Later draft' })
+  })
+
+  it('explains when a same-path cloud draft prevents direct source publishing', async () => {
+    const draft = await saveDraft(env, { relativeId: 'notes/direct-publish', title: 'Existing', markdown: '# Keep this draft' })
+    const response = await handlePublishPost(env, await sourceRequest('# Direct source'))
+    const payload = await response.json() as { code?: string; message?: string }
+
+    expect(response.status).toBe(409)
+    expect(payload.code).toBe('DRAFT_EXISTS')
+    expect(payload.message).toContain('left unchanged')
+    expect(await getDraft(env, draft.id)).toMatchObject({ markdown: '# Keep this draft' })
+    expect(mocks.createBatchCommit).not.toHaveBeenCalled()
+  })
+
+  it('returns a client update protocol error for older publishers', async () => {
+    const response = await handlePublishPost(env, new Request('https://admin.example.test/api/posts/publish', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ relativeId: 'notes/direct-publish', markdown: '# Legacy client' }),
+    }))
+    const payload = await response.json() as { error?: string; code?: string }
+    expect(response.status).toBe(409)
+    expect(payload).toMatchObject({ error: 'CLIENT_UPDATE_REQUIRED', code: 'CLIENT_UPDATE_REQUIRED' })
+  })
+
+  it('does not substitute the commit SHA when the Markdown Blob SHA is unknown', async () => {
+    mocks.getGitHubFile.mockResolvedValue({ content: '# Old', sha: 'source-blob-1' })
+    mocks.createBatchCommit.mockResolvedValue({ commitSha: 'source-commit-without-file-sha', fileShas: {} })
+    const response = await handlePublishPost(env, await sourceRequest('# New'))
+    const payload = await response.json() as { commitSha?: string; markdownSha?: string }
+    expect(payload.commitSha).toBe('source-commit-without-file-sha')
+    expect(payload.markdownSha).toBeUndefined()
+  })
+
   it('blocks a stale source version and refuses a missing staged image', async () => {
     mocks.getGitHubFile.mockResolvedValue({ content: '# Current', sha: 'source-blob-new' })
     const stale = await handlePublishPost(env, await sourceRequest('# Candidate'))

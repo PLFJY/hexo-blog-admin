@@ -16,6 +16,12 @@ function findFrontMatter(markdown: string): FrontMatterRange | undefined {
   return { start, end: match.index, closeStart: match.index, newline }
 }
 
+function startsWithFrontMatter(markdown: string) {
+  const firstNewline = markdown.indexOf('\n')
+  const firstLine = markdown.slice(0, firstNewline < 0 ? undefined : firstNewline).replace(/\r$/, '').replace(/^\uFEFF/, '')
+  return firstLine === '---'
+}
+
 function parseFrontMatter(markdown: string) {
   const range = findFrontMatter(markdown)
   if (!range) return undefined
@@ -122,7 +128,10 @@ export function readFrontMatterProperties(markdown: string): FrontMatterProperti
 function serializeString(value: string, previous: unknown): string {
   if (isScalar(previous) && previous.type === 'QUOTE_DOUBLE') return JSON.stringify(value)
   if (isScalar(previous) && previous.type === 'QUOTE_SINGLE') return `'${value.replaceAll("'", "''")}'`
-  if (isScalar(previous) && previous.type === 'PLAIN' && value && !/^[\s#,[\]{}&*!|>'"%@`]|:\s|\s#|[\r\n]/.test(value)) return value
+  if (isScalar(previous) && previous.type === 'PLAIN' && value && !/^[\s#,[\]{}&*!|>'"%@`]|:\s|\s#|[\r\n]/.test(value)) {
+    const parsed = parseDocument(value, { schema: 'core' })
+    if (!parsed.errors.length && isScalar(parsed.contents) && typeof parsed.contents.value === 'string' && parsed.contents.value === value) return value
+  }
   return stringify(value).trim()
 }
 
@@ -155,12 +164,22 @@ function removeTopLevelValue(markdown: string, parsed: NonNullable<ReturnType<ty
   const lineEnd = lineEndIndex < 0 || lineEndIndex > parsed.range.closeStart ? parsed.range.closeStart : lineEndIndex
   const line = markdown.slice(lineStart, lineEnd)
   const comment = commentStart(line)
+  const value = pair.value
+  let removeEnd = lineEnd < markdown.length && markdown[lineEnd] === '\n' ? lineEnd + 1 : lineEnd
+  const keyLineEnd = removeEnd
+  if (value && typeof value === 'object' && 'range' in value && value.range && (isMap(value) || isSeq(value) || (isScalar(value) && (value.type === 'BLOCK_LITERAL' || value.type === 'BLOCK_FOLDED')))) {
+    removeEnd = Math.max(removeEnd, parsed.range.start + value.range[1])
+  }
   if (comment >= 0) {
     const indent = line.match(/^\s*/)?.[0] ?? ''
-    const suffix = line.slice(comment)
-    return `${markdown.slice(0, lineStart)}${indent}${suffix}${markdown.slice(lineEnd)}`
+    const suffix = line.slice(comment).replace(/\r$/, '')
+    const newline = lineEnd < markdown.length && markdown[lineEnd] === '\n' ? (lineEnd > 0 && markdown[lineEnd - 1] === '\r' ? '\r\n' : '\n') : ''
+    if (removeEnd > keyLineEnd) {
+      if (markdown.startsWith('\r\n', removeEnd)) removeEnd += 2
+      else if (markdown[removeEnd] === '\n') removeEnd += 1
+    }
+    return `${markdown.slice(0, lineStart)}${indent}${suffix}${newline}${markdown.slice(removeEnd)}`
   }
-  const removeEnd = lineEnd < markdown.length && markdown[lineEnd] === '\n' ? lineEnd + 1 : lineEnd
   return `${markdown.slice(0, lineStart)}${markdown.slice(removeEnd)}`
 }
 
@@ -179,24 +198,35 @@ function serializeStringList(values: string[], previous: unknown, markdown: stri
   return items.map((value) => `- ${value}`).join(`\n${indent}`)
 }
 
+function validatePropertyEdit(markdown: string, key: FrontMatterPropertyKey, value: FrontMatterPropertyValue) {
+  const parsed = parseFrontMatter(markdown)
+  if (!parsed) return undefined
+  const actual = (parsed.document.toJSON() as Record<string, unknown> | null)?.[key]
+  if (value === undefined) return actual === undefined ? markdown : undefined
+  if (Array.isArray(value)) {
+    return Array.isArray(actual) && actual.length === value.length && actual.every((item, index) => typeof item === 'string' && item === value[index]) ? markdown : undefined
+  }
+  if (typeof value === 'boolean') return typeof actual === 'boolean' && actual === value ? markdown : undefined
+  return typeof actual === 'string' && actual === value ? markdown : undefined
+}
+
 /** Applies one user-requested property edit while preserving unrelated YAML source text. */
 export function setFrontMatterProperty(
   markdown: string,
   key: 'title' | 'date' | 'updated' | 'tags' | 'categories' | 'published',
   value: string | string[] | boolean | undefined,
 ): string | undefined {
-  let parsed = parseFrontMatter(markdown)
+  const parsed = parseFrontMatter(markdown)
   if (!parsed) {
-    if (findFrontMatter(markdown)) return undefined
+    if (startsWithFrontMatter(markdown)) return undefined
     const newline = markdown.includes('\r\n') ? '\r\n' : '\n'
     const bom = markdown.startsWith('\uFEFF') ? '\uFEFF' : ''
     markdown = `${bom}---${newline}${key}: ${Array.isArray(value) ? `[${value.map((item) => serializeString(item, undefined)).join(', ')}]` : typeof value === 'boolean' ? String(value) : serializeString(value ?? '', undefined)}${newline}---${newline}${newline}${markdown.slice(bom.length)}`
-    parsed = parseFrontMatter(markdown)
-    return parsed ? markdown : undefined
+    return validatePropertyEdit(markdown, key, value)
   }
 
   const previous = parsed.document.get(key, true)
-  if (value === undefined) return removeTopLevelValue(markdown, parsed, key)
+  if (value === undefined) return validatePropertyEdit(removeTopLevelValue(markdown, parsed, key) ?? '', key, value)
   let serialized: string | undefined
   if (Array.isArray(value)) {
     if (key !== 'tags' && key !== 'categories') return undefined
@@ -220,10 +250,10 @@ export function setFrontMatterProperty(
 
   if (previous && typeof previous === 'object' && 'range' in previous && previous.range) {
     const [from, to] = previous.range as [number, number, number?]
-    return `${markdown.slice(0, parsed.range.start + from)}${serialized}${markdown.slice(parsed.range.start + to)}`
+    return validatePropertyEdit(`${markdown.slice(0, parsed.range.start + from)}${serialized}${markdown.slice(parsed.range.start + to)}`, key, value)
   }
   if (parsed.contents.flow) return undefined
-  return addTopLevelValue(markdown, key, serialized)
+  return validatePropertyEdit(addTopLevelValue(markdown, key, serialized), key, value)
 }
 
 export function readFrontMatterBoolean(markdown: string, key: string): boolean | undefined {
@@ -269,7 +299,7 @@ function addTopLevelValue(markdown: string, key: string, value: string) {
 
 export function setFrontMatterBoolean(markdown: string, key: string, value: boolean) {
   const scalar = replaceTopLevelValue(markdown, key, value ? 'true' : 'false')
-  if (findFrontMatter(markdown) && !parseFrontMatter(markdown)) return markdown
+  if (startsWithFrontMatter(markdown) && !parseFrontMatter(markdown)) return markdown
   return scalar ?? addTopLevelValue(markdown, key, value ? 'true' : 'false')
 }
 
@@ -282,7 +312,7 @@ function hasUsableDate(value: unknown) {
 export function ensureFrontMatterDate(markdown: string, dateIso = new Date().toISOString()) {
   const parsed = parseFrontMatter(markdown)
   if (!parsed) {
-    if (findFrontMatter(markdown)) return markdown
+    if (startsWithFrontMatter(markdown)) return markdown
     const newline = markdown.includes('\r\n') ? '\r\n' : '\n'
     return `---${newline}date: ${dateIso}${newline}---${newline}${newline}${markdown}`
   }

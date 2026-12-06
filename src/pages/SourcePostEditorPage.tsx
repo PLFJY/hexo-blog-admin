@@ -130,6 +130,7 @@ type State =
       sourceAssets: PostAsset[]
       publicConfig?: PublicConfigResponse
       editRequests?: MarkdownEditRequest[]
+      settledPropertyRequestId?: string
       message?: string
       savedDraft?: DraftRecord
       assetObjectUrls: Record<string, string>
@@ -400,6 +401,16 @@ export function SourcePostEditorPage() {
     }
   }
 
+  const resolveCommittedMarkdownSha = async (operationRelativeId: string, markdown: string, sha?: string) => {
+    if (sha) return sha
+    try {
+      const latest = await getJson<PostContentResponse>(`/posts/content?relativeId=${encodeURIComponent(operationRelativeId)}`)
+      return latest.markdown === markdown ? latest.sha : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   const setMarkdown = (markdown: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, markdown, message: undefined } : current))
   const insertMarkdown = (text: string, anchorId?: string) => {
     if (state.status !== 'ready' || state.committing || state.publishingDirectly) return undefined
@@ -437,9 +448,12 @@ export function SourcePostEditorPage() {
       markdown: submittedMarkdown,
       expectedSha: state.baseRevision,
     })
-      .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-      ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, baseRevision: response.markdownSha ?? current.baseRevision, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
-        : current))
+      .then(async (response) => {
+        const baseRevision = await resolveCommittedMarkdownSha(operationRelativeId, response.markdown, response.markdownSha)
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, baseRevision, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: baseRevision ? t('assets.renameCommitSuccess', { commitSha: response.commitSha }) : t('posts.sourceRevisionMissing') }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
+          : current)
+      })
       .catch(async (error: unknown) => {
         if (await loadLatestPostConflict(operationRelativeId, error)) return
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
@@ -463,9 +477,12 @@ export function SourcePostEditorPage() {
       markdown: submittedMarkdown,
       expectedSha: state.baseRevision,
     })
-      .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, baseRevision: response.markdownSha ?? current.baseRevision, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
-        : current))
+      .then(async (response) => {
+        const baseRevision = await resolveCommittedMarkdownSha(operationRelativeId, response.markdown, response.markdownSha)
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, baseRevision, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: baseRevision ? t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) : t('posts.sourceRevisionMissing') }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
+          : current)
+      })
       .catch(async (error: unknown) => {
         if (await loadLatestPostConflict(operationRelativeId, error)) return
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
@@ -554,18 +571,27 @@ export function SourcePostEditorPage() {
         operationBinding,
         operationId: `source-post-${operationBinding}`,
       })
+      let committedBlobSha = response.markdownSha
+      if (!committedBlobSha) {
+        const latest = await getJson<PostContentResponse>(`/posts/content?relativeId=${encodeURIComponent(operationRelativeId)}`).catch(() => undefined)
+        if (latest?.markdown === response.markdown) committedBlobSha = latest.sha
+      }
       if (!response.cleanupPending) deleteEditorSnapshot(sourceSnapshotScope(operationRelativeId, sessionId))
       setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? appendMarkdownEditRequest({
             ...current,
             markdown: response.markdown,
             baseMarkdown: response.markdown,
-            baseRevision: response.markdownSha ?? response.commitSha,
+            baseRevision: committedBlobSha,
             assets: response.cleanupPending ? current.assets : [],
             assetObjectUrls: response.cleanupPending ? current.assetObjectUrls : {},
             publishingDirectly: false,
             directPublishConfirmOpen: false,
-            message: response.cleanupPending ? t('drafts.publishCleanupPending') : t('posts.directPublishSuccess', { commitSha: response.commitSha }),
+            message: response.cleanupPending
+              ? t('drafts.publishCleanupPending')
+              : committedBlobSha
+                ? t('posts.directPublishSuccess', { commitSha: response.commitSha })
+                : t('posts.sourceRevisionMissing'),
           }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: markdown, source: 'server-response' })
         : current)
     } catch (error) {
@@ -763,20 +789,23 @@ export function SourcePostEditorPage() {
               <ArticlePropertiesPanel
                 markdown={state.markdown}
                 relativeId={state.post.post.relativeId}
+                settledRequestId={state.settledPropertyRequestId}
                 relativeIdEditable={false}
                 disabled={Boolean(state.savingDraft || state.committing || state.publishingDirectly || state.changingId || state.assetOperationsInFlight)}
                 onOpenChangeId={() => setChangeIdOpen(true)}
                 onOpenYamlSource={controls.openSourceAtFrontMatter}
                 onApply={(edits) => {
-                  if (!edits.length) return
+                  if (!edits.length) return undefined
+                  const requestId = createMarkdownEditRequestId()
                   setState((current) => current.status === 'ready'
                     ? appendMarkdownEditRequest(current, {
-                        id: createMarkdownEditRequestId(),
+                        id: requestId,
                         documentKey: state.post.post.relativeId,
                         kind: 'replace-front-matter-properties',
                         edits,
                       })
                     : current)
+                  return requestId
                 }}
               />
             )}
@@ -795,12 +824,19 @@ export function SourcePostEditorPage() {
           if (request?.kind === 'replace-document' && request.source === 'conflict-resolution-cloud') {
             deleteEditorSnapshot(sourceSnapshotScope(relativeId, sessionId))
           }
-          setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
+          setState((current) => {
+            if (current.status !== 'ready') return current
+            const request = current.editRequests?.find((item) => item.id === id)
+            const next = consumeMarkdownEditRequest(current, id)
+            return request?.kind === 'replace-front-matter-properties'
+              ? { ...next, settledPropertyRequestId: id }
+              : next
+          })
         }}
         onEditRejected={(request, currentMarkdown) => {
           if (request.kind === 'replace-front-matter-properties') {
             setState((current) => current.status === 'ready' && current.editRequests?.some((item) => item.id === request.id)
-              ? { ...consumeMarkdownEditRequest(current, request.id), markdown: currentMarkdown, message: t('editor.structuredEditStale') }
+              ? { ...consumeMarkdownEditRequest(current, request.id), markdown: currentMarkdown, settledPropertyRequestId: request.id, message: t('editor.structuredEditStale') }
               : current)
             return
           }

@@ -12,7 +12,7 @@ import { getAdminIndex } from '../services/indexer/adminIndex'
 import { getPostAssetIndex, getPostSourceAssets } from '../services/indexer/postAssetIndex'
 import { requireConfig } from '../utils/config'
 import { assertSafeImageFilename, assertSafeRelativeId, assertSafeRepoPath } from '../utils/pathSafety'
-import { acquireSourcePostPublishLock, deleteDraft, DraftConflictError, getDraft, releaseDraftPublishLock, renewDraftPublishLock } from '../services/d1/d1Drafts'
+import { acquireDraftPublishLock, acquireSourcePostPublishLock, deleteDraft, DraftConflictError, getDraft, releaseDraftPublishLock, renewDraftPublishLock } from '../services/d1/d1Drafts'
 import { completePublishOperation, getPublishOperation, OperationIdReuseError, registerPublishOperation } from '../services/d1/d1PublishOperations'
 import { createAssetFingerprint, createPublishBinding } from '../../shared/publishBinding'
 import { json } from '../utils/response'
@@ -366,7 +366,7 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
     return json({ error: 'BAD_REQUEST', message: 'relativeId and markdown are required' }, { status: 400 })
   }
   if (!body.operationId || !body.assetFingerprint || !body.operationBinding || !body.expectedSha) {
-    return json({ error: 'BAD_REQUEST', message: 'operationId, assetFingerprint, operationBinding, and expectedSha are required' }, { status: 400 })
+    return json({ error: 'CLIENT_UPDATE_REQUIRED', code: 'CLIENT_UPDATE_REQUIRED', message: 'This editor version cannot safely publish. Update the client and retry; your Markdown remains available in the editor.' }, { status: 409 })
   }
   const relativeId = assertSafeRelativeId(body.relativeId)
   const config = requireConfig(env)
@@ -400,21 +400,29 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
   if (priorCommit) {
     const priorMarkdownSha = knownOperation?.markdownSha ?? await findFileBlobShaInCommit(env, priorCommit, postPath)
     if (knownOperation?.status !== 'committed' || (!knownOperation.markdownSha && priorMarkdownSha)) await completePublishOperation(env, operationId, operationBinding, priorCommit, priorMarkdownSha)
-    let cleanupPending = false
-    const current = await getDraft(env, relativeId)
-    if (current) {
+    let cleanupPending = true
+    const stagedGenerationId = knownOperation?.stagedDraftGenerationId
+    const stagedRevision = knownOperation?.stagedDraftRevision
+    const stagedSnapshot = knownOperation?.stagedAssetSnapshot
+    if (stagedGenerationId && stagedRevision !== undefined && stagedSnapshot) {
       try {
-        try {
-          await renewDraftPublishLock(env, relativeId, current.revision, operationId, current.generationId)
-        } catch {
-          await acquireSourcePostPublishLock(env, relativeId, operationId)
+        const snapshotAssets = JSON.parse(stagedSnapshot) as Array<{ key: string; finalRepoPath: string; size: number; contentType?: string }>
+        const snapshotFingerprint = await createAssetFingerprint(snapshotAssets)
+        if (snapshotFingerprint === body.assetFingerprint) {
+          const current = await getDraft(env, relativeId)
+          if (!current) {
+            // deleteDraft removes every R2 object before deleting its D1 row.
+            cleanupPending = false
+          } else if (current.generationId === stagedGenerationId && current.revision === stagedRevision) {
+            await acquireDraftPublishLock(env, relativeId, stagedRevision, operationId, new Date(), stagedGenerationId)
+            const manifest = await getDraftAssetManifest(env, relativeId, relativeId)
+            if (await createAssetFingerprint(manifest.assets) === snapshotFingerprint) {
+              cleanupPending = !(await deleteDraft(env, relativeId, stagedRevision, operationId, stagedGenerationId)).deleted
+            } else {
+              await releaseDraftPublishLock(env, relativeId, stagedRevision, operationId)
+            }
+          }
         }
-        const manifest = await getDraftAssetManifest(env, relativeId, relativeId)
-        if (await createAssetFingerprint(manifest.assets) !== body.assetFingerprint) {
-          await releaseDraftPublishLock(env, relativeId, current.revision, operationId)
-          return json({ error: 'CONFLICT', code: 'ASSET_REVISION_MISMATCH', message: 'Newer staged images were retained after publishing' }, { status: 409 })
-        }
-        cleanupPending = !(await deleteDraft(env, relativeId, current.revision, operationId, current.generationId)).deleted
       } catch {
         cleanupPending = true
       }
@@ -427,7 +435,12 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
   try {
     lockedDraft = await acquireSourcePostPublishLock(env, relativeId, operationId)
   } catch (error) {
-    if (error instanceof DraftConflictError) return json({ error: 'CONFLICT', code: error.code, message: error.message, latestDraft: error.latestDraft }, { status: 409 })
+    if (error instanceof DraftConflictError) {
+      const message = error.code === 'DRAFT_EXISTS'
+        ? 'A cloud draft already uses this post path. It was left unchanged; open Drafts and publish or rename that draft first.'
+        : error.message
+      return json({ error: 'CONFLICT', code: error.code, message, latestDraft: error.latestDraft }, { status: 409 })
+    }
     throw error
   }
   let commitSha: string | undefined
@@ -445,6 +458,9 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
     await registerPublishOperation(env, {
       operationId, operationKind: 'source-post', documentId: relativeId, generationId,
       expectedRevision: 0, relativeId, assetFingerprint, binding: operationBinding,
+      stagedDraftGenerationId: lockedDraft.generationId,
+      stagedDraftRevision: lockedDraft.revision,
+      stagedAssetSnapshot: JSON.stringify(draftManifest.assets.map(({ key, finalRepoPath, size, contentType }) => ({ key, finalRepoPath, size, contentType }))),
     })
     const acceptedCommit = await findCommitByOperationId(env, branch, operationId, operationBinding)
     if (acceptedCommit) {
@@ -495,7 +511,7 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
     if (!commitSha) await releaseDraftPublishLock(env, relativeId, lockedDraft.revision, operationId)
     if (commitSha) {
       const cleanupPending = await cleanupSourcePublish(env, relativeId, lockedDraft, operationId, body.assetFingerprint)
-      const response: PublishPostResponse = { commitSha, markdownSha: commitFileSha ?? commitSha, relativeId, markdown, cleanupPending }
+      const response: PublishPostResponse = { commitSha, markdownSha: commitFileSha, relativeId, markdown, cleanupPending }
       return json(response)
     }
     if (error instanceof GitHubFileConflictError) return json({ error: 'CONFLICT', code: 'GITHUB_FILE_CHANGED', message: error.message }, { status: 409 })
@@ -509,7 +525,7 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
   const cleanupPending = await cleanupSourcePublish(env, relativeId, lockedDraft, operationId, body.assetFingerprint)
   const response: PublishPostResponse = {
     commitSha: commitSha!,
-    markdownSha: commitFileSha ?? commitSha,
+    markdownSha: commitFileSha,
     relativeId,
     markdown,
     cleanupPending,

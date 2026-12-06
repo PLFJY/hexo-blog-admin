@@ -13,7 +13,7 @@ import { BackToCustomizeButton } from './customizeShared'
 
 type State =
   | { status: 'loading' }
-  | { status: 'ready'; file: CustomizeFileResponse; content: string; saving?: boolean; message?: string }
+  | { status: 'ready'; file: CustomizeFileResponse; content: string; serverContent: string; saving?: boolean; message?: string }
   | { status: 'error'; message: string }
 
 export function CustomizeFileEditorPage() {
@@ -30,7 +30,7 @@ export function CustomizeFileEditorPage() {
     }
     setState({ status: 'loading' })
     void getJson<CustomizeFileResponse>(`/customize/file?id=${encodeURIComponent(fileId)}`)
-      .then((file) => setState({ status: 'ready', file, content: file.content }))
+      .then((file) => setState({ status: 'ready', file, content: file.content, serverContent: file.content }))
       .catch((error: unknown) => setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' }))
   }
 
@@ -46,7 +46,7 @@ export function CustomizeFileEditorPage() {
     }
     void getJson<CustomizeFileResponse>(`/customize/file?id=${encodeURIComponent(fileId)}`)
       .then((file) => {
-        if (active) setState({ status: 'ready', file, content: file.content })
+        if (active) setState({ status: 'ready', file, content: file.content, serverContent: file.content })
       })
       .catch((error: unknown) => {
         if (active) setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
@@ -60,20 +60,23 @@ export function CustomizeFileEditorPage() {
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
   const save = () => {
-    setState({ ...state, saving: true, message: undefined })
+    const submittedContent = state.content
+    setState((current) => current.status === 'ready' ? { ...current, saving: true, message: undefined } : current)
     void sendJson<CustomizeSaveResponse>('/customize/file', 'PUT', {
       id: fileId,
-      content: state.content,
+      content: submittedContent,
+      expectedSha: state.file.sha ?? null,
     })
       .then((response) => {
-        setState({
-          ...state,
+        setState((current) => current.status === 'ready' ? {
+          ...current,
           saving: false,
-          file: { ...state.file, content: state.content, exists: true },
+          file: { ...current.file, content: submittedContent, sha: response.sha, exists: true },
+          serverContent: submittedContent,
           message: t('customize.savedWithCommit', { commitSha: response.commitSha }),
-        })
+        } : current)
       })
-      .catch((error: unknown) => setState({ ...state, saving: false, message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, saving: false, message: error instanceof Error ? error.message : 'Unknown error' } : current))
   }
 
   return (
@@ -92,13 +95,14 @@ export function CustomizeFileEditorPage() {
         </section>
       ) : null}
       <section className={styles.card}>
+        {state.content !== state.serverContent ? <Text role="status">{t('customize.unsavedChanges')}</Text> : null}
         <div className={styles.row}>
           <Title3>{t('customize.rawEditor')}</Title3>
           <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={state.saving}>
             {state.saving ? t('actions.saving') : t('actions.save')}
           </Button>
         </div>
-        <MarkdownEditor value={state.content} onChange={(content) => setState({ ...state, content })} />
+        <MarkdownEditor value={state.content} onChange={(content) => setState((current) => current.status === 'ready' ? { ...current, content } : current)} />
       </section>
     </section>
   )

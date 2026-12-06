@@ -195,7 +195,7 @@ describe('Draftly editor extensions', () => {
 
     const note = view.dom.querySelector<HTMLElement>('.cm-hexo-notel')
     expect(note).not.toBeNull()
-    await new Promise((resolve) => window.setTimeout(resolve, 80))
+    await vi.waitFor(() => expect(note?.querySelector('.cm-hexo-notel__body strong')?.textContent).toBe('Keep this.'))
     expect(note?.querySelector('.cm-hexo-notel__body strong')?.textContent).toBe('Keep this.')
     expect(note?.querySelector('mark')?.textContent).toBe('marked')
     expect(note?.querySelector('sub')?.textContent).toBe('2')
