@@ -703,6 +703,8 @@ export function SourcePostEditorPage() {
             onBack={() => navigate('/posts')}
             title={state.post.post.title || state.post.post.relativeId}
             status={documentStatus}
+            notice={state.savedDraft ? undefined : state.message}
+            onDismissNotice={() => setState((current) => current.status === 'ready' ? { ...current, message: undefined } : current)}
             mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={saveAsDraft} disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>}
             mobileMoreActions={[
               { id: 'publish', label: t('posts.directPublish'), disabled: Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: () => setState((current) => current.status === 'ready' && !current.editRequests?.length ? { ...current, directPublishConfirmOpen: true } : current) },

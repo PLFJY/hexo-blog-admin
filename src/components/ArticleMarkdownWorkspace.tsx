@@ -2283,8 +2283,9 @@ export function ArticleMarkdownWorkspace({
               className={styles.auxiliaryButton}
               appearance={auxiliaryPanelOpen && auxiliaryPanelTab === "assets" ? "primary" : "subtle"}
               size="small"
-              aria-expanded={auxiliaryPanelOpen}
-              onClick={() => { setAuxiliaryPanelTab("assets"); setAuxiliaryPanelOpen(true); }}
+              aria-expanded={auxiliaryPanelOpen && auxiliaryPanelTab === "assets"}
+              aria-pressed={auxiliaryPanelOpen && auxiliaryPanelTab === "assets"}
+              onClick={() => { setAuxiliaryPanelTab("assets"); setAuxiliaryPanelOpen(!(auxiliaryPanelOpen && auxiliaryPanelTab === "assets")); }}
             >
               {t("editor.assetsTab")}
             </Button>
@@ -2294,8 +2295,9 @@ export function ArticleMarkdownWorkspace({
               className={styles.auxiliaryButton}
               appearance={auxiliaryPanelOpen && auxiliaryPanelTab === "properties" ? "primary" : "subtle"}
               size="small"
-              aria-expanded={auxiliaryPanelOpen}
-              onClick={() => { setAuxiliaryPanelTab("properties"); setAuxiliaryPanelOpen(true); }}
+              aria-expanded={auxiliaryPanelOpen && auxiliaryPanelTab === "properties"}
+              aria-pressed={auxiliaryPanelOpen && auxiliaryPanelTab === "properties"}
+              onClick={() => { setAuxiliaryPanelTab("properties"); setAuxiliaryPanelOpen(!(auxiliaryPanelOpen && auxiliaryPanelTab === "properties")); }}
             >
               {t("editor.propertiesTab")}
             </Button>
@@ -2331,10 +2333,20 @@ export function ArticleMarkdownWorkspace({
             onCompositionStateChange={onCompositionStateChange}
             onContentEdit={handleEditorContentEdit}
             editRequest={editRequest}
-            onEditConsumed={onEditConsumed}
+            onEditConsumed={(id) => {
+              if (editRequest?.id === id && editRequest.documentKey === documentKey && editRequest.kind === "insert" && !editRequest.anchorId
+                && auxiliaryPanelOpen && auxiliaryPanelTab === "assets" && !useInlineDrawer) {
+                setAuxiliaryPanelOpen(false);
+                const insertionView = editorViewRef.current;
+                requestAnimationFrame(() => {
+                  if (editorViewRef.current === insertionView) insertionView?.focus();
+                });
+              }
+              onEditConsumed?.(id);
+            }}
             onEditRejected={onEditRejected}
             onPasteImages={onPasteImages}
-            onOpenAssets={auxiliaryPanel ? () => setAuxiliaryPanelOpen(true) : undefined}
+            onOpenAssets={auxiliaryPanel ? () => { setAuxiliaryPanelTab("assets"); setAuxiliaryPanelOpen(true); } : undefined}
             onSaveShortcut={onSaveShortcut}
             documentKey={documentKey}
             toolbarPortalTarget={effectiveMode === "preview" ? null : formattingToolbarHost}

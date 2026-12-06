@@ -3,6 +3,7 @@ import { SaveRegular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
+import { UnsavedConfigurationGuard } from '../components/UnsavedConfigurationGuard'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
 import { MarkdownEditor } from '../components/MarkdownEditor'
@@ -81,6 +82,7 @@ export function CustomizeFileEditorPage() {
 
   return (
     <section className={styles.page}>
+      <UnsavedConfigurationGuard dirty={state.content !== state.serverContent} saving={Boolean(state.saving)} />
       <header className={styles.header}>
         <div>
           <BackToCustomizeButton adapterId={state.file.file.adapterId} />

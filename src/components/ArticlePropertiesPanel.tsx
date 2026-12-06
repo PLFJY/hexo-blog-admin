@@ -26,7 +26,7 @@ const useStyles = makeStyles({
   tagInput: { flex: 1, minWidth: 0 },
   tagPicker: { minWidth: 0, width: '100%' },
   tagGroup: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalXS, minWidth: 0, maxWidth: '100%', width: '100%' },
-  actionRow: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS, justifyContent: 'flex-end' },
+  actionRow: { position: 'sticky', top: 0, zIndex: 1, paddingBlock: tokens.spacingVerticalS, backgroundColor: tokens.colorNeutralBackground1, display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS, justifyContent: 'flex-end' },
   note: { color: tokens.colorNeutralForeground3 },
 })
 
@@ -48,22 +48,36 @@ function equalValue(key: PropertyKey, left: PropertyValues[PropertyKey], right: 
 }
 
 function synchronizePropertyState(current: PropertyState, markdown: string, relativeId: string, settledRequestId?: string): PropertyState {
-  if (current.pendingApply && current.pendingApply.requestId === settledRequestId) {
-    current = { ...current, pendingApply: undefined }
-  }
-  if (current.markdown === markdown && current.relativeIdBaseline === relativeId) return current
   const nextValues = valuesFrom(markdown)
   const pendingApply = current.pendingApply
   if (pendingApply && [...pendingApply.keys].every((key) => equalValue(key, nextValues[key], pendingApply.values[key]))) {
+    const values = { ...current.values }
+    const baseline = { ...current.baseline }
+    const dirty = new Set(current.dirty)
+    for (const key of propertyKeys) {
+      if (pendingApply.keys.has(key)) {
+        baseline[key] = nextValues[key] as never
+        // A user may have continued editing the form while the transaction settled.
+        if (equalValue(key, current.values[key], nextValues[key])) dirty.delete(key)
+        else dirty.add(key)
+      } else if (!dirty.has(key)) {
+        values[key] = nextValues[key] as never
+        baseline[key] = nextValues[key] as never
+      }
+    }
     return {
       markdown,
-      values: nextValues,
-      baseline: nextValues,
-      dirty: new Set([...current.dirty].filter((key) => !pendingApply.keys.has(key))),
-      relativeId: pendingApply.relativeId,
+      values,
+      baseline,
+      dirty,
+      relativeId: current.relativeId,
       relativeIdBaseline: relativeId,
     }
   }
+  if (pendingApply && pendingApply.requestId === settledRequestId) {
+    current = { ...current, pendingApply: undefined }
+  }
+  if (current.markdown === markdown && current.relativeIdBaseline === relativeId) return current
   const values = { ...current.values }
   const baseline = { ...current.baseline }
   for (const key of propertyKeys) {
@@ -121,6 +135,9 @@ export function ArticlePropertiesPanel({
   const [tagEntry, setTagEntry] = useState('')
   const [categoryEntry, setCategoryEntry] = useState('')
   const [message, setMessage] = useState('')
+  // Retain the acknowledged baseline so a later Undo is a new document change,
+  // rather than being compared against the already completed Apply request.
+  if (form !== storedForm) setStoredForm(form)
 
   const hasChanges = form.dirty.size > 0 || form.relativeId !== form.relativeIdBaseline
   const conflictingKeys = propertyKeys.filter((key) => form.dirty.has(key)
@@ -216,6 +233,11 @@ export function ArticlePropertiesPanel({
         <Text id="article-properties-heading" weight="semibold">{t('editor.articleProperties.title')}</Text>
         <Text size={200} className={styles.note}>{t('editor.articleProperties.description')}</Text>
       </div>
+      <div className={styles.actionRow}>
+        <Button appearance="subtle" onClick={onOpenYamlSource}>{t('editor.articleProperties.editYaml')}</Button>
+        <Button appearance="primary" onClick={apply} disabled={!hasChanges || disabled || form.pendingApply !== undefined || conflictingKeys.length > 0}>{t('editor.articleProperties.apply')}</Button>
+      </div>
+      {hasChanges ? <Text role="status" size={200}>{t('editor.articleProperties.pending')}</Text> : null}
       {parsed.status === 'invalid' ? <Text role="alert">{t('editor.articleProperties.invalidFrontMatter')}</Text> : null}
       <div className={styles.fields}>
         {relativeIdEditable ? (
@@ -254,10 +276,6 @@ export function ArticlePropertiesPanel({
           }}>{t('editor.articleProperties.reload')}</Button>
         </div>
       ) : null}
-      <div className={styles.actionRow}>
-        <Button appearance="subtle" onClick={onOpenYamlSource}>{t('editor.articleProperties.editYaml')}</Button>
-        <Button appearance="primary" onClick={apply} disabled={!hasChanges || disabled || form.pendingApply !== undefined || conflictingKeys.length > 0}>{t('editor.articleProperties.apply')}</Button>
-      </div>
     </section>
   )
 }

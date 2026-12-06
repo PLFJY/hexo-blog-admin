@@ -1,5 +1,5 @@
-import { Button, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, Text, Tooltip, makeStyles, tokens } from '@fluentui/react-components'
-import { ArrowLeftRegular, MoreHorizontalRegular } from '@fluentui/react-icons'
+import { Button, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, MessageBarActions, Text, Tooltip, makeStyles, tokens } from '@fluentui/react-components'
+import { ArrowLeftRegular, DismissRegular, MoreHorizontalRegular } from '@fluentui/react-icons'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -70,6 +70,8 @@ export function DocumentCommandBar({
   onBack,
   title,
   status,
+  notice,
+  onDismissNotice,
   actions,
   mobilePrimaryAction,
   mobileMoreActions = [],
@@ -78,6 +80,8 @@ export function DocumentCommandBar({
   onBack: () => void
   title: string
   status?: string
+  notice?: string
+  onDismissNotice?: () => void
   actions: ReactNode
   mobilePrimaryAction?: ReactNode
   mobileMoreActions?: MobileDocumentAction[]
@@ -86,6 +90,7 @@ export function DocumentCommandBar({
   const { t } = useTranslation()
 
   return (
+    <>
     <header className={styles.root} data-testid="document-command-bar">
       <Tooltip content={backLabel} relationship="label">
         <Button appearance="subtle" size="small" icon={<ArrowLeftRegular />} aria-label={backLabel} onClick={onBack} />
@@ -117,5 +122,16 @@ export function DocumentCommandBar({
         </div>
       ) : null}
     </header>
+    {notice ? (
+      <MessageBar role="status">
+        <MessageBarBody>{notice}</MessageBarBody>
+        {onDismissNotice ? <MessageBarActions containerAction={
+          <Tooltip content={t('actions.close')} relationship="label">
+            <Button appearance="subtle" icon={<DismissRegular />} aria-label={t('actions.close')} onClick={onDismissNotice} />
+          </Tooltip>
+        } /> : null}
+      </MessageBar>
+    ) : null}
+    </>
   )
 }

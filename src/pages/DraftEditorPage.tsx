@@ -1414,7 +1414,6 @@ export function DraftEditorPage() {
     })
   }
 
-  const showStatusPanel = Boolean(state.message)
   const hasPendingEditRequests = Boolean(state.editRequests?.length)
   const snapshotScope = state.draft.id ? draftSnapshotScope(state.draft.id, temporaryDraftSessionId) : ''
   const resolveConflictWithCloud = () => {
@@ -1558,6 +1557,8 @@ export function DraftEditorPage() {
             onBack={() => navigate('/drafts')}
             title={state.draft.title.trim() || state.draft.relativeId || t('drafts.newDraft')}
             status={documentStatus}
+            notice={state.message}
+            onDismissNotice={() => setState((current) => current.status === 'ready' ? { ...current, message: undefined } : current)}
             mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight}>{state.saving ? t('actions.saving') : t('drafts.saveDraft')}</Button>}
             mobileMoreActions={[
               { id: 'publish', label: t(state.publishedCleanupPending ? 'drafts.retryPublish' : 'drafts.publishDraft'), disabled: !state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: requestPublish },
@@ -1590,14 +1591,6 @@ export function DraftEditorPage() {
             onSelect={controls.onSelectTab}
             assets={(
               <div className={localStyles.auxiliaryPanel}>
-        {showStatusPanel ? (
-          <section className={localStyles.statusPanel}>
-            <div className={localStyles.statusPanelHeader}>
-              <Text weight="semibold">{t('drafts.statusPanelTitle')}</Text>
-            </div>
-            {state.message ? <Text>{state.message}</Text> : null}
-          </section>
-        ) : null}
         {assetPublicUrlDebug ? <DraftIdDebugPanel draft={state.draft} baseRelativeId={state.baseRelativeId} normalizedRelativeId={normalizedRelativeId} assets={state.assets} /> : null}
         <MarkdownAssetPanel
           ref={assetPanelRef}

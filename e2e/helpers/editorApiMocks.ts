@@ -28,6 +28,7 @@ export const fixtureTempAssets = [{
 
 export const fixtureSourceAssets = [{
   kind: 'source' as const,
+  sha: 'source-image-sha',
   filename: 'natsumi-browser-远程资源-very-long-descriptive-image-name.svg',
   repoPath: 'source/images/fixtures/natsumi-browser-远程资源-very-long-descriptive-image-name.svg',
   markdownPath: '/images/fixtures/natsumi-browser-远程资源-very-long-descriptive-image-name.svg',
@@ -70,7 +71,7 @@ export async function installEditorApiMocks(
     else if (path.startsWith('/assets')) body = { manifest: { assets: options.withAssets ? fixtureTempAssets : [] } }
     else if (path.startsWith('/posts/assets')) body = { relativeId: 'notes/mobile-editor', assets: options.withAssets ? fixtureSourceAssets : [] }
     else if (path.startsWith('/posts/content')) body = {
-      post: { relativeId: 'notes/mobile-editor', title: 'Mobile writing workspace', path: 'source/_posts/mobile-editor.md' },
+      post: { relativeId: 'notes/mobile-editor', title: 'Mobile writing workspace', path: 'source/_posts/notes/mobile-editor.md' },
       markdown,
       sha: 'mock-sha',
     }

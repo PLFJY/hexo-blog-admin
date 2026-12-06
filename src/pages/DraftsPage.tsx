@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { readListViewContext, useListViewContext } from '../lib/listViewContext'
 import { getJson, sendJson } from '../lib/apiClient'
 import type { BatchDraftsResponse, DraftListResponse, DraftRecord } from '../shared/draftTypes'
 import { extractFrontMatterTitle } from '../shared/frontMatter'
@@ -124,7 +125,10 @@ export function DraftsPage() {
   const routeMessage = typeof (location.state as { message?: unknown } | null)?.message === 'string'
     ? (location.state as { message: string }).message
     : undefined
+  const [savedView] = useState(() => readListViewContext('drafts-list-context', { query: '', sort: 'updated' }).view)
   const [state, setState] = useState<DraftsState>({ status: 'loading' })
+  const viewContext = useMemo(() => state.status === 'ready' ? { query: state.query, sort: state.sort } : null, [state])
+  useListViewContext('drafts-list-context', viewContext)
   const [batchConfirmOpen, setBatchConfirmOpen] = useState(false)
   const requestSequence = useRef(0)
 
@@ -136,14 +140,14 @@ export function DraftsPage() {
         if (requestId !== requestSequence.current) return current
         return current.status === 'ready'
           ? { ...current, drafts, selectedDraftIds: current.selectedDraftIds.filter((id) => drafts.some((draft) => draft.id === id)), refreshing: false }
-          : { status: 'ready', drafts, selectedDraftIds: [], query: '', sort: 'updated', message: routeMessage }
+          : { status: 'ready', drafts, selectedDraftIds: [], query: savedView.query, sort: savedView.sort === 'title' ? 'title' : 'updated', message: routeMessage }
       }))
       .catch((error: unknown) => setState((current) => {
         if (requestId !== requestSequence.current) return current
         const message = error instanceof Error ? error.message : 'Unknown error'
         return current.status === 'ready' ? { ...current, refreshing: false, message } : { status: 'error', message }
       }))
-  }, [routeMessage])
+  }, [routeMessage, savedView])
 
   const visibleDrafts = useMemo(() => {
     if (state.status !== 'ready') return []
@@ -228,7 +232,7 @@ export function DraftsPage() {
       <section className={styles.card}>
         <div className={styles.row}>
           <Title3>{t('drafts.draftList')}</Title3>
-          <Button onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
+          <Button appearance="primary" icon={<DocumentEditRegular />} onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
         </div>
         <div className={draftStyles.toolbar}>
           <div className={draftStyles.searchRow}>

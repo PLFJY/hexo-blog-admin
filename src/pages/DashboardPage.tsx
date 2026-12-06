@@ -1,5 +1,5 @@
 import { Body1, Button, Spinner, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
-import { ArrowClockwiseRegular, ArrowRightRegular, DocumentEditRegular, OpenRegular, SettingsRegular } from '@fluentui/react-icons'
+import { ArrowClockwiseRegular, DocumentEditRegular, OpenRegular } from '@fluentui/react-icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink, useNavigate } from 'react-router'
@@ -25,7 +25,6 @@ const useStyles = makeStyles({
     backgroundColor: tokens.colorBrandBackground2,
     fontSize: tokens.fontSizeBase200,
   },
-  headerAction: { justifySelf: 'start', '@media (max-width: 480px)': { width: '100%' } },
   metrics: {
     display: 'grid',
     gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
@@ -56,14 +55,6 @@ const useStyles = makeStyles({
     fontSize: '28px',
     fontWeight: tokens.fontWeightSemibold,
     lineHeight: '36px',
-  },
-  twoColumn: {
-    display: 'grid',
-    gridTemplateColumns: 'minmax(0, 1.3fr) minmax(280px, 0.7fr)',
-    gap: tokens.spacingHorizontalL,
-    '@media (max-width: 960px)': {
-      gridTemplateColumns: '1fr',
-    },
   },
   list: {
     display: 'grid',
@@ -98,13 +89,6 @@ const useStyles = makeStyles({
       outlineColor: tokens.colorStrokeFocus2,
       outlineOffset: '2px',
     },
-  },
-  actions: {
-    display: 'grid',
-    gap: tokens.spacingVerticalS,
-  },
-  actionButton: {
-    justifyContent: 'space-between',
   },
   muted: {
     color: tokens.colorNeutralForeground3,
@@ -221,71 +205,12 @@ export function DashboardPage() {
         </div>
         <Body1>{t('dashboard.description')}</Body1>
         {state.syncMessage ? <Text role="status">{t('dashboard.refreshLimited', { message: state.syncMessage })}</Text> : null}
-        <Button className={localStyles.headerAction} appearance="secondary" icon={<ArrowClockwiseRegular />} onClick={load} disabled={state.syncing}>{t('actions.refresh')}</Button>
+        <div className={styles.row}>
+          <Button appearance="primary" icon={<DocumentEditRegular />} onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
+          <Button as="a" href={state.setup.config.BLOG_PUBLIC_URL} target="_blank" rel="noreferrer" icon={<OpenRegular />} disabled={!state.setup.config.BLOG_PUBLIC_URL}>{t('dashboard.openSite')}</Button>
+          <Button appearance="subtle" icon={<ArrowClockwiseRegular />} onClick={load} disabled={state.syncing}>{t('actions.refresh')}</Button>
+        </div>
       </header>
-      <section className={localStyles.metrics}>
-        <NavLink to="/posts" className={`${localStyles.metricCard} ${localStyles.metricCardLink}`}>
-          <Text className={localStyles.muted}>{t('dashboard.posts')}</Text>
-          <Text className={localStyles.metricValue}>{state.posts.posts.length}</Text>
-          <StatusBadge status={state.posts.stale ? 'warning' : 'success'}>
-            {state.posts.stale ? t('dashboard.indexStale') : t('dashboard.indexFresh')}
-          </StatusBadge>
-        </NavLink>
-        <NavLink to="/drafts" className={`${localStyles.metricCard} ${localStyles.metricCardLink}`}>
-          <Text className={localStyles.muted}>{t('dashboard.drafts')}</Text>
-          <Text className={localStyles.metricValue}>{state.drafts.drafts.length}</Text>
-          <Text className={localStyles.muted}>{t('dashboard.unsentWork')}</Text>
-        </NavLink>
-        <article className={localStyles.metricCard}>
-          <Text className={localStyles.muted}>{t('dashboard.github')}</Text>
-          <Text className={localStyles.metricValue}>{isGithubConnected(state.github) ? t('settings.connected') : 'missing' in state.github ? t('setup.incomplete') : t('dashboard.connectionUnknown')}</Text>
-          <StatusBadge status={isGithubConnected(state.github) ? 'success' : 'warning'}>
-            {('fullName' in state.github ? state.github.fullName : undefined) ?? ('error' in state.github ? state.github.error : undefined) ?? '-'}
-          </StatusBadge>
-        </article>
-      </section>
-      <section className={localStyles.twoColumn}>
-        <section className={styles.card}>
-          <div className={styles.row}>
-            <Title3>{t('dashboard.systemStatus')}</Title3>
-            <StatusBadge status={statusColor(state.setup.configured)}>
-              {state.setup.configured ? t('setup.configured') : t('setup.incomplete')}
-            </StatusBadge>
-          </div>
-          <Text>{t('dashboard.repo')}: {('fullName' in state.github ? state.github.fullName : undefined) ?? `${state.setup.config.GITHUB_OWNER ?? '-'} / ${state.setup.config.GITHUB_REPO ?? '-'}`}</Text>
-          <Text>{t('dashboard.branch')}: {state.setup.config.GITHUB_BRANCH}</Text>
-          <Text>{t('dashboard.postsDir')}: {state.setup.config.POSTS_DIR}</Text>
-          <Text>{t('dashboard.indexGeneratedAt')}: {state.posts.generatedAt ?? '-'}</Text>
-        </section>
-        <section className={styles.card}>
-          <Title3>{t('dashboard.quickActions')}</Title3>
-          <div className={localStyles.actions}>
-            <Button appearance="primary" onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })} icon={<DocumentEditRegular />} className={localStyles.actionButton}>
-              {t('drafts.newDraft')} <ArrowRightRegular />
-            </Button>
-            <Button as="a" href="/posts" icon={<DocumentEditRegular />} className={localStyles.actionButton}>
-              {t('dashboard.openPosts')} <ArrowRightRegular />
-            </Button>
-            <Button as="a" href="/drafts" icon={<DocumentEditRegular />} className={localStyles.actionButton}>
-              {t('dashboard.openDrafts')} <ArrowRightRegular />
-            </Button>
-            <Button as="a" href="/settings" icon={<SettingsRegular />} className={localStyles.actionButton}>
-              {t('dashboard.openSettings')} <ArrowRightRegular />
-            </Button>
-            <Button
-              as="a"
-              href={state.setup.config.BLOG_PUBLIC_URL}
-              target="_blank"
-              rel="noreferrer"
-              icon={<OpenRegular />}
-              className={localStyles.actionButton}
-              disabled={!state.setup.config.BLOG_PUBLIC_URL}
-            >
-              {t('dashboard.openSite')} <ArrowRightRegular />
-            </Button>
-          </div>
-        </section>
-      </section>
       <section className={styles.card}>
         <div className={styles.row}>
           <Title3>{t('dashboard.recentDrafts')}</Title3>
@@ -308,6 +233,39 @@ export function DashboardPage() {
         ) : (
           <Text className={localStyles.muted}>{t('dashboard.noDrafts')}</Text>
         )}
+      </section>
+      <section className={localStyles.metrics}>
+        <NavLink to="/posts" className={`${localStyles.metricCard} ${localStyles.metricCardLink}`}>
+          <Text className={localStyles.muted}>{t('dashboard.posts')}</Text>
+          <Text className={localStyles.metricValue}>{state.posts.posts.length}</Text>
+          <StatusBadge status={state.posts.stale ? 'warning' : 'success'}>
+            {state.posts.stale ? t('dashboard.indexStale') : t('dashboard.indexFresh')}
+          </StatusBadge>
+        </NavLink>
+        <NavLink to="/drafts" className={`${localStyles.metricCard} ${localStyles.metricCardLink}`}>
+          <Text className={localStyles.muted}>{t('dashboard.drafts')}</Text>
+          <Text className={localStyles.metricValue}>{state.drafts.drafts.length}</Text>
+          <Text className={localStyles.muted}>{t('dashboard.unsentWork')}</Text>
+        </NavLink>
+        <article className={localStyles.metricCard}>
+          <Text className={localStyles.muted}>{t('dashboard.github')}</Text>
+          <Text className={localStyles.metricValue}>{isGithubConnected(state.github) ? t('settings.connected') : 'missing' in state.github ? t('setup.incomplete') : t('dashboard.connectionUnknown')}</Text>
+          <StatusBadge status={isGithubConnected(state.github) ? 'success' : 'warning'}>
+            {('fullName' in state.github ? state.github.fullName : undefined) ?? ('error' in state.github ? state.github.error : undefined) ?? '-'}
+          </StatusBadge>
+        </article>
+      </section>
+      <section className={styles.card}>
+        <div className={styles.row}>
+          <Title3>{t('dashboard.systemStatus')}</Title3>
+          <StatusBadge status={statusColor(state.setup.configured)}>
+            {state.setup.configured ? t('setup.configured') : t('setup.incomplete')}
+          </StatusBadge>
+        </div>
+        <Text>{t('dashboard.repo')}: {('fullName' in state.github ? state.github.fullName : undefined) ?? `${state.setup.config.GITHUB_OWNER ?? '-'} / ${state.setup.config.GITHUB_REPO ?? '-'}`}</Text>
+        <Text>{t('dashboard.branch')}: {state.setup.config.GITHUB_BRANCH}</Text>
+        <Text>{t('dashboard.postsDir')}: {state.setup.config.POSTS_DIR}</Text>
+        <Text>{t('dashboard.indexGeneratedAt')}: {state.posts.generatedAt ?? '-'}</Text>
       </section>
     </section>
   )

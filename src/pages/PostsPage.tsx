@@ -1,11 +1,12 @@
-import { Body1, Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Spinner, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
-import { DeleteRegular, DocumentEditRegular, FolderRegular, EyeOffRegular, EyeRegular } from '@fluentui/react-icons'
+import { Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Spinner, Text, Title1, makeStyles, tokens } from '@fluentui/react-components'
+import { DeleteRegular, ChevronDownRegular, ChevronRightRegular, FolderRegular, EyeOffRegular, EyeRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { readListViewContext, useListViewContext } from '../lib/listViewContext'
 import { getJson, sendJson } from '../lib/apiClient'
 import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
 import type { BatchPostsResponse, PostContentResponse, PostFile, PostTreeNode, PostTreeResponse, TogglePostPublishedResponse } from '../shared/postTypes'
@@ -50,6 +51,7 @@ const usePostStyles = makeStyles({
       borderLeftColor: tokens.colorNeutralStroke1Hover,
     },
   },
+  folderToggle: { minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'left' },
   folderHeader: {
     display: 'flex',
     gap: tokens.spacingHorizontalS,
@@ -99,6 +101,7 @@ const usePostStyles = makeStyles({
       whiteSpace: 'normal',
     },
   },
+  titleButton: { justifyContent: 'flex-start', textAlign: 'left', padding: 0, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere', fontWeight: tokens.fontWeightSemibold },
   selectionCheckbox: { marginTop: tokens.spacingVerticalXS },
   postActions: {
     display: 'flex',
@@ -149,20 +152,25 @@ const usePostStyles = makeStyles({
       color: tokens.colorNeutralForegroundDisabled,
     },
   },
-  popoverSurface: { display: 'grid', gap: tokens.spacingVerticalM, width: '320px' },
+  popoverSurface: { display: 'grid', gap: tokens.spacingVerticalM, width: 'min(320px, calc(100vw - 32px))' },
   confirmActions: { display: 'flex', justifyContent: 'flex-end', gap: tokens.spacingHorizontalS },
 })
 
 type PostsState =
   | { status: 'loading' }
-  | { status: 'ready'; index: PostTreeResponse; openingRelativeId?: string; deletingRelativeId?: string; togglingRelativeId?: string; batchAction?: 'delete' | 'published'; confirmBatchAction?: 'delete' | 'publish' | 'unpublish'; selectedRelativeIds: string[]; query: string; filter: 'all' | 'published' | 'unpublished'; sort: 'published' | 'title'; message?: string; syncing?: boolean }
+  | { status: 'ready'; index: PostTreeResponse; openingRelativeId?: string; deletingRelativeId?: string; togglingRelativeId?: string; batchAction?: 'delete' | 'publish' | 'unpublish'; confirmBatchAction?: 'delete' | 'publish' | 'unpublish'; selectedRelativeIds: string[]; query: string; filter: 'all' | 'published' | 'unpublished'; sort: 'published' | 'title'; message?: string; syncing?: boolean }
   | { status: 'error'; message: string }
 
 type PostsLocationState = {
   message?: string
 }
 
+const listContextKey = 'posts-list-context'
+const defaultView = { query: '', filter: 'all', sort: 'published', collapsedFolders: [] as string[] }
+
 type TreeProps = {
+  collapsedFolders: ReadonlySet<string>
+  onToggleFolder: (id: string) => void
   nodes: PostTreeNode[]
   postsById: Map<string, PostFile>
   onOpen: (post: PostFile) => void
@@ -229,7 +237,8 @@ function refreshTreeSortDates(nodes: PostTreeNode[], postsById: Map<string, Post
     return [{ ...node, sortPublishedAt: post.metadata?.publishedAt ?? post.publishedAt ?? post.date }]
   }))
 }
-function PostTree({ nodes, postsById, onOpen, onDelete, onTogglePublished, selectedRelativeIds, onToggleSelect, batchBusy, openingRelativeId, deletingRelativeId, togglingRelativeId }: TreeProps) {
+
+function PostTree({ collapsedFolders, onToggleFolder, nodes, postsById, onOpen, onDelete, onTogglePublished, selectedRelativeIds, onToggleSelect, batchBusy, openingRelativeId, deletingRelativeId, togglingRelativeId }: TreeProps) {
   const localStyles = usePostStyles()
   if (nodes.length === 0) return null
   return (
@@ -238,13 +247,12 @@ function PostTree({ nodes, postsById, onOpen, onDelete, onTogglePublished, selec
         node.type === 'folder' ? (
           <section className={localStyles.folder} key={node.id} data-post-tree-node={`folder:${node.id}`}>
             <div className={localStyles.folderHeader}>
-              <FolderRegular />
-              <Text weight="semibold">{node.name}</Text>
+              <Button className={localStyles.folderToggle} appearance="subtle" icon={collapsedFolders.has(node.id) ? <ChevronRightRegular /> : <ChevronDownRegular />} aria-expanded={!collapsedFolders.has(node.id)} onClick={() => onToggleFolder(node.id)}><FolderRegular /> {node.name}</Button>
               {node.sortPublishedAt ? <Text size={200}>{node.sortPublishedAt}</Text> : null}
             </div>
-            <div className={localStyles.childGrid}>
-              <PostTree nodes={node.children ?? []} postsById={postsById} onOpen={onOpen} onDelete={onDelete} onTogglePublished={onTogglePublished} selectedRelativeIds={selectedRelativeIds} onToggleSelect={onToggleSelect} batchBusy={batchBusy} openingRelativeId={openingRelativeId} deletingRelativeId={deletingRelativeId} togglingRelativeId={togglingRelativeId} />
-            </div>
+            {!collapsedFolders.has(node.id) ? <div className={localStyles.childGrid}>
+              <PostTree collapsedFolders={collapsedFolders} onToggleFolder={onToggleFolder} nodes={node.children ?? []} postsById={postsById} onOpen={onOpen} onDelete={onDelete} onTogglePublished={onTogglePublished} selectedRelativeIds={selectedRelativeIds} onToggleSelect={onToggleSelect} batchBusy={batchBusy} openingRelativeId={openingRelativeId} deletingRelativeId={deletingRelativeId} togglingRelativeId={togglingRelativeId} />
+            </div> : null}
           </section>
         ) : (() => {
           const post = (node.postRef ? postsById.get(node.postRef) : undefined) ?? node.post
@@ -299,12 +307,11 @@ function PostCard({
     <article className={styles.postCard} data-post-tree-node={`post:${post.relativeId}`}>
       <Checkbox className={styles.selectionCheckbox} checked={selected} onChange={onToggleSelect} disabled={batchBusy} aria-label={post.title} />
       <span className={styles.postMeta}>
-        <Text weight="semibold" truncate>{post.title}</Text>
+        <Button className={styles.titleButton} appearance="subtle" disabled={batchBusy || opening || deleting || toggling} onClick={() => onOpen(post)}>{post.title}</Button>
         <Text size={200} truncate>{post.relativeId}</Text>
         <Text size={200}>{post.metadata?.publishedAt ?? post.publishedAt ?? post.date ?? '-'} · {published ? t('posts.publishedStatus') : t('posts.unpublishedStatus')}</Text>
       </span>
       <span className={styles.postActions}>
-        <Button appearance="primary" icon={opening ? <Spinner size="tiny" /> : <DocumentEditRegular />} disabled={batchBusy || opening || deleting || toggling} onClick={() => onOpen(post)}>{t('actions.edit')}</Button>
         <TogglePublishedPopover
           disabled={batchBusy || opening || deleting || toggling}
           busy={toggling}
@@ -323,7 +330,12 @@ export function PostsPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
+  const [savedView] = useState(() => readListViewContext(listContextKey, defaultView).view)
+  const [collapsedFolders, setCollapsedFolders] = useState(savedView.collapsedFolders)
   const [state, setState] = useState<PostsState>({ status: 'loading' })
+  const viewContext = useMemo(() => state.status === 'ready' ? { query: state.query, filter: state.filter, sort: state.sort, collapsedFolders } : null, [state, collapsedFolders])
+  useListViewContext(listContextKey, viewContext)
+  const restoredFilters = useMemo(() => ({ query: savedView.query, filter: ['all', 'published', 'unpublished'].includes(savedView.filter) ? savedView.filter as 'all' | 'published' | 'unpublished' : 'all' as const, sort: savedView.sort === 'title' ? 'title' as const : 'published' as const }), [savedView])
   const locationState = location.state as PostsLocationState | null
   const requestSequence = useRef(0)
   const postsById = useMemo(
@@ -349,7 +361,7 @@ export function PostsPage() {
     if (cached) {
       setState((current) => current.status === 'ready'
         ? { ...current, index: cached, syncing: true }
-        : { status: 'ready', index: cached, selectedRelativeIds: [], query: '', filter: 'all', sort: 'published', message: locationState?.message, syncing: true })
+        : { status: 'ready', index: cached, selectedRelativeIds: [], ...restoredFilters, message: locationState?.message, syncing: true })
     } else {
       setState({ status: 'loading' })
     }
@@ -360,14 +372,14 @@ export function PostsPage() {
         setCachedAdminIndex(index)
         setState((current) => current.status === 'ready'
           ? { ...current, index, selectedRelativeIds: current.selectedRelativeIds.filter((id) => index.posts.some((post) => post.relativeId === id)), syncing: false }
-          : { status: 'ready', index, selectedRelativeIds: [], query: '', filter: 'all', sort: 'published', message: locationState?.message, syncing: false })
+          : { status: 'ready', index, selectedRelativeIds: [], ...restoredFilters, message: locationState?.message, syncing: false })
       })
       .catch((error: unknown) => {
         if (requestId !== requestSequence.current) return
         const message = error instanceof Error ? error.message : 'Unknown error'
         setState((current) => (current.status === 'ready' ? { ...current, syncing: false, message } : { status: 'error', message }))
       })
-  }, [locationState?.message])
+  }, [locationState?.message, restoredFilters])
 
   const openPost = (post: PostFile) => {
     if (state.status !== 'ready') return
@@ -465,7 +477,7 @@ export function PostsPage() {
       return
     }
     const ids = state.selectedRelativeIds
-    setState((current) => current.status === 'ready' ? { ...current, batchAction: 'published', confirmBatchAction: undefined, message: undefined } : current)
+    setState((current) => current.status === 'ready' ? { ...current, batchAction: action, confirmBatchAction: undefined, message: undefined } : current)
     void sendJson<BatchPostsResponse>('/posts/batch', 'POST', { relativeIds: ids, action: 'published', published })
       .then((response) => {
         requestSequence.current += 1
@@ -519,20 +531,17 @@ export function PostsPage() {
           {state.status === 'ready' && state.syncing && (
             <div className={localStyles.syncingIndicator}>
               <Spinner size="tiny" />
-              <Text size={200}>正在拉取最新数据...</Text>
+              <Text size={200}>{t('dashboard.syncing')}</Text>
             </div>
           )}
         </div>
-        <Body1>{t('posts.description')}</Body1>
+        <Button onClick={load} disabled={state.syncing || Boolean(state.batchAction)} icon={state.syncing ? <Spinner size="tiny" /> : undefined}>{t('posts.refresh')}</Button>
       </header>
+      {state.message ? <section className={localStyles.folder}><Text role="status">{state.message}</Text></section> : null}
       {state.index.posts.length === 0 ? (
         <EmptyState title={t('posts.emptyTitle')} description={t('posts.emptyDescription')} />
       ) : (
         <section className={styles.card}>
-          <div className={styles.row}>
-            <Title3>{t('posts.loaded')}: {state.index.posts.length}</Title3>
-            {state.index.generatedAt ? <Text>{t('posts.generatedAt')}: {state.index.generatedAt}</Text> : null}
-          </div>
           <div className={localStyles.controls}>
             <div className={localStyles.controlRow}>
               <Field label={t('posts.search')}>
@@ -551,21 +560,21 @@ export function PostsPage() {
                   <option value="title">{t('posts.sortTitle')}</option>
                 </Select>
               </Field>
-              <Button onClick={load} disabled={state.syncing || Boolean(state.batchAction)} icon={state.syncing ? <Spinner size="tiny" /> : undefined}>{t('posts.refresh')}</Button>
             </div>
           </div>
-          {state.message ? <section className={localStyles.folder}><Text role="status">{state.message}</Text></section> : null}
           <div className={localStyles.bulkBar}>
             <Checkbox checked={visiblePosts.length > 0 && visiblePosts.every((post) => state.selectedRelativeIds.includes(post.relativeId))} disabled={visiblePosts.length === 0 || Boolean(state.batchAction)} onChange={selectAllPosts} label={t('posts.selectAll')} />
             <Text>{t('posts.selectedCount', { count: state.selectedRelativeIds.length })}</Text>
             {state.selectedRelativeIds.length > 0 ? <>
               <Button appearance="subtle" disabled={Boolean(state.batchAction)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, selectedRelativeIds: [] } : current)}>{t('posts.clearSelection')}</Button>
               <Button appearance="secondary" disabled={Boolean(state.batchAction)} icon={state.batchAction === 'delete' ? <Spinner size="tiny" /> : <DeleteRegular />} onClick={batchDeletePosts}>{t('posts.deleteSelected')}</Button>
-              <Button disabled={Boolean(state.batchAction)} icon={state.batchAction === 'published' ? <Spinner size="tiny" /> : <EyeRegular />} onClick={() => batchTogglePublished(true)}>{t('posts.publishSelected')}</Button>
-              <Button disabled={Boolean(state.batchAction)} icon={state.batchAction === 'published' ? <Spinner size="tiny" /> : <EyeOffRegular />} onClick={() => batchTogglePublished(false)}>{t('posts.unpublishSelected')}</Button>
+              <Button disabled={Boolean(state.batchAction)} icon={state.batchAction === 'publish' ? <Spinner size="tiny" /> : <EyeRegular />} onClick={() => batchTogglePublished(true)}>{t('posts.publishSelected')}</Button>
+              <Button disabled={Boolean(state.batchAction)} icon={state.batchAction === 'unpublish' ? <Spinner size="tiny" /> : <EyeOffRegular />} onClick={() => batchTogglePublished(false)}>{t('posts.unpublishSelected')}</Button>
             </> : null}
           </div>
           <PostTree
+            collapsedFolders={new Set(collapsedFolders)}
+            onToggleFolder={(id) => setCollapsedFolders((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
             nodes={filteredTree}
             postsById={postsById}
             onOpen={openPost}
@@ -622,8 +631,7 @@ function TogglePublishedPopover({
     <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
       <PopoverTrigger disableButtonEnhancement>
         <Button
-          appearance={published ? 'secondary' : 'primary'}
-          className={published ? undefined : styles.publishButton}
+          appearance="secondary"
           icon={icon}
           disabled={disabled}
         >

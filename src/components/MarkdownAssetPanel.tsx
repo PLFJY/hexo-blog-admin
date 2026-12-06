@@ -1,10 +1,12 @@
 import {
   Button,
   Dialog,
+  DialogActions,
   DialogBody,
   DialogContent,
   DialogSurface,
   DialogTitle,
+  Field,
   Input,
   Menu,
   MenuButton,
@@ -12,9 +14,6 @@ import {
   MenuList,
   MenuPopover,
   MenuTrigger,
-  Popover,
-  PopoverSurface,
-  PopoverTrigger,
   SearchBox,
   Text,
   Tooltip,
@@ -22,7 +21,7 @@ import {
   mergeClasses,
   tokens,
 } from '@fluentui/react-components'
-import { ArrowClockwiseRegular, CopyRegular, DeleteRegular, ImageAddRegular, MoreHorizontalRegular, OpenRegular, RenameRegular, ResizeImageRegular } from '@fluentui/react-icons'
+import { ArrowClockwiseRegular, ClipboardPasteRegular, CopyRegular, DeleteRegular, ImageAddRegular, MoreHorizontalRegular, OpenRegular, RenameRegular, ResizeImageRegular } from '@fluentui/react-icons'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
@@ -128,6 +127,7 @@ const useStyles = makeStyles({
     flexShrink: 0,
     gap: tokens.spacingHorizontalXS,
   },
+  uploadButton: { minHeight: '32px' },
   itemAction: {
     minWidth: '32px',
     width: '32px',
@@ -611,9 +611,14 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     return asset.publicUrl ?? fallbackPreviewUrl(asset)
   }
 
-  const copyPath = (path: string) => {
-    void navigator.clipboard?.writeText(path)
-    setMessageForOperation(operationToken, { kind: 'success', text: t('assets.pathCopied') })
+  const copyPath = async (path: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error(t('assets.copyFailed'))
+      await navigator.clipboard.writeText(path)
+      setMessageForOperation(operationToken, { kind: 'success', text: t('assets.pathCopied') })
+    } catch {
+      setMessageForOperation(operationToken, { kind: 'error', text: t('assets.copyFailed') })
+    }
   }
 
   const openPreview = (asset: ImageWarehouseSourceAsset | (DraftAsset & { kind: 'temp' })) => {
@@ -628,10 +633,10 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
     <section className={styles.panel} data-testid="markdown-asset-panel">
       <div className={styles.header}>
         <Tooltip content={t('assets.upload')} relationship="label">
-          <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ImageAddRegular />} aria-label={t('assets.upload')} onClick={() => inputRef.current?.click()} disabled={!relativeId || uploadDisabled || operationsDisabled} />
+          <Button className={styles.uploadButton} appearance="secondary" size="small" icon={<ImageAddRegular />} aria-label={t('assets.upload')} onClick={() => inputRef.current?.click()} disabled={!relativeId || uploadDisabled || operationsDisabled}>{t('assets.upload')}</Button>
         </Tooltip>
         <Tooltip content={t('assets.uploadFromClipboard')} relationship="label">
-          <Button className={styles.itemAction} appearance="subtle" size="small" icon={<CopyRegular />} aria-label={t('assets.uploadFromClipboard')} onClick={() => void uploadFromClipboard()} disabled={!relativeId || uploadDisabled || operationsDisabled} />
+          <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ClipboardPasteRegular />} aria-label={t('assets.uploadFromClipboard')} onClick={() => void uploadFromClipboard()} disabled={!relativeId || uploadDisabled || operationsDisabled} />
         </Tooltip>
         <Tooltip content={t('actions.refresh')} relationship="label">
           <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ArrowClockwiseRegular />} aria-label={t('actions.refresh')} onClick={() => void refresh()} disabled={!draftId} />
@@ -795,7 +800,6 @@ function SourceAssetRenameDialog({
   onClose: () => void
   onConfirm: (filename: string) => void
 }) {
-  const styles = useStyles()
   const { t } = useTranslation()
   const [filename, setFilename] = useState(asset.filename)
   const duplicate = existingFilenames.includes(filename.trim())
@@ -806,22 +810,14 @@ function SourceAssetRenameDialog({
           <DialogTitle>{t('assets.renameSourceAsset')}</DialogTitle>
           <DialogContent>
             <Text>{t('assets.renameSourceDescription')}</Text>
-            <Input value={filename} onChange={(_, data) => setFilename(data.value)} style={{margin: '10px 0px 0px 0px'}} />
-            {duplicate ? <Text>{t('assets.filenameDuplicate')}</Text> : null}
-            <Popover>
-              <PopoverTrigger disableButtonEnhancement>
-                <Button appearance="primary" disabled={!filename.trim() || filename === asset.filename || duplicate} style={{margin: '10px 0px 0px 10px'}}>{t('assets.renameSourceAsset')}</Button>
-              </PopoverTrigger>
-              <PopoverSurface className={styles.popoverSurface}>
-                <Text weight="semibold">{t('assets.confirmRenameTitle')}</Text>
-                <Text>{t('assets.confirmRenameDescription')}</Text>
-                <div className={styles.confirmActions}>
-                  <Button onClick={onClose}>{t('actions.cancel')}</Button>
-                  <Button appearance="primary" onClick={() => onConfirm(filename)}>{t('actions.confirm')}</Button>
-                </div>
-              </PopoverSurface>
-            </Popover>
+            <Field label={t('assets.filename')} validationMessage={duplicate ? t('assets.filenameDuplicate') : undefined} validationState={duplicate ? 'error' : 'none'}>
+              <Input autoFocus value={filename} onChange={(_, data) => setFilename(data.value)} />
+            </Field>
           </DialogContent>
+          <DialogActions>
+            <Button onClick={onClose}>{t('actions.cancel')}</Button>
+            <Button appearance="primary" disabled={!filename.trim() || filename.trim() === asset.filename || duplicate} onClick={() => onConfirm(filename.trim())}>{t('assets.renameSourceAsset')}</Button>
+          </DialogActions>
         </DialogBody>
       </DialogSurface>
     </Dialog>

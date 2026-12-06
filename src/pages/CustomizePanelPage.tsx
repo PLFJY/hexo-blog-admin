@@ -31,6 +31,7 @@ import {
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
+import { UnsavedConfigurationGuard } from '../components/UnsavedConfigurationGuard'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
 import { MarkdownEditor } from '../components/MarkdownEditor'
@@ -371,6 +372,7 @@ export function CustomizePanelPage() {
 
   return (
     <section className={styles.page}>
+      <UnsavedConfigurationGuard dirty={JSON.stringify(state.data) !== JSON.stringify(state.serverData)} saving={Boolean(state.saving)} />
       <header className={styles.header}>
         <div>
           <BackToCustomizeButton adapterId={state.panel.panel.adapterId} />
