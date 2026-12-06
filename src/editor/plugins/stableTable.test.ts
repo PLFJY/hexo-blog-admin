@@ -53,6 +53,14 @@ describe('StableTablePlugin', () => {
     expect(editor.state.doc.toString()).toBe(source)
   })
 
+  it('does not treat pipes inside inline code as cell separators', () => {
+    const source = 'Name | Value\n---|---\n`a|b` | outside'
+    const editor = mount(source).view
+
+    expect(editor.dom.querySelectorAll('.cm-draftly-table-cell')).toHaveLength(4)
+    expect(editor.state.doc.toString()).toBe(source)
+  })
+
   it('leaves incomplete table syntax as source and does not rewrite it', () => {
     const source = 'Name | Value\nA | 1'
     const { view: editor } = mount(source)
@@ -67,5 +75,13 @@ describe('StableTablePlugin', () => {
     expect(editor.state.doc.toString()).toBe('Name | Value | |\n---|--- | ---\nA | 1 | |')
     editor.dom.querySelector<HTMLButtonElement>('.cm-draftly-table-control-row')?.click()
     expect(editor.state.doc.lines).toBe(4)
+  })
+
+  it('adds a column to a one-column table', () => {
+    const source = '| Value |\n| --- |\n| only |'
+    const editor = mount(source).view
+    editor.dom.querySelector<HTMLButtonElement>('.cm-draftly-table-control-column')?.click()
+
+    expect(editor.state.doc.toString()).toBe('| Value | |\n| --- | ---|\n| only | |')
   })
 })

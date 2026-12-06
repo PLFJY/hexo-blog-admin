@@ -27,6 +27,27 @@ const cellMark = (header: boolean, alignment: Alignment, last: boolean) =>
 function pipePositions(text: string) {
   const positions: number[] = []
   for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '`') {
+      let tickCount = 1
+      while (text[index + tickCount] === '`') tickCount += 1
+      let escaped = 0
+      for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) escaped += 1
+      if (escaped % 2 === 0) {
+        let close = index + tickCount
+        while (close < text.length) {
+          const next = text.indexOf('`', close)
+          if (next < 0) break
+          let closeCount = 1
+          while (text[next + closeCount] === '`') closeCount += 1
+          if (closeCount === tickCount) {
+            index = next + closeCount - 1
+            break
+          }
+          close = next + closeCount
+        }
+      }
+      continue
+    }
     if (text[index] !== '|') continue
     let slashes = 0
     for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) slashes += 1

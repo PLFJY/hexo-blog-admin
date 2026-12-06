@@ -110,3 +110,14 @@ export function ensureFrontMatterDate(markdown: string, dateIso = new Date().toI
   const scalar = replaceTopLevelValue(markdown, 'date', dateIso)
   return scalar ?? addTopLevelValue(markdown, 'date', dateIso)
 }
+
+/** Checks whether a saved document differs only by the date added during server-side draft creation. */
+export function matchesMarkdownAfterDateNormalization(markdown: string, savedMarkdown: string) {
+  if (markdown === savedMarkdown) return true
+  const saved = parseFrontMatter(savedMarkdown)
+  if (!saved) return false
+  const date = saved.document.get('date')
+  if (!hasUsableDate(date)) return false
+  const savedDate = date instanceof Date ? date.toISOString() : scalarString(date).trim()
+  return ensureFrontMatterDate(markdown, savedDate) === savedMarkdown
+}

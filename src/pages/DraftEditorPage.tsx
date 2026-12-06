@@ -28,6 +28,7 @@ import { validateMermaidMarkdown } from '../lib/mermaidValidation'
 import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
 import type { DraftListResponse, DraftRecord, PublishDraftResponse } from '../shared/draftTypes'
+import { matchesMarkdownAfterDateNormalization } from '../shared/frontMatter'
 import { applyMarkdownTextReplacements, createMarkdownAssetReplacements, removeMarkdownImageReferences } from '../shared/markdownAssets'
 import type { PostAsset, PostAssetIndexResponse, PostContentResponse, PostTreeResponse } from '../shared/postTypes'
 import { buildPostAssetPaths } from '../features/posts/postPathUtils'
@@ -963,7 +964,8 @@ export function DraftEditorPage() {
         }
         if (latestDraft) {
           const cloudMetadata = draftSnapshotMetadata(latestDraft)
-          const matchesSubmitted = latestDraft.markdown === task.markdown
+          const matchesSubmitted = (latestDraft.markdown === task.markdown
+            || (!submittedDraft.id && matchesMarkdownAfterDateNormalization(task.markdown, latestDraft.markdown)))
             && latestDraft.sourceRelativeId === submittedMetadata.sourceRelativeId
             && latestDraft.relativeId === task.relativeId
           if (matchesSubmitted) {

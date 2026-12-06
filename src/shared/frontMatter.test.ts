@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ensureFrontMatterDate, extractFrontMatterTitle, readFrontMatterBoolean, setFrontMatterBoolean, stripFrontMatter } from './frontMatter'
+import { ensureFrontMatterDate, extractFrontMatterTitle, matchesMarkdownAfterDateNormalization, readFrontMatterBoolean, setFrontMatterBoolean, stripFrontMatter } from './frontMatter'
 
 describe('front matter helpers', () => {
   it('preserves CRLF and body bytes when stripping valid front matter', () => {
@@ -27,5 +27,14 @@ describe('front matter helpers', () => {
   it('adds date metadata with the existing line ending convention', () => {
     expect(ensureFrontMatterDate('Body\r\n', '2026-12-04T00:00:00.000Z'))
       .toBe('---\r\ndate: 2026-12-04T00:00:00.000Z\r\n---\r\n\r\nBody\r\n')
+  })
+
+  it('recognizes only the server-added date when reconciling an unknown create result', () => {
+    const source = '---\ntitle: Example # keep this\ntags: [one, two]\n---\n\nBody\n'
+    const saved = ensureFrontMatterDate(source, '2026-12-04T00:00:00.000Z')
+
+    expect(matchesMarkdownAfterDateNormalization(source, saved)).toBe(true)
+    expect(matchesMarkdownAfterDateNormalization(`${source}new local edit`, saved)).toBe(false)
+    expect(matchesMarkdownAfterDateNormalization(source, saved.replace('title: Example', 'title: Another'))).toBe(false)
   })
 })

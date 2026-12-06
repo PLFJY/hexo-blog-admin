@@ -25,7 +25,7 @@ import { ArrowClockwiseRegular, CopyRegular, DeleteRegular, ImageAddRegular, Mor
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
-import { buildApiUrl, getJson, sendJson } from '../lib/apiClient'
+import { ApiError, buildApiUrl, getJson, sendJson } from '../lib/apiClient'
 import { readImagesFromClipboard } from '../lib/clipboardImages'
 import { formatBytes } from '../lib/formatBytes'
 import { IMAGE_COMPRESSION_THRESHOLD_BYTES, compressImageToWebp, isCompressibleImage } from '../lib/imageCompression'
@@ -445,7 +445,13 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
             })}`,
           })
         } catch (error) {
-          setMessageForOperation(expectedToken, { kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' })
+          const payload = error instanceof ApiError && typeof error.payload === 'object' && error.payload !== null
+            ? error.payload as { code?: unknown }
+            : undefined
+          const message = error instanceof ApiError && payload?.code === 'DRAFT_EXISTS'
+            ? t('assets.existingDraftUploadBlocked')
+            : error instanceof Error ? error.message : 'Unknown error'
+          setMessageForOperation(expectedToken, { kind: 'error', text: message })
         }
       }
     } finally {

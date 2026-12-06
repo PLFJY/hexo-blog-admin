@@ -10,6 +10,7 @@ const schemaStatements = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
+    is_placeholder INTEGER NOT NULL DEFAULT 0,
     operation_token TEXT,
     publish_token TEXT,
     publish_started_at TEXT
@@ -60,6 +61,13 @@ export async function ensureD1Schema(env: WorkerEnv): Promise<void> {
     .then(async () => {
       await ensureColumn(env, 'drafts', 'source_relative_id', 'source_relative_id TEXT')
       await ensureColumn(env, 'drafts', 'revision', 'revision INTEGER NOT NULL DEFAULT 1')
+      await ensureColumn(env, 'drafts', 'is_placeholder', 'is_placeholder INTEGER NOT NULL DEFAULT 0')
+      // Before placeholders had an explicit marker, only image uploads created
+      // empty revision-1 rows with an attached manifest and no source post.
+      await database.prepare(`UPDATE drafts SET is_placeholder = 1
+        WHERE is_placeholder = 0 AND revision = 1 AND markdown = '' AND title = ''
+          AND source_relative_id IS NULL
+          AND EXISTS (SELECT 1 FROM draft_assets WHERE draft_assets.draft_id = drafts.id)`).run()
       await ensureColumn(env, 'drafts', 'operation_token', 'operation_token TEXT')
       await ensureColumn(env, 'drafts', 'publish_token', 'publish_token TEXT')
       await ensureColumn(env, 'drafts', 'publish_started_at', 'publish_started_at TEXT')

@@ -62,4 +62,39 @@ describe('temporary draft session identity', () => {
     closeCopy()
     closeOwner()
   })
+
+  it('keeps one owner when copied tabs claim the same session without BroadcastChannel', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('BroadcastChannel', undefined)
+    const firstSettled = vi.fn()
+    const secondSettled = vi.fn()
+    const closeFirst = watchTemporaryDraftSession('simultaneous-copy', firstSettled, 120)
+    const closeSecond = watchTemporaryDraftSession('simultaneous-copy', secondSettled, 120)
+
+    await vi.advanceTimersByTimeAsync(120)
+
+    expect([firstSettled.mock.calls[0]?.[0], secondSettled.mock.calls[0]?.[0]].sort()).toEqual([false, true])
+    closeFirst()
+    closeSecond()
+    expect(Object.keys(window.localStorage).filter((key) => key.startsWith('hexo-blog-admin:draft-session-owner:'))).toHaveLength(0)
+  })
+
+  it('detects a copied tab opened later without changing the existing owner', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('BroadcastChannel', undefined)
+    const ownerSettled = vi.fn()
+    const copySettled = vi.fn()
+    const closeOwner = watchTemporaryDraftSession('later-copy', ownerSettled, 120)
+
+    await vi.advanceTimersByTimeAsync(120)
+    expect(ownerSettled).toHaveBeenCalledWith(false)
+
+    const closeCopy = watchTemporaryDraftSession('later-copy', copySettled, 120)
+    await vi.advanceTimersByTimeAsync(120)
+
+    expect(copySettled).toHaveBeenCalledWith(true)
+    expect(ownerSettled).toHaveBeenCalledTimes(1)
+    closeCopy()
+    closeOwner()
+  })
 })

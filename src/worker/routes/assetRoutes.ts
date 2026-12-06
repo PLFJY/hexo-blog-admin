@@ -11,6 +11,7 @@ import {
 } from '../services/d1/d1DraftAssets'
 import { withDraftAssetManifestPublicUrls, withDraftAssetMutationPublicUrls } from '../services/assets/publicDraftAssetUrl'
 import { AssetNameTakenError } from '../services/assets/assetUsage'
+import { DraftConflictError } from '../services/d1/d1Drafts'
 import { requireConfig } from '../utils/config'
 import { json } from '../utils/response'
 
@@ -45,6 +46,20 @@ const manifestToAssetCacheGroup = (manifest: DraftAssetManifest): AssetCacheGrou
   updatedAt: manifest.updatedAt,
 })
 
+async function uploadDraftAssetResponse(env: WorkerEnv, options: Parameters<typeof putDraftAsset>[1]): Promise<Response> {
+  try {
+    return json(
+      withDraftAssetMutationPublicUrls(env, await putDraftAsset(env, options)),
+      { status: 201 },
+    )
+  } catch (error) {
+    if (error instanceof DraftConflictError) {
+      return json({ error: 'CONFLICT', code: error.code, message: error.message }, { status: 409 })
+    }
+    throw error
+  }
+}
+
 export async function handleAssets(env: WorkerEnv, request: Request): Promise<Response> {
   const url = new URL(request.url)
   const draftId = url.searchParams.get('draftId')
@@ -68,20 +83,14 @@ export async function handleAssets(env: WorkerEnv, request: Request): Promise<Re
         return json({ error: 'BAD_REQUEST', message: 'filename, relativeId and contentBase64 are required' }, { status: 400 })
       }
 
-      return json(
-        withDraftAssetMutationPublicUrls(
-          env,
-          await putDraftAsset(env, {
-            postsDir: requireConfig(env).POSTS_DIR,
-            draftId: body.draftId,
-            relativeId: body.relativeId,
-            filename: body.filename,
-            contentType: body.contentType ?? 'application/octet-stream',
-            body: base64ToArrayBuffer(body.contentBase64),
-          }),
-        ),
-        { status: 201 },
-      )
+      return uploadDraftAssetResponse(env, {
+        postsDir: requireConfig(env).POSTS_DIR,
+        draftId: body.draftId,
+        relativeId: body.relativeId,
+        filename: body.filename,
+        contentType: body.contentType ?? 'application/octet-stream',
+        body: base64ToArrayBuffer(body.contentBase64),
+      })
     }
 
     const headerFilename = request.headers.get('x-asset-filename')
@@ -94,20 +103,14 @@ export async function handleAssets(env: WorkerEnv, request: Request): Promise<Re
         return json({ error: 'BAD_REQUEST', message: 'filename and relativeId are required' }, { status: 400 })
       }
 
-      return json(
-        withDraftAssetMutationPublicUrls(
-          env,
-          await putDraftAsset(env, {
-            postsDir: requireConfig(env).POSTS_DIR,
-            draftId: headerDraftId ? decodeURIComponent(headerDraftId) : undefined,
-            relativeId: postRelativeId,
-            filename,
-            contentType: request.headers.get('content-type') ?? 'application/octet-stream',
-            body: await request.arrayBuffer(),
-          }),
-        ),
-        { status: 201 },
-      )
+      return uploadDraftAssetResponse(env, {
+        postsDir: requireConfig(env).POSTS_DIR,
+        draftId: headerDraftId ? decodeURIComponent(headerDraftId) : undefined,
+        relativeId: postRelativeId,
+        filename,
+        contentType: request.headers.get('content-type') ?? 'application/octet-stream',
+        body: await request.arrayBuffer(),
+      })
     }
 
     const formData = await request.formData()
@@ -118,20 +121,14 @@ export async function handleAssets(env: WorkerEnv, request: Request): Promise<Re
       return json({ error: 'BAD_REQUEST', message: 'file and relativeId are required' }, { status: 400 })
     }
 
-    return json(
-      withDraftAssetMutationPublicUrls(
-        env,
-        await putDraftAsset(env, {
-          postsDir: requireConfig(env).POSTS_DIR,
-          draftId: postDraftId || undefined,
-          relativeId: postRelativeId,
-          filename: file.name,
-          contentType: file.type,
-          body: await file.arrayBuffer(),
-        }),
-      ),
-      { status: 201 },
-    )
+    return uploadDraftAssetResponse(env, {
+      postsDir: requireConfig(env).POSTS_DIR,
+      draftId: postDraftId || undefined,
+      relativeId: postRelativeId,
+      filename: file.name,
+      contentType: file.type,
+      body: await file.arrayBuffer(),
+    })
   }
 
   if (request.method === 'DELETE') {

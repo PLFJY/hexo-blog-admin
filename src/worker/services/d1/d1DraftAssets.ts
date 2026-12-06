@@ -14,7 +14,7 @@ import { AssetNameTakenError, isSharedAssetNameTaken } from '../assets/assetUsag
 import { createDraftId, resolveDraftId } from './draftIds'
 import { ensureD1Schema } from './d1Schema'
 import { deleteAssetBlob, getAssetBlob, putAssetBlob, type AssetBlob } from '../storage/assetBlobStore'
-import { acquireDraftPublishLock, DraftNotFoundError, getDraft, releaseDraftPublishLock } from './d1Drafts'
+import { acquireDraftPublishLock, DraftConflictError, DraftNotFoundError, getDraft, releaseDraftPublishLock } from './d1Drafts'
 
 type DraftAssetRow = {
   id: string
@@ -180,14 +180,25 @@ export async function putDraftAsset(env: WorkerEnv, options: PutDraftAssetOption
     ...layout,
   })
   const now = nowIso()
-  await db(env)
+  const database = db(env)
+  if (!requestedDraftId) {
+    const existing = await database.prepare('SELECT 1 AS present FROM drafts WHERE id = ?1 OR relative_id = ?2')
+      .bind(draftId, relativeId)
+      .first<{ present: number }>()
+    if (existing) throw new DraftConflictError('DRAFT_EXISTS', `A draft already exists for ${relativeId}`)
+  }
+  const placeholder = await database
     .prepare(
-      `INSERT INTO drafts (id, relative_id, title, markdown, created_at, updated_at)
-       VALUES (?1, ?2, '', '', ?3, ?3)
+      `INSERT INTO drafts (id, relative_id, title, markdown, created_at, updated_at, is_placeholder)
+       VALUES (?1, ?2, '', '', ?3, ?3, 1)
        ON CONFLICT(id) DO NOTHING`,
     )
     .bind(draftId, relativeId, now)
     .run()
+  const ownsPlaceholder = !requestedDraftId && (placeholder.meta?.changes ?? 0) > 0
+  if (!requestedDraftId && !ownsPlaceholder) {
+    throw new DraftConflictError('DRAFT_EXISTS', `A draft already exists for ${relativeId}`)
+  }
   // Uploading an image may happen before the user saves the editor, so create a placeholder draft row.
   const asset: DraftAsset = {
     key,
@@ -201,53 +212,65 @@ export async function putDraftAsset(env: WorkerEnv, options: PutDraftAssetOption
     finalRepoPath: paths.finalRepoPath,
   }
 
-  return withDraftMutationLock(env, draftId, async () => {
-    const existing = await db(env)
-      .prepare(
-        `SELECT id, r2_key
-         FROM draft_assets
-         WHERE draft_id = ?1 AND markdown_path = ?2
-         LIMIT 1`,
-      )
-      .bind(draftId, asset.markdownPath)
-      .first<{ id: string; r2_key: string }>()
+  try {
+    return await withDraftMutationLock(env, draftId, async () => {
+      const existing = await db(env)
+        .prepare(
+          `SELECT id, r2_key
+           FROM draft_assets
+           WHERE draft_id = ?1 AND markdown_path = ?2
+           LIMIT 1`,
+        )
+        .bind(draftId, asset.markdownPath)
+        .first<{ id: string; r2_key: string }>()
 
-    // Keep the old object until the D1 manifest points at the uploaded replacement.
-    await putObject(env, key, options.body, asset)
-    try {
-      if (existing) {
-        const updated = await db(env)
-          .prepare(
-            `UPDATE draft_assets
-             SET relative_id = ?1,
-                 r2_key = ?2,
-                 filename = ?3,
-                 content_type = ?4,
-                 size = ?5,
-                 markdown_path = ?6,
-                 final_repo_path = ?7,
-                 updated_at = ?8
-             WHERE id = ?9 AND r2_key = ?10`,
-          )
-          .bind(relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, existing.id, existing.r2_key)
-          .run()
-        if ((updated.meta?.changes ?? 0) === 0) throw new Error('Draft asset changed while it was being replaced')
-      } else {
-        await db(env)
-          .prepare(
-            `INSERT INTO draft_assets (id, draft_id, relative_id, r2_key, filename, content_type, size, markdown_path, final_repo_path, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
-          )
-          .bind(crypto.randomUUID(), draftId, relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, now)
-          .run()
+      // Keep the old object until the D1 manifest points at the uploaded replacement.
+      await putObject(env, key, options.body, asset)
+      try {
+        if (existing) {
+          const updated = await db(env)
+            .prepare(
+              `UPDATE draft_assets
+               SET relative_id = ?1,
+                   r2_key = ?2,
+                   filename = ?3,
+                   content_type = ?4,
+                   size = ?5,
+                   markdown_path = ?6,
+                   final_repo_path = ?7,
+                   updated_at = ?8
+               WHERE id = ?9 AND r2_key = ?10`,
+            )
+            .bind(relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, existing.id, existing.r2_key)
+            .run()
+          if ((updated.meta?.changes ?? 0) === 0) throw new Error('Draft asset changed while it was being replaced')
+        } else {
+          await db(env)
+            .prepare(
+              `INSERT INTO draft_assets (id, draft_id, relative_id, r2_key, filename, content_type, size, markdown_path, final_repo_path, created_at, updated_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+            )
+            .bind(crypto.randomUUID(), draftId, relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, now)
+            .run()
+        }
+      } catch (error) {
+        await deleteAssetBlob(env, key).catch(() => undefined)
+        throw error
       }
-    } catch (error) {
+      if (existing) await deleteAssetBlob(env, existing.r2_key)
+      return { asset, manifest: await getDraftAssetManifest(env, draftId, relativeId) }
+    })
+  } catch (error) {
+    if (ownsPlaceholder) {
       await deleteAssetBlob(env, key).catch(() => undefined)
-      throw error
+      await database.prepare(`DELETE FROM drafts WHERE id = ?1 AND is_placeholder = 1 AND revision = 1
+        AND operation_token IS NULL AND publish_token IS NULL
+        AND NOT EXISTS (SELECT 1 FROM draft_assets WHERE draft_id = ?1)`)
+        .bind(draftId)
+        .run()
     }
-    if (existing) await deleteAssetBlob(env, existing.r2_key)
-    return { asset, manifest: await getDraftAssetManifest(env, draftId, relativeId) }
-  })
+    throw error
+  }
 }
 
 export async function getDraftAsset(env: WorkerEnv, key: string): Promise<AssetBlob | null> {

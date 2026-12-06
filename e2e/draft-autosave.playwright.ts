@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { installEditorApiMocks } from './helpers/editorApiMocks'
+import { ensureFrontMatterDate } from '../src/shared/frontMatter'
 
 test('existing draft auto-save sends the latest Markdown with its cloud revision', async ({ page }) => {
   const initialMarkdown = '# Auto-save\n\n'
@@ -65,6 +66,64 @@ test('existing draft auto-save sends the latest Markdown with its cloud revision
   expect(saves[0]?.expectedRevision).toBe(7)
   expect(saves[0]?.markdown).toContain('latest local text')
   expect(revision).toBe(8)
+})
+
+test('cloud auto-save resumes with the current revision after an offline write fails', async ({ page }) => {
+  const initialMarkdown = '# Offline recovery\n\n'
+  await installEditorApiMocks(page, initialMarkdown)
+  let markdown = initialMarkdown
+  let revision = 2
+  let offline = true
+  const savedMarkdown: string[] = []
+  let markFailed!: () => void
+  const failedRequest = new Promise<void>((resolve) => { markFailed = resolve })
+  page.on('requestfailed', (request) => {
+    if (new URL(request.url()).pathname === '/api/drafts/fixture-draft') markFailed()
+  })
+  await page.route('**/api/drafts/fixture-draft', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 'fixture-draft', relativeId: 'notes/mobile-editor', title: 'Offline recovery', markdown, updatedAt: '2026-01-01T00:00:00.000Z', revision }),
+      })
+      return
+    }
+    if (route.request().method() === 'PUT') {
+      if (offline) {
+        await route.abort('failed')
+        return
+      }
+      const request = route.request().postDataJSON() as { markdown: string; expectedRevision: number }
+      expect(request.expectedRevision).toBe(revision)
+      savedMarkdown.push(request.markdown)
+      markdown = request.markdown
+      revision += 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 'fixture-draft', relativeId: 'notes/mobile-editor', title: 'Offline recovery', markdown, updatedAt: '2026-01-01T00:00:01.000Z', revision }),
+      })
+      return
+    }
+    await route.fallback()
+  })
+
+  await page.goto('/drafts/edit?draftId=fixture-draft')
+  const editor = page.locator('.cm-content')
+  await expect(editor).toBeVisible()
+  await page.context().setOffline(true)
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.type(' queued while offline')
+  await failedRequest
+  await expect(editor).toContainText('queued while offline')
+
+  offline = false
+  await page.context().setOffline(false)
+  await expect.poll(() => savedMarkdown.length, { timeout: 8_000 }).toBe(1)
+  expect(savedMarkdown[0]).toContain('queued while offline')
+  expect(revision).toBe(3)
 })
 
 test('a deleted cloud draft stays local until the user recovers it as a new draft', async ({ page }) => {
@@ -199,7 +258,7 @@ test('a lost first-save response adopts the draft created by that request', asyn
         id: request.relativeId,
         relativeId: request.relativeId,
         title: '',
-        markdown: request.markdown,
+        markdown: ensureFrontMatterDate(request.markdown, '2026-01-01T00:00:00.000Z'),
         updatedAt: '2026-01-01T00:00:00.000Z',
         revision: 1,
       }
@@ -281,4 +340,52 @@ test('server normalization during a save preserves newer edits and pauses auto-s
   await page.waitForTimeout(2_200)
   expect(saves).toHaveLength(1)
   expect(cloudMarkdown).toContain('Server-normalized content.')
+})
+
+test('editing a formal article only creates a local recovery copy and never writes to GitHub', async ({ page }) => {
+  await installEditorApiMocks(page)
+  const writes: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/posts/') && request.method() !== 'GET') writes.push(`${request.method()} ${url.pathname}`)
+  })
+
+  await page.goto('/posts/edit?relativeId=notes/mobile-editor')
+  const editor = page.locator('.cm-content')
+  await expect(editor).toBeVisible()
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.type(' formal article local edit')
+
+  await expect(page.getByText('Cloud is not synced; a local recovery copy is saved')).toBeVisible()
+  await page.waitForTimeout(2_500)
+  await expect(editor).toContainText('formal article local edit')
+  expect(writes).toEqual([])
+})
+
+test('direct publishing a formal article binds the request to its loaded GitHub SHA', async ({ page }) => {
+  await installEditorApiMocks(page, '# Formal article\n\n', { withAssets: true })
+  let publishRequest: { expectedSha?: string; markdown?: string } | undefined
+  await page.route('**/api/posts/publish', async (route) => {
+    publishRequest = route.request().postDataJSON() as { expectedSha?: string; markdown?: string }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ commitSha: 'commit-formal-post', relativeId: 'notes/mobile-editor', markdown: publishRequest.markdown }),
+    })
+  })
+
+  await page.goto('/posts/edit?relativeId=notes/mobile-editor')
+  const editor = page.locator('.cm-content')
+  await expect(editor).toBeVisible()
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.type(' explicit publish edit')
+  await page.getByRole('button', { name: 'Publish directly' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Confirm publish' }).click()
+
+  await expect.poll(() => publishRequest?.expectedSha).toBe('mock-sha')
+  expect(publishRequest?.markdown).toContain('explicit publish edit')
 })

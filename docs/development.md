@@ -197,7 +197,7 @@ KV 保存：
 - 打开页面时的云端 Markdown。
 - base hash、revision 或 updatedAt。
 
-新建草稿会生成独立的临时文档 ID；显式新建不会迁移旧版 `draft:new` 快照。未完成草稿可在原标签页、关闭后新开的标签页恢复；复制标签页会通过 BroadcastChannel 认领检查切换到新的临时 ID，避免两个会话互相覆盖。临时快照只在同一草稿成功取得云端 ID 后迁移；切换文档前会先保护旧 scope 的待保存快照。
+新建草稿会生成独立的临时文档 ID；显式新建不会迁移旧版 `draft:new` 快照。未完成草稿可在原标签页、关闭后新开的标签页恢复；复制标签页优先通过 BroadcastChannel 认领检查隔离临时 ID，不支持 BroadcastChannel 时用独立 localStorage 租约键检测并发标签页。临时快照只在同一草稿成功取得云端 ID 后迁移；切换文档前会先保护旧 scope 的待保存快照。
 
 `decideEditorConflict` 根据“本地、base、云端”三者关系判断：
 
@@ -209,16 +209,18 @@ KV 保存：
 ### 文档会话与云端保存
 
 - D1 草稿使用服务端单调递增 `revision`。新客户端更新、重命名和删除会携带 `expectedRevision`，通过条件写入拒绝过期版本；旧客户端请求仍可用，但没有完整的陈旧写入保护。
-- `migrations/0003_add_draft_revision.sql` 为已有 D1 增量增加 revision 与操作租约列；`ensureD1Schema` 也按列检查进行兼容初始化，不重建或清空旧草稿。
-- 创建请求对相同内容重试保持幂等；不同内容占用同一 ID / 路径时返回冲突。图片上传建立的空占位草稿只允许在仍为空且版本未变化时被新文章接管。
+- `migrations/0003_add_draft_revision.sql` 为已有 D1 增量增加 revision 与操作租约列；`migrations/0004_add_draft_placeholder_marker.sql` 标记图片上传创建的占位行。`ensureD1Schema` 也按列检查进行兼容初始化，不重建或清空旧草稿。
+- 创建请求对相同内容重试保持幂等；不同内容占用同一 ID / 路径时返回冲突。图片上传建立的空占位草稿由 `is_placeholder` 标记，只允许在仍为空且版本未变化时被新文章接管；已有空草稿不会仅因含有图片而被当作占位行。
 - 同一标签页的编辑恢复快照按 `draftId + sessionId` 隔离，记录本地内容和云端基线 revision。恢复快照一直保留到云端明确确认同一版本，冲突期间继续跟踪用户当前的本地内容。
 - 草稿云端自动保存默认开启，仅适用于已存在且具有服务端 revision 的草稿；新草稿仍通过明确的手动保存建立。自动保存使用 2 秒静默等待和 12 秒最长等待，离线时保留本地快照，联网后重试；服务器 `Retry-After` 优先于有上限的指数退避。手动保存与自动保存共用 `DraftSaveCoordinator`。
 - 自动保存偏好位于设置页并保存在当前浏览器，通过 storage 事件同步到其他标签页。关闭自动保存不会关闭本地恢复快照。
 - 保存响应不确定时，客户端会读取云端确认结果：首建草稿按文章 ID 回查，内容一致才认定成功；已存在草稿按 revision 回查。若云端返回内容与提交版本不同且用户期间已有新编辑，会进入冲突处理，不覆盖较新的本地文档。
+- 首次创建时 Worker 会补充 Front Matter 日期；丢失创建响应后的回查只接受与提交正文相同、且差异仅为服务端补入日期的版本。
 - 自动保存遇到 404 会暂停云端写入并保留编辑会话。页面提示用户云端草稿已不存在；只有用户明确选择“另存为新草稿”后，才会为保留的 Markdown 分配一个未占用的新文章 ID。
 - 草稿改名在取得 revision 租约后移动草稿和图片 manifest；数据库条件失败时不会清理旧记录。图片上传、改名和删除也受发布租约约束。
 - 发布请求绑定 `expectedRevision`，Worker 取得 D1 发布租约后只发布该版本；GitHub commit 带 operation ID，可在超时后识别已提交操作。已提交但 D1 / R2 清理失败会保留可重试状态，清理仅删除对应 revision 的草稿。缺少任一待发布暂存图片时发布会失败，不会静默忽略。
 - 正式文章写入继续以 GitHub 文件 SHA 校验打开时的版本，并使用 fast-forward 分支更新。正式文章不会因输入、页面切换或联网而自动提交。
+- StableTable 使用 Lezer 表格节点定位合法 GFM 表格，局部按行解析单元格时会忽略转义竖线和行内代码中的竖线。
 
 ## Worker 请求链路
 
@@ -405,7 +407,7 @@ Worker 的 `/api/posts/assets?relativeId=...` 会：
 - 涉及文章路径时优先使用 `buildPostPaths` / `buildPostAssetPaths`。
 - Worker 中任何来自请求的路径都要先经过 `pathSafety` 校验。
 - 新增主题设置 adapter 时参考 [主题设置 Adapter 开发指南](customize-adapter-development.md)。
-- D1 schema 修改时同时更新 `migrations/0001_create_drafts.sql` 和 `src/worker/services/d1/d1Schema.ts`。
+- D1 schema 修改时更新 `src/worker/services/d1/d1Schema.ts` 并新增递增 migration；不要改写已应用的历史 migration。
 - 新增可见文案时同步更新 `src/i18n/resources.ts` 的中英文翻译。
 - 新增 API 时同时更新本文档的 API 概览。
 - 前端页面按 `loading / ready / error` 状态建模，复杂页面可继续使用 discriminated union。

@@ -16,6 +16,7 @@ type DraftRow = {
   created_at: string
   updated_at: string
   revision: number
+  is_placeholder?: number
   operation_token?: string | null
   publish_token?: string | null
   publish_started_at?: string | null
@@ -26,7 +27,7 @@ const db = (env: WorkerEnv) => {
   return env.BLOG_ADMIN_DB
 }
 
-const draftColumns = 'id, relative_id, source_relative_id, title, markdown, created_at, updated_at, revision'
+const draftColumns = 'id, relative_id, source_relative_id, title, markdown, created_at, updated_at, revision, is_placeholder'
 
 export { createDraftId, isValidRelativeId } from './draftIds'
 
@@ -108,8 +109,8 @@ async function createDraft(env: WorkerEnv, request: SaveDraftRequest, relativeId
   try {
     const inserted = await database
       .prepare(
-        `INSERT INTO drafts (id, relative_id, source_relative_id, title, markdown, created_at, updated_at, revision)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)
+        `INSERT INTO drafts (id, relative_id, source_relative_id, title, markdown, created_at, updated_at, revision, is_placeholder)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, 0)
          ON CONFLICT(id) DO NOTHING`,
       )
       .bind(draftId, relativeId, sourceRelativeId ?? null, title, request.markdown, now)
@@ -139,12 +140,13 @@ async function createDraft(env: WorkerEnv, request: SaveDraftRequest, relativeId
     .prepare('SELECT 1 AS present FROM draft_assets WHERE draft_id = ?1 LIMIT 1')
     .bind(draftId)
     .first<{ present: number }>()
-  if (existing.markdown === '' && existing.title === '' && placeholder) {
+  if (Number(existing.is_placeholder) === 1 && existing.markdown === '' && existing.title === '' && placeholder) {
     const updated = await database
       .prepare(
         `UPDATE drafts
-         SET source_relative_id = ?1, title = ?2, markdown = ?3, updated_at = ?4, revision = revision + 1
+         SET source_relative_id = ?1, title = ?2, markdown = ?3, updated_at = ?4, revision = revision + 1, is_placeholder = 0
          WHERE id = ?5 AND relative_id = ?6 AND revision = ?7 AND markdown = '' AND title = ''
+           AND is_placeholder = 1
            AND operation_token IS NULL AND publish_token IS NULL`,
       )
       .bind(sourceRelativeId ?? null, title, request.markdown, now, draftId, relativeId, existing.revision)
@@ -201,8 +203,8 @@ export async function saveDraft(env: WorkerEnv, request: SaveDraftRequest, id?: 
       const results = await db(env).batch([
         db(env)
           .prepare(
-            `INSERT INTO drafts (id, relative_id, source_relative_id, title, markdown, created_at, updated_at, revision, operation_token)
-             SELECT ?1, ?2, ?3, ?4, ?5, created_at, ?6, revision + 1, ?7
+            `INSERT INTO drafts (id, relative_id, source_relative_id, title, markdown, created_at, updated_at, revision, is_placeholder, operation_token)
+             SELECT ?1, ?2, ?3, ?4, ?5, created_at, ?6, revision + 1, 0, ?7
              FROM drafts source
              WHERE source.id = ?8 AND source.revision = ?9 AND source.operation_token IS NULL AND source.publish_token = ?10
                AND NOT EXISTS (SELECT 1 FROM drafts target WHERE target.id = ?1 OR target.relative_id = ?2)`,
@@ -236,7 +238,7 @@ export async function saveDraft(env: WorkerEnv, request: SaveDraftRequest, id?: 
   const updated = await db(env)
     .prepare(
       `UPDATE drafts
-       SET relative_id = ?1, source_relative_id = ?2, title = ?3, markdown = ?4,
+       SET relative_id = ?1, source_relative_id = ?2, title = ?3, markdown = ?4, is_placeholder = 0,
            updated_at = ?5, revision = revision + 1
        WHERE id = ?6 AND revision = ?7 AND operation_token IS NULL AND publish_token IS NULL`,
     )
