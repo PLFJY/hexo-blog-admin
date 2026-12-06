@@ -14,6 +14,7 @@ import { AssetNameTakenError, isSharedAssetNameTaken } from '../assets/assetUsag
 import { createDraftId, resolveDraftId } from './draftIds'
 import { ensureD1Schema } from './d1Schema'
 import { deleteAssetBlob, getAssetBlob, putAssetBlob, type AssetBlob } from '../storage/assetBlobStore'
+import { acquireDraftPublishLock, DraftNotFoundError, getDraft, releaseDraftPublishLock } from './d1Drafts'
 
 type DraftAssetRow = {
   id: string
@@ -77,6 +78,18 @@ async function resolveSharedFilename(env: WorkerEnv, assetDir: string, filename:
 }
 
 const nowIso = () => new Date().toISOString()
+
+async function withDraftMutationLock<T>(env: WorkerEnv, draftId: string, action: () => Promise<T>): Promise<T> {
+  const draft = await getDraft(env, draftId)
+  if (!draft) throw new DraftNotFoundError()
+  const operationId = `asset:${crypto.randomUUID()}`
+  await acquireDraftPublishLock(env, draft.id, draft.revision, operationId)
+  try {
+    return await action()
+  } finally {
+    await releaseDraftPublishLock(env, draft.id, draft.revision, operationId)
+  }
+}
 
 export const draftAssetRowToAsset = (row: DraftAssetRow): DraftAsset => ({
   key: row.r2_key,
@@ -188,47 +201,53 @@ export async function putDraftAsset(env: WorkerEnv, options: PutDraftAssetOption
     finalRepoPath: paths.finalRepoPath,
   }
 
-  const existing = await db(env)
-    .prepare(
-      `SELECT id, r2_key
-       FROM draft_assets
-       WHERE draft_id = ?1 AND markdown_path = ?2
-       LIMIT 1`,
-    )
-    .bind(draftId, asset.markdownPath)
-    .first<{ id: string; r2_key: string }>()
-
-  // Re-uploading the same markdown path replaces the old R2 object but preserves one metadata row.
-  await putObject(env, key, options.body, asset)
-  if (existing) await deleteAssetBlob(env, existing.r2_key)
-
-  if (existing) {
-    await db(env)
+  return withDraftMutationLock(env, draftId, async () => {
+    const existing = await db(env)
       .prepare(
-        `UPDATE draft_assets
-         SET relative_id = ?1,
-             r2_key = ?2,
-             filename = ?3,
-             content_type = ?4,
-             size = ?5,
-             markdown_path = ?6,
-             final_repo_path = ?7,
-             updated_at = ?8
-         WHERE id = ?9`,
+        `SELECT id, r2_key
+         FROM draft_assets
+         WHERE draft_id = ?1 AND markdown_path = ?2
+         LIMIT 1`,
       )
-      .bind(relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, existing.id)
-      .run()
-  } else {
-    await db(env)
-      .prepare(
-        `INSERT INTO draft_assets (id, draft_id, relative_id, r2_key, filename, content_type, size, markdown_path, final_repo_path, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
-      )
-      .bind(crypto.randomUUID(), draftId, relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, now)
-      .run()
-  }
+      .bind(draftId, asset.markdownPath)
+      .first<{ id: string; r2_key: string }>()
 
-  return { asset, manifest: await getDraftAssetManifest(env, draftId, relativeId) }
+    // Keep the old object until the D1 manifest points at the uploaded replacement.
+    await putObject(env, key, options.body, asset)
+    try {
+      if (existing) {
+        const updated = await db(env)
+          .prepare(
+            `UPDATE draft_assets
+             SET relative_id = ?1,
+                 r2_key = ?2,
+                 filename = ?3,
+                 content_type = ?4,
+                 size = ?5,
+                 markdown_path = ?6,
+                 final_repo_path = ?7,
+                 updated_at = ?8
+             WHERE id = ?9 AND r2_key = ?10`,
+          )
+          .bind(relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, existing.id, existing.r2_key)
+          .run()
+        if ((updated.meta?.changes ?? 0) === 0) throw new Error('Draft asset changed while it was being replaced')
+      } else {
+        await db(env)
+          .prepare(
+            `INSERT INTO draft_assets (id, draft_id, relative_id, r2_key, filename, content_type, size, markdown_path, final_repo_path, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+          )
+          .bind(crypto.randomUUID(), draftId, relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, now)
+          .run()
+      }
+    } catch (error) {
+      await deleteAssetBlob(env, key).catch(() => undefined)
+      throw error
+    }
+    if (existing) await deleteAssetBlob(env, existing.r2_key)
+    return { asset, manifest: await getDraftAssetManifest(env, draftId, relativeId) }
+  })
 }
 
 export async function getDraftAsset(env: WorkerEnv, key: string): Promise<AssetBlob | null> {
@@ -237,10 +256,12 @@ export async function getDraftAsset(env: WorkerEnv, key: string): Promise<AssetB
 
 export async function deleteDraftAsset(env: WorkerEnv, key: string): Promise<{ deleted: boolean }> {
   const row = await getAssetRowByKey(env, key)
-  await deleteAssetBlob(env, key)
   if (!row) return { deleted: false }
-  await db(env).prepare('DELETE FROM draft_assets WHERE r2_key = ?1').bind(key).run()
-  return { deleted: true }
+  return withDraftMutationLock(env, row.draft_id, async () => {
+    await deleteAssetBlob(env, key)
+    await db(env).prepare('DELETE FROM draft_assets WHERE r2_key = ?1 AND draft_id = ?2').bind(key, row.draft_id).run()
+    return { deleted: true }
+  })
 }
 
 export async function renameDraftAsset(
@@ -251,6 +272,8 @@ export async function renameDraftAsset(
 ): Promise<{ asset: DraftAsset; manifest: DraftAssetManifest }> {
   const oldRow = await getAssetRowByKey(env, key)
   if (!oldRow) throw new Error('Asset not found')
+
+  return withDraftMutationLock(env, oldRow.draft_id, async () => {
 
   const nextFilename = assertSafeImageFilename(filename)
   // In a shared dir a rename has to be unique across the whole directory, not
@@ -292,6 +315,7 @@ export async function renameDraftAsset(
     .run()
 
   return { asset: nextAsset, manifest: await getDraftAssetManifest(env, oldRow.draft_id, relativeId) }
+  })
 }
 
 export async function deleteDraftAssets(env: WorkerEnv, options: { keys?: string[]; draftIds?: string[] }): Promise<{ deleted: number }> {
@@ -322,12 +346,24 @@ export async function deleteDraftAssets(env: WorkerEnv, options: { keys?: string
         .all<DraftAssetRow>()
     ).results ?? []
 
-  await Promise.all(rows.map((row) => deleteAssetBlob(env, row.r2_key)))
-  if (rows.length > 0) {
-    await db(env)
-      .prepare(`DELETE FROM draft_assets WHERE id IN (${rows.map(() => '?').join(', ')})`)
-      .bind(...rows.map((row) => row.id))
-      .run()
+  const locks: Array<{ draftId: string; revision: number; operationId: string }> = []
+  try {
+    for (const draftId of Array.from(new Set(rows.map((row) => row.draft_id))).sort()) {
+      const draft = await getDraft(env, draftId)
+      if (!draft) continue
+      const operationId = `asset:${crypto.randomUUID()}`
+      await acquireDraftPublishLock(env, draft.id, draft.revision, operationId)
+      locks.push({ draftId: draft.id, revision: draft.revision, operationId })
+    }
+    await Promise.all(rows.map((row) => deleteAssetBlob(env, row.r2_key)))
+    if (rows.length > 0) {
+      await db(env)
+        .prepare(`DELETE FROM draft_assets WHERE id IN (${rows.map(() => '?').join(', ')})`)
+        .bind(...rows.map((row) => row.id))
+        .run()
+    }
+  } finally {
+    await Promise.all(locks.map((lock) => releaseDraftPublishLock(env, lock.draftId, lock.revision, lock.operationId)))
   }
 
   return { deleted: rows.length }
@@ -335,38 +371,42 @@ export async function deleteDraftAssets(env: WorkerEnv, options: { keys?: string
 
 export async function moveDraftAssetManifest(env: WorkerEnv, options: MoveDraftAssetManifestOptions): Promise<DraftAssetManifest> {
   const relativeId = assertSafeRelativeId(options.relativeId)
-  const manifest = await getDraftAssetManifest(env, options.draftId, relativeId)
-  const now = nowIso()
+  return withDraftMutationLock(env, options.draftId, async () => {
+    const manifest = await getDraftAssetManifest(env, options.draftId, relativeId)
+    const now = nowIso()
 
-  // R2 keys are stable draft cache identifiers; relativeId changes only update D1 path mapping.
-  await Promise.all(
-    manifest.assets.map(async (asset) => {
-      const filename = assertSafeImageFilename(asset.filename)
-      const paths = buildPostAssetPaths({
-        postsDir: options.postsDir,
-        relativeId,
-        filename,
-        ...resolveAssetLayout(env),
-      })
-      await db(env)
-        .prepare(
-          `UPDATE draft_assets
-           SET relative_id = ?1,
-               markdown_path = ?2,
-               final_repo_path = ?3,
-               updated_at = ?4
-           WHERE r2_key = ?5`,
-        )
-        .bind(relativeId, paths.markdownPath, paths.finalRepoPath, now, asset.key)
-        .run()
-    }),
-  )
+    // R2 keys are stable draft cache identifiers; relativeId changes only update D1 path mapping.
+    await Promise.all(
+      manifest.assets.map(async (asset) => {
+        const filename = assertSafeImageFilename(asset.filename)
+        const paths = buildPostAssetPaths({
+          postsDir: options.postsDir,
+          relativeId,
+          filename,
+          ...resolveAssetLayout(env),
+        })
+        await db(env)
+          .prepare(
+            `UPDATE draft_assets
+             SET relative_id = ?1,
+                 markdown_path = ?2,
+                 final_repo_path = ?3,
+                 updated_at = ?4
+             WHERE r2_key = ?5`,
+          )
+          .bind(relativeId, paths.markdownPath, paths.finalRepoPath, now, asset.key)
+          .run()
+      }),
+    )
 
-  return getDraftAssetManifest(env, options.draftId, relativeId)
+    return getDraftAssetManifest(env, options.draftId, relativeId)
+  })
 }
 
 export async function deleteDraftAssetManifest(env: WorkerEnv, draftId: string): Promise<void> {
-  const manifest = await getDraftAssetManifest(env, draftId)
-  await Promise.all(manifest.assets.map((asset) => deleteAssetBlob(env, asset.key)))
-  await db(env).prepare('DELETE FROM draft_assets WHERE draft_id = ?1').bind(draftId).run()
+  return withDraftMutationLock(env, draftId, async () => {
+    const manifest = await getDraftAssetManifest(env, draftId)
+    await Promise.all(manifest.assets.map((asset) => deleteAssetBlob(env, asset.key)))
+    await db(env).prepare('DELETE FROM draft_assets WHERE draft_id = ?1').bind(draftId).run()
+  })
 }

@@ -1,4 +1,4 @@
-import { syntaxTree } from '@codemirror/language'
+import { forceParsing, syntaxTree } from '@codemirror/language'
 import { EditorState, StateField, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { TablePlugin } from 'draftly/plugins'
@@ -35,13 +35,27 @@ function pipePositions(text: string) {
   return positions
 }
 
-function cellsForLine(from: number, text: string): CellRange[] {
+function cellsForLine(from: number, text: string, expectedCount?: number): CellRange[] {
   const pipes = pipePositions(text)
-  if (pipes.length < 2) return []
-  return pipes.slice(0, -1).map((pipe, index) => {
-    const nextPipe = pipes[index + 1]!
-    return { from: from + pipe + 1, to: from + nextPipe, raw: text.slice(pipe + 1, nextPipe) }
-  })
+  const leadingPipe = pipes[0] !== undefined && text.slice(0, pipes[0]).trim() === ''
+  const trailingPipe = pipes.at(-1) !== undefined && text.slice(pipes.at(-1)! + 1).trim() === ''
+  const start = leadingPipe ? pipes[0]! + 1 : 0
+  const end = trailingPipe ? pipes.at(-1)! : text.length
+  const separators = pipes.filter((pipe) => pipe >= start && pipe < end)
+  const cells: CellRange[] = []
+  let cursor = start
+  for (const pipe of separators) {
+    cells.push({ from: from + cursor, to: from + pipe, raw: text.slice(cursor, pipe) })
+    cursor = pipe + 1
+  }
+  cells.push({ from: from + cursor, to: from + end, raw: text.slice(cursor, end) })
+  if (expectedCount === undefined) return cells
+  if (cells.length > expectedCount) return []
+  while (cells.length < expectedCount) {
+    const position = from + end
+    cells.push({ from: position, to: position, raw: '' })
+  }
+  return cells
 }
 
 function alignmentForCell(text: string): Alignment {
@@ -65,26 +79,29 @@ function readTables(state: EditorState): TableRange[] {
   syntaxTree(state).iterate({
     enter(node) {
       if (node.name !== 'Table' || node.to <= node.from) return
-      const first = state.doc.lineAt(node.from)
+      const headerNode = node.node.getChild('TableHeader')
+      if (!headerNode) return
+      const rowNodes: Array<{ from: number }> = []
+      for (let child = node.node.firstChild; child; child = child.nextSibling) {
+        if (child.name !== 'TableHeader' && child.name !== 'TableRow') continue
+        rowNodes.push({ from: child.from })
+      }
+      const first = state.doc.lineAt(headerNode.from)
+      if (rowNodes.length === 0) return
       const limit = state.doc.lineAt(node.to).number
       const delimiterLine = first.number + 1
       if (delimiterLine > limit) return
       const delimiter = state.doc.line(delimiterLine)
       const delimiterCells = cellsForLine(delimiter.from, delimiter.text)
+      const columnCount = delimiterCells.length
       const alignments = delimiterCells.map((cell) => cell.raw.trim())
-      if (alignments.length === 0 || !alignments.every((value) => delimiterPattern.test(value))) return
-      const rows: CellRange[][] = []
-      let endLine = delimiterLine
-      for (let lineNumber = first.number; lineNumber <= limit; lineNumber += 1) {
-        const line = state.doc.line(lineNumber)
-        if (lineNumber !== delimiterLine && cellsForLine(line.from, line.text).length === 0) break
-        if (lineNumber === delimiterLine) continue
-        const cells = cellsForLine(line.from, line.text)
-        if (cells.length === 0) break
-        rows.push(cells)
-        endLine = lineNumber
-      }
-      if (rows.length === 0) return
+      if (columnCount === 0 || !alignments.every((value) => delimiterPattern.test(value))) return
+      const rows = rowNodes.map(({ from }) => {
+        const line = state.doc.lineAt(from)
+        return cellsForLine(line.from, line.text, columnCount)
+      })
+      if (rows.some((row) => row.length === 0)) return
+      const endLine = Math.max(...rowNodes.map(({ from }) => state.doc.lineAt(from).number))
       tables.push({
         from: first.from,
         to: state.doc.line(endLine).to,
@@ -130,7 +147,6 @@ class TableControlsWidget extends WidgetType {
   toDOM() {
     const anchor = document.createElement('span')
     anchor.className = 'cm-draftly-table-controls-anchor'
-    anchor.setAttribute('aria-hidden', 'true')
     for (const [label, className, action] of [
       ['Add column', 'cm-draftly-table-control cm-draftly-table-control-column', this.onAddColumn],
       ['Add row', 'cm-draftly-table-control cm-draftly-table-control-row', this.onAddRow],
@@ -138,11 +154,14 @@ class TableControlsWidget extends WidgetType {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = className
-      button.setAttribute('tabindex', '-1')
+      button.setAttribute('tabindex', '0')
       button.setAttribute('aria-label', label)
       button.textContent = '+'
       button.addEventListener('mousedown', (event) => {
         event.preventDefault()
+        event.stopPropagation()
+      })
+      button.addEventListener('click', (event) => {
         event.stopPropagation()
         action()
       })
@@ -225,8 +244,10 @@ export class StableTablePlugin extends TablePlugin {
   }
 
   insertRowAtTable(from: number) {
-    const view = this.currentView
+    const view = this.editableView()
     if (!view) return
+    if (!forceParsing(view, view.state.doc.length, 1_000)) return
+    view.dispatch({ effects: refreshMarkdownBlockDecorations.of(undefined) })
     const table = readTables(view.state).find((item) => item.from === from)
     if (!table) return
     const columns = Math.max(1, table.alignments.length)
@@ -236,26 +257,34 @@ export class StableTablePlugin extends TablePlugin {
   }
 
   insertColumnAtTable(from: number) {
-    const view = this.currentView
+    const view = this.editableView()
     if (!view) return
+    if (!forceParsing(view, view.state.doc.length, 1_000)) return
+    view.dispatch({ effects: refreshMarkdownBlockDecorations.of(undefined) })
     const table = readTables(view.state).find((item) => item.from === from)
     if (!table) return
     const changes: { from: number; insert: string }[] = []
     for (let lineNumber = table.startLine; lineNumber <= table.endLine; lineNumber += 1) {
       const line = view.state.doc.line(lineNumber)
       const pipes = pipePositions(line.text)
-      if (pipes.length < 2) continue
+      if (pipes.length === 0) continue
       const hasTrailingPipe = pipes.at(-1) === line.text.length - 1
       const delimiter = lineNumber === table.delimiterLine
       changes.push({
         from: hasTrailingPipe ? line.from + pipes.at(-1)! : line.to,
-        insert: hasTrailingPipe ? delimiter ? '| ---' : '|' : delimiter ? ' | ---' : ' | ',
+        insert: hasTrailingPipe ? delimiter ? '| ---' : '| ' : delimiter ? ' | ---' : ' | |',
       })
     }
     if (changes.length > 0) view.dispatch({ changes: changes.sort((left, right) => right.from - left.from) })
   }
 
   private currentView: EditorView | null = null
+
+  private editableView() {
+    const view = this.currentView
+    if (!view || view.state.readOnly || !view.state.facet(EditorView.editable) || view.composing) return undefined
+    return view
+  }
 
   override onViewDestroy(view: EditorView) {
     if (this.currentView === view) this.currentView = null

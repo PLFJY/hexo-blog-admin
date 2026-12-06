@@ -1,4 +1,5 @@
 const sessionStorageKey = 'hexo-blog-admin:new-draft-session'
+const localStorageKey = 'hexo-blog-admin:last-draft-session'
 const channelName = 'hexo-blog-admin:draft-session-identity'
 
 type SessionMessage =
@@ -12,15 +13,30 @@ function createId() {
 }
 
 export function createTemporaryDraftSessionId(forceNew = false) {
+  let existing: string | null = null
   try {
-    const existing = window.sessionStorage.getItem(sessionStorageKey)
-    if (existing && !forceNew) return existing
-    const id = createId()
-    window.sessionStorage.setItem(sessionStorageKey, id)
-    return id
+    existing = window.sessionStorage.getItem(sessionStorageKey)
   } catch {
-    return createId()
+    // Use the persistent fallback below when per-tab storage is unavailable.
   }
+  if (existing && !forceNew) return existing
+
+  if (!forceNew) {
+    try {
+      const remembered = window.localStorage.getItem(localStorageKey)
+      if (remembered) {
+        try { window.sessionStorage.setItem(sessionStorageKey, remembered) } catch { /* local storage still enables recovery */ }
+        return remembered
+      }
+    } catch {
+      // Storage can be blocked by privacy settings; this tab still gets an isolated identity.
+    }
+  }
+
+  const id = createId()
+  try { window.sessionStorage.setItem(sessionStorageKey, id) } catch { /* local storage may still work */ }
+  try { window.localStorage.setItem(localStorageKey, id) } catch { /* recovery remains available for this tab */ }
+  return id
 }
 
 /** Keep the claim channel alive so a copied tab can detect the original owner. */

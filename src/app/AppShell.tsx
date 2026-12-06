@@ -68,6 +68,8 @@ const useStyles = makeStyles({
     minHeight: 0,
     overflow: 'hidden',
     padding: 0,
+    paddingBottom: 0,
+    '@media (max-width: 720px)': { paddingBottom: 0 },
   },
   workspacePageContainer: {
     display: 'flex',
@@ -105,7 +107,7 @@ export function AppShell() {
 
   return (
     <EditorWorkspaceProvider value={{ focusMode, setFocusMode }}>
-    <div className={styles.root}>
+    <div className={styles.root} data-testid="app-shell">
       <AppHeader className={mergeClasses(focusMode && styles.focusHeader, editorWorkspace && styles.mobileHidden)} onOpenMenu={() => setMobileOpen(true)} />
       <AppNav type="overlay" open={mobileOpen && !editorWorkspace} onOpenChange={setMobileOpen} />
       <div className={mergeClasses(styles.body, editorWorkspace && styles.workspaceBody)} style={{ gridTemplateColumns: focusMode ? 'minmax(0, 1fr)' : navCollapsed ? '72px minmax(0, 1fr)' : '280px minmax(0, 1fr)' }}>

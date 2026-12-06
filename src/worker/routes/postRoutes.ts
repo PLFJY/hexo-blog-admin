@@ -7,7 +7,7 @@ import { ensureFrontMatterDate, extractFrontMatterTitle, setFrontMatterBoolean }
 import { removeMarkdownImageReferences } from '../../shared/markdownAssets'
 import { deleteDraftAssetManifest, getDraftAsset, getDraftAssetManifest } from '../services/d1/d1DraftAssets'
 import { getGitHubFile, getGitHubFileBase64 } from '../services/github/githubContent'
-import { createBatchCommit } from '../services/github/githubGitCommit'
+import { createBatchCommit, GitHubFileConflictError } from '../services/github/githubGitCommit'
 import { getAdminIndex } from '../services/indexer/adminIndex'
 import { getPostAssetIndex, getPostSourceAssets } from '../services/indexer/postAssetIndex'
 import { requireConfig } from '../utils/config'
@@ -19,6 +19,7 @@ type RenamePostAssetRequest = {
   repoPath?: string
   filename?: string
   markdown?: string
+  expectedSha?: string
 }
 
 type DeletePostAssetRequest = {
@@ -26,16 +27,19 @@ type DeletePostAssetRequest = {
   repoPath?: string
   markdownPath?: string
   markdown?: string
+  expectedSha?: string
 }
 
 type RenamePostRequest = {
   relativeId?: string
   newRelativeId?: string
   markdown?: string
+  expectedSha?: string
 }
 
 type DeletePostRequest = {
   relativeId?: string
+  expectedSha?: string
 }
 
 type TogglePostPublishedBody = Partial<TogglePostPublishedRequest>
@@ -126,6 +130,7 @@ export async function handleRenamePostAsset(env: WorkerEnv, request: Request): P
       { path: paths.finalRepoPath, encoding: 'base64', content: image.contentBase64 },
     ],
     deletions: [oldRepoPath],
+    expectedFiles: body.expectedSha ? { [post.path]: body.expectedSha } : undefined,
   })
 
   return json({
@@ -161,6 +166,7 @@ export async function handleDeletePostAsset(env: WorkerEnv, request: Request): P
     message: `Delete asset ${asset.markdownPath}`,
     files: [{ path: post.path, encoding: 'utf-8', content: markdown }],
     deletions: [repoPath],
+    expectedFiles: body.expectedSha ? { [post.path]: body.expectedSha } : undefined,
   })
   return json({ commitSha: commit.commitSha, markdown })
 }
@@ -208,6 +214,9 @@ export async function handleRenamePost(env: WorkerEnv, request: Request): Promis
     deletions: sharedAssets
       ? [post.path || oldPaths.postPath]
       : [post.path || oldPaths.postPath, ...sourceAssets.map((asset) => assertSafeRepoPath(env, asset.repoPath))],
+    expectedFiles: body.expectedSha
+      ? { [post.path || oldPaths.postPath]: body.expectedSha, [newPaths.postPath]: null }
+      : undefined,
   })
 
   return json({ commitSha: commit.commitSha, relativeId: newRelativeId, markdown })
@@ -233,6 +242,7 @@ export async function handleDeletePost(env: WorkerEnv, request: Request): Promis
     message: `Delete post ${relativeId}`,
     files: [],
     deletions,
+    expectedFiles: body.expectedSha ? { [post.path || paths.postPath]: body.expectedSha } : undefined,
   })
   return json({ commitSha: commit.commitSha, relativeId })
 }
@@ -328,15 +338,22 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
     }),
   )).filter((file): file is { path: string; encoding: 'base64'; content: string } => Boolean(file))
 
-  const commit = await createBatchCommit(env, {
-    branch: body.branch || config.GITHUB_BRANCH,
-    message: body.message || `Publish ${extractFrontMatterTitle(markdown) || relativeId}`,
-    files: [
-      { path: postPath, encoding: 'utf-8', content: markdown },
-      ...draftAssetFiles,
-    ],
-    deletions: [],
-  })
+  let commit: { commitSha: string }
+  try {
+    commit = await createBatchCommit(env, {
+      branch: body.branch || config.GITHUB_BRANCH,
+      message: body.message || `Publish ${extractFrontMatterTitle(markdown) || relativeId}`,
+      files: [
+        { path: postPath, encoding: 'utf-8', content: markdown },
+        ...draftAssetFiles,
+      ],
+      deletions: [],
+      expectedFiles: body.expectedSha ? { [postPath]: body.expectedSha } : undefined,
+    })
+  } catch (error) {
+    if (error instanceof GitHubFileConflictError) return json({ error: 'CONFLICT', code: 'GITHUB_FILE_CHANGED', message: error.message }, { status: 409 })
+    throw error
+  }
   await deleteDraftAssetManifest(env, relativeId)
 
   const response: PublishPostResponse = {
@@ -361,12 +378,14 @@ export async function handleTogglePostPublished(env: WorkerEnv, request: Request
 
   const fallbackPath = buildPostPaths({ postsDir: config.POSTS_DIR, relativeId }).postPath
   const path = post.path || fallbackPath
-  const currentMarkdown = await getGitHubFile(env, path).then((file) => file.content)
+  const currentFile = await getGitHubFile(env, path)
+  const currentMarkdown = currentFile.content
   const markdown = setFrontMatterBoolean(currentMarkdown, 'published', body.published)
   const commit = await createBatchCommit(env, {
     branch: config.GITHUB_BRANCH,
     message: `${body.published ? 'Publish' : 'Unpublish'} post ${relativeId}`,
     files: [{ path, encoding: 'utf-8', content: markdown }],
+    expectedFiles: currentFile.sha ? { [path]: currentFile.sha } : undefined,
   })
 
   const response: TogglePostPublishedResponse = {

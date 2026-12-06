@@ -6,6 +6,7 @@ export type DraftRecord = {
   markdown: string
   createdAt?: string
   updatedAt: string
+  revision: number
 }
 
 export type DraftListResponse = {
@@ -17,10 +18,14 @@ export type SaveDraftRequest = {
   sourceRelativeId?: string
   title: string
   markdown: string
+  expectedRevision?: number
 }
 
 export type PublishDraftRequest = {
   draftId: string
+  expectedRevision?: number
+  operationId?: string
+  relativeId?: string
   message?: string
   branch?: string
 }
@@ -28,12 +33,15 @@ export type PublishDraftRequest = {
 export type PublishDraftResponse = {
   commitSha: string
   relativeId: string
+  cleanupPending?: boolean
+  draftRetained?: boolean
 }
 
 export type BatchDraftAction = 'delete'
 
 export type BatchDraftsRequest = {
-  draftIds: string[]
+  draftIds?: string[]
+  drafts?: Array<{ id: string; expectedRevision: number }>
   action: BatchDraftAction
 }
 

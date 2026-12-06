@@ -8,7 +8,11 @@ const schemaStatements = [
     title TEXT NOT NULL DEFAULT '',
     markdown TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    operation_token TEXT,
+    publish_token TEXT,
+    publish_started_at TEXT
   )`,
   'CREATE INDEX IF NOT EXISTS idx_drafts_updated_at ON drafts(updated_at)',
   'CREATE INDEX IF NOT EXISTS idx_drafts_relative_id ON drafts(relative_id)',
@@ -31,22 +35,41 @@ const schemaStatements = [
   'CREATE INDEX IF NOT EXISTS idx_draft_assets_updated_at ON draft_assets(updated_at)',
 ]
 
-let initialization: Promise<void> | undefined
+const initialization = new WeakMap<D1Database, Promise<void>>()
 
 async function ensureColumn(env: WorkerEnv, table: string, column: string, definition: string): Promise<void> {
   const info = await env.BLOG_ADMIN_DB!.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>()
   if ((info.results ?? []).some((row) => row.name === column)) return
-  await env.BLOG_ADMIN_DB!.prepare(`ALTER TABLE ${table} ADD COLUMN ${definition}`).run()
+  try {
+    await env.BLOG_ADMIN_DB!.prepare(`ALTER TABLE ${table} ADD COLUMN ${definition}`).run()
+  } catch (error) {
+    // A different Worker isolate may have completed the same additive migration
+    // after our PRAGMA read. Treat it as success only when the column now exists.
+    const latest = await env.BLOG_ADMIN_DB!.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>()
+    if (!(latest.results ?? []).some((row) => row.name === column)) throw error
+  }
 }
 
 export async function ensureD1Schema(env: WorkerEnv): Promise<void> {
   if (!env.BLOG_ADMIN_DB) throw new Error('BLOG_ADMIN_DB binding is not configured')
+  const database = env.BLOG_ADMIN_DB
   // Share one in-flight schema initialization per isolate so parallel API requests do not race D1.
-  initialization ??= env.BLOG_ADMIN_DB.batch(schemaStatements.map((statement) => env.BLOG_ADMIN_DB!.prepare(statement)))
+  let ready = initialization.get(database)
+  if (!ready) {
+    ready = database.batch(schemaStatements.map((statement) => database.prepare(statement)))
     .then(async () => {
       await ensureColumn(env, 'drafts', 'source_relative_id', 'source_relative_id TEXT')
-      await env.BLOG_ADMIN_DB!.prepare('CREATE INDEX IF NOT EXISTS idx_drafts_source_relative_id ON drafts(source_relative_id)').run()
+      await ensureColumn(env, 'drafts', 'revision', 'revision INTEGER NOT NULL DEFAULT 1')
+      await ensureColumn(env, 'drafts', 'operation_token', 'operation_token TEXT')
+      await ensureColumn(env, 'drafts', 'publish_token', 'publish_token TEXT')
+      await ensureColumn(env, 'drafts', 'publish_started_at', 'publish_started_at TEXT')
+      await database.prepare('CREATE INDEX IF NOT EXISTS idx_drafts_source_relative_id ON drafts(source_relative_id)').run()
     })
     .then(() => undefined)
-  await initialization
+    initialization.set(database, ready)
+    ready.catch(() => {
+      if (initialization.get(database) === ready) initialization.delete(database)
+    })
+  }
+  await ready
 }

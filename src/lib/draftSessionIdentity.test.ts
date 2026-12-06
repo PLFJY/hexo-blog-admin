@@ -32,15 +32,19 @@ describe('temporary draft session identity', () => {
     vi.useRealTimers()
     channelInstances.clear()
     window.sessionStorage.clear()
+    window.localStorage.clear()
     vi.unstubAllGlobals()
   })
 
-  it('reuses an existing identity for recovery and rotates it for an explicit new draft', () => {
+  it('reuses an existing identity for recovery, including after tab storage resets, and rotates explicit new drafts', () => {
     const first = createTemporaryDraftSessionId()
     expect(createTemporaryDraftSessionId()).toBe(first)
 
     const second = createTemporaryDraftSessionId(true)
     expect(second).not.toBe(first)
+    expect(createTemporaryDraftSessionId()).toBe(second)
+
+    window.sessionStorage.clear()
     expect(createTemporaryDraftSessionId()).toBe(second)
   })
 

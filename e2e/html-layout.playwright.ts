@@ -387,6 +387,17 @@ test('the Draftly 3.0.1 baseline attaches HTMLBlock previews to a visible source
 })
 
 test('HTML block ranges track insertions and deletions before the block without moving selection', async ({ page }) => {
+  await page.evaluate(() => {
+    const view = window.__editorView
+    const position = view.state.doc.toString().indexOf('<div style="max-width:960px')
+    view.scrollDOM.scrollTop = view.lineBlockAt(position).top
+    view.requestMeasure()
+  })
+  await expect.poll(() => page.evaluate(() => window.__htmlBlockRanges?.length ?? 0)).toBeGreaterThan(0)
+  await page.evaluate(() => {
+    window.__editorView.scrollDOM.scrollTop = 0
+    window.__editorView.requestMeasure()
+  })
   const baseline = await page.evaluate(() => {
     const view = window.__editorView
     const position = view.state.doc.line(14).from + 2

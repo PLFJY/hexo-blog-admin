@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from './editorSnapshot'
+import { copyEditorSnapshot, deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from './editorSnapshot'
 
 describe('editor snapshots', () => {
   beforeEach(() => localStorage.clear())
@@ -43,6 +43,13 @@ describe('editor snapshots', () => {
     writeEditorSnapshot({ scope: 'draft:new', source: 'draft', markdown: '# local', baseMarkdown: '# base' })
     expect(deleteEditorSnapshot('draft:new')).toBe(true)
     expect(readEditorSnapshot('draft:new')).toEqual({ kind: 'none' })
+  })
+
+  it('copies a tab recovery snapshot into an isolated scope without removing its owner', () => {
+    writeEditorSnapshot({ scope: 'draft:post:session:old', source: 'draft', markdown: '# local', baseMarkdown: '# cloud', baseRevision: '7' })
+    expect(copyEditorSnapshot('draft:post:session:old', 'draft:post:session:copy')).toBe(true)
+    expect(readEditorSnapshot('draft:post:session:old')).toMatchObject({ kind: 'v2', snapshot: { markdown: '# local', baseRevision: '7' } })
+    expect(readEditorSnapshot('draft:post:session:copy')).toMatchObject({ kind: 'v2', snapshot: { scope: 'draft:post:session:copy', markdown: '# local', baseRevision: '7' } })
   })
 
   it('reports when local storage refuses to remove a recovery snapshot', () => {

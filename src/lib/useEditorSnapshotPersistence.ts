@@ -4,6 +4,23 @@ import { deleteEditorSnapshot, writeEditorSnapshot } from './editorSnapshot'
 
 type EditorSnapshotInput = Parameters<typeof writeEditorSnapshot>[0]
 
+function sameDraftMetadata(left?: EditorSnapshotInput['draftMetadata'], right?: EditorSnapshotInput['draftMetadata']) {
+  return left?.relativeId === right?.relativeId
+    && left?.sourceRelativeId === right?.sourceRelativeId
+    && left?.title === right?.title
+}
+
+function sameSnapshotKey(left: EditorSnapshotInput | null, right: EditorSnapshotInput | null) {
+  if (left === right) return true
+  if (!left || !right) return false
+  if (left.scope !== right.scope || left.source !== right.source || left.markdown !== right.markdown || left.baseMarkdown !== right.baseMarkdown) return false
+  return left.source === 'draft'
+    ? right.source === 'draft'
+      && sameDraftMetadata(left.draftMetadata, right.draftMetadata)
+      && sameDraftMetadata(left.baseDraftMetadata, right.baseDraftMetadata)
+    : left.baseRevision === right.baseRevision
+}
+
 function snapshotIsClean(snapshot: EditorSnapshotInput) {
   if (snapshot.markdown !== snapshot.baseMarkdown) return false
   if (snapshot.source !== 'draft' || !snapshot.draftMetadata || !snapshot.baseDraftMetadata) return true
@@ -18,19 +35,13 @@ export function useEditorSnapshotPersistence(
   onFailure: () => void,
   expectedScope?: string,
 ) {
-  const [saveResult, setSaveResult] = useState<{ key: string; status: 'saved' | 'failed' } | null>(null)
+  const [saveResult, setSaveResult] = useState<{ snapshot: EditorSnapshotInput; status: 'saved' | 'failed' } | null>(null)
   const failureRef = useRef(onFailure)
   const mountedRef = useRef(false)
   const debounceTimerRef = useRef<number | undefined>(undefined)
   const maxWaitTimerRef = useRef<number | undefined>(undefined)
   const maxWaitScopeRef = useRef<string | undefined>(undefined)
-
-  const snapshotKey = snapshot ? [
-    snapshot.scope,
-    snapshot.markdown,
-    snapshot.baseMarkdown,
-    snapshot.source === 'draft' ? JSON.stringify([snapshot.draftMetadata, snapshot.baseDraftMetadata]) : snapshot.baseRevision ?? '',
-  ].join('\u0000') : ''
+  const scheduledSnapshotRef = useRef<EditorSnapshotInput | null>(null)
   const hasSnapshot = snapshot !== null
   const snapshotScope = snapshot?.scope
 
@@ -59,13 +70,7 @@ export function useEditorSnapshotPersistence(
     if (!latest) return { stored: true }
     const clean = snapshotIsClean(latest)
     const stored = clean ? deleteEditorSnapshot(latest.scope) : writeEditorSnapshot(latest)
-    const key = [
-      latest.scope,
-      latest.markdown,
-      latest.baseMarkdown,
-      latest.source === 'draft' ? JSON.stringify([latest.draftMetadata, latest.baseDraftMetadata]) : latest.baseRevision ?? '',
-    ].join('\u0000')
-    if (mountedRef.current && !clean) setSaveResult({ key, status: stored ? 'saved' : 'failed' })
+    if (mountedRef.current && !clean) setSaveResult({ snapshot: latest, status: stored ? 'saved' : 'failed' })
     if (!stored) failureRef.current()
     return { stored, markdown: latest.markdown }
   }, [clearTimers, snapshotRef])
@@ -92,7 +97,20 @@ export function useEditorSnapshotPersistence(
   }, [flush])
 
   useEffect(() => {
+    const sameAsScheduled = sameSnapshotKey(scheduledSnapshotRef.current, snapshot)
+    const noPendingTimers = debounceTimerRef.current === undefined && maxWaitTimerRef.current === undefined
+    const savedForCurrentSnapshot = saveResult !== null && sameSnapshotKey(saveResult.snapshot, snapshot)
+    const strictModeReplayNeedsTimer = sameAsScheduled && hasSnapshot && noPendingTimers
+      && !snapshotIsClean(snapshot) && !savedForCurrentSnapshot
+    if (sameAsScheduled && !strictModeReplayNeedsTimer) return undefined
+
+    scheduledSnapshotRef.current = snapshot
     if (!hasSnapshot) {
+      clearTimers()
+      maxWaitScopeRef.current = undefined
+      return undefined
+    }
+    if (snapshotIsClean(snapshot)) {
       clearTimers()
       maxWaitScopeRef.current = undefined
       return undefined
@@ -105,15 +123,12 @@ export function useEditorSnapshotPersistence(
     if (debounceTimerRef.current !== undefined) window.clearTimeout(debounceTimerRef.current)
     debounceTimerRef.current = window.setTimeout(flush, 450)
     if (maxWaitTimerRef.current === undefined) maxWaitTimerRef.current = window.setTimeout(flush, 2000)
-    return () => {
-      if (debounceTimerRef.current !== undefined) window.clearTimeout(debounceTimerRef.current)
-      debounceTimerRef.current = undefined
-    }
-  }, [clearTimers, flush, hasSnapshot, snapshotKey, snapshotScope])
+    return undefined
+  }, [clearTimers, flush, hasSnapshot, saveResult, snapshot, snapshotScope])
 
   const status: 'clean' | 'pending' | 'saved' | 'failed' = !snapshot || snapshotIsClean(snapshot)
     ? 'clean'
-    : saveResult?.key === snapshotKey ? saveResult.status : 'pending'
+    : saveResult && sameSnapshotKey(saveResult.snapshot, snapshot) ? saveResult.status : 'pending'
 
   return { flush, status }
 }

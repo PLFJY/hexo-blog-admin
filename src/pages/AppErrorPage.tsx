@@ -3,6 +3,7 @@ import { ArrowClockwiseRegular, ArrowDownloadRegular } from '@fluentui/react-ico
 import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isRouteErrorResponse, useRevalidator, useRouteError } from 'react-router'
+import { downloadEditorRecoveryDocuments } from '../lib/editorRecovery'
 import { flushHotUpdateRecoverySnapshots, getHotUpdateRecoveryStatus, subscribeHotUpdateRecovery } from '../lib/hotUpdateRecovery'
 
 const emptyRecoveryStatus = { pending: false, snapshotStored: true, documents: [] as string[] }
@@ -66,18 +67,7 @@ export function AppErrorPage() {
         {recovery.pending && !recovery.snapshotStored && recovery.documents.length > 0 ? (
           <Button
             icon={<ArrowDownloadRegular />}
-            onClick={() => {
-              const text = recovery.documents.length === 1
-                ? recovery.documents[0]!
-                : recovery.documents.map((markdown, index) => `<!-- Recovery document ${index + 1} -->\n${markdown}`).join('\n\n')
-              const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
-              const url = URL.createObjectURL(blob)
-              const link = document.createElement('a')
-              link.href = url
-              link.download = 'hexo-blog-admin-recovery.md'
-              link.click()
-              URL.revokeObjectURL(url)
-            }}
+            onClick={() => downloadEditorRecoveryDocuments(recovery.documents)}
           >
             {t('actions.downloadRecovery')}
           </Button>

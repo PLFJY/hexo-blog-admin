@@ -19,9 +19,10 @@ import { MarkdownAssetPanel } from '../components/MarkdownAssetPanel'
 import type { MarkdownAssetPanelHandle } from '../components/MarkdownAssetPanel'
 import { ApiError, getJson, sendJson } from '../lib/apiClient'
 import { decideEditorConflict } from '../lib/editorConflict'
-import { deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from '../lib/editorSnapshot'
+import { copyEditorSnapshot, deleteEditorSnapshot, readEditorSnapshot, writeEditorSnapshot } from '../lib/editorSnapshot'
 import { resolveMarkdownResourceUrl } from '../lib/markdownResource'
 import { useEditorSnapshotPersistence } from '../lib/useEditorSnapshotPersistence'
+import { createTemporaryDraftSessionId, watchTemporaryDraftSession } from '../lib/draftSessionIdentity'
 import { validateMermaidMarkdown } from '../lib/mermaidValidation'
 import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
@@ -138,10 +139,14 @@ type State =
         cloudMarkdown: string
         localMarkdown: string
         baseMarkdown?: string
+        cloudRevision?: string
+        cloudPost?: PostContentResponse
       }
     }
   | { status: 'missing'; relativeId: string }
   | { status: 'error'; message: string }
+
+const sourceSnapshotScope = (relativeId: string, sessionId: string) => `source:${relativeId}:session:${sessionId}`
 
 export function SourcePostEditorPage() {
   const styles = usePageStyles()
@@ -154,6 +159,8 @@ export function SourcePostEditorPage() {
   const activeRelativeIdRef = useRef(relativeId)
   activeRelativeIdRef.current = relativeId
   const renamedFrom = params.get('renamedFrom') ?? ''
+  const [sessionId, setSessionId] = useState(() => createTemporaryDraftSessionId())
+  const [sessionReady, setSessionReady] = useState(false)
   const [state, setState] = useState<State>({ status: 'loading' })
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false)
   const [changeIdOpen, setChangeIdOpen] = useState(false)
@@ -189,16 +196,16 @@ export function SourcePostEditorPage() {
       : current)
   }, [])
   const recoverySnapshotRef = useRef<Parameters<typeof writeEditorSnapshot>[0] | null>(null)
-  const recoverySnapshot: Parameters<typeof writeEditorSnapshot>[0] | null = state.status === 'ready' && !state.conflict
+  const recoverySnapshot: Parameters<typeof writeEditorSnapshot>[0] | null = state.status === 'ready'
     ? {
-        scope: `source:${state.post.post.relativeId}`,
+        scope: sourceSnapshotScope(state.post.post.relativeId, sessionId),
         source: 'source',
-        markdown: state.markdown,
+        markdown: state.conflict?.localMarkdown ?? state.markdown,
         baseMarkdown: state.baseMarkdown,
         baseRevision: state.baseRevision,
       }
     : null
-  const activeSnapshotScope = `source:${state.status === 'ready' ? state.post.post.relativeId : relativeId}`
+  const activeSnapshotScope = sourceSnapshotScope(state.status === 'ready' ? state.post.post.relativeId : relativeId, sessionId)
   const { status: recoveryStatus } = useEditorSnapshotPersistence(recoverySnapshotRef, recoverySnapshot, showRecoverySaveFailure, activeSnapshotScope)
   const documentStatus = getEditorDocumentStatus({
     hasConflict: Boolean(state.status === 'ready' && state.conflict),
@@ -218,6 +225,19 @@ export function SourcePostEditorPage() {
   })
 
   useEffect(() => {
+    setSessionReady(false)
+    return watchTemporaryDraftSession(sessionId, (duplicate) => {
+      if (duplicate) {
+        const nextSessionId = createTemporaryDraftSessionId(true)
+        copyEditorSnapshot(sourceSnapshotScope(relativeId, sessionId), sourceSnapshotScope(relativeId, nextSessionId))
+        setSessionId(nextSessionId)
+      }
+      else setSessionReady(true)
+    })
+  }, [relativeId, sessionId])
+
+  useEffect(() => {
+    if (!sessionReady) return undefined
     let disposed = false
     queueMicrotask(() => {
       if (disposed) return
@@ -235,8 +255,27 @@ export function SourcePostEditorPage() {
       ])
         .then(([post, publicConfig, assetResponse, sourceAssetResponse]) => {
           if (disposed) return
-          const snapshotScope = `source:${relativeId}`
-          const decision = decideEditorConflict({ cloudMarkdown: post.markdown, snapshot: readEditorSnapshot(snapshotScope) })
+          const snapshotScope = sourceSnapshotScope(relativeId, sessionId)
+          let snapshot = readEditorSnapshot(snapshotScope)
+          if (snapshot.kind === 'none') {
+            const legacySnapshot = readEditorSnapshot(`source:${relativeId}`)
+            if (legacySnapshot.kind === 'v2' && legacySnapshot.snapshot.source === 'source') {
+              if (writeEditorSnapshot({ ...legacySnapshot.snapshot, scope: snapshotScope })) {
+                deleteEditorSnapshot(`source:${relativeId}`)
+                snapshot = readEditorSnapshot(snapshotScope)
+              }
+            } else if (legacySnapshot.kind === 'legacy') {
+              if (writeEditorSnapshot({
+                scope: snapshotScope,
+                source: 'source',
+                markdown: legacySnapshot.snapshot.markdown,
+                baseMarkdown: post.markdown,
+                baseRevision: post.sha,
+              })) deleteEditorSnapshot(`source:${relativeId}`)
+              snapshot = legacySnapshot
+            }
+          }
+          const decision = decideEditorConflict({ cloudMarkdown: post.markdown, snapshot })
           let markdown = post.markdown
           let message: string | undefined
           let conflict: Extract<State, { status: 'ready' }>['conflict']
@@ -280,7 +319,7 @@ export function SourcePostEditorPage() {
     return () => {
       disposed = true
     }
-  }, [relativeId])
+  }, [relativeId, sessionId, sessionReady])
 
   const resolveResourceUrl = useMemo(() => {
     if (state.status !== 'ready') return undefined
@@ -329,6 +368,33 @@ export function SourcePostEditorPage() {
   }
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={() => window.location.reload()} />
 
+  const loadLatestPostConflict = async (operationRelativeId: string, error: unknown) => {
+    if (!(error instanceof ApiError) || error.status !== 409 || typeof error.payload !== 'object' || error.payload === null
+      || (error.payload as { code?: unknown }).code !== 'GITHUB_FILE_CHANGED') return false
+    try {
+      const cloudPost = await getJson<PostContentResponse>(`/posts/content?relativeId=${encodeURIComponent(operationRelativeId)}`)
+      setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+        ? {
+            ...current,
+            committing: false,
+            publishingDirectly: false,
+            changingId: false,
+            conflict: {
+              baseMarkdown: current.baseMarkdown,
+              cloudMarkdown: cloudPost.markdown,
+              localMarkdown: current.markdown,
+              cloudRevision: cloudPost.sha,
+              cloudPost,
+            },
+            message: t('conflict.conflictDetected'),
+          }
+        : current)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   const setMarkdown = (markdown: string) => setState((current) => (current.status === 'ready' && !current.committing && !current.publishingDirectly ? { ...current, markdown, message: undefined } : current))
   const insertMarkdown = (text: string, anchorId?: string) => {
     if (state.status !== 'ready' || state.committing || state.publishingDirectly) return undefined
@@ -362,13 +428,17 @@ export function SourcePostEditorPage() {
       repoPath: asset.repoPath,
       filename,
       markdown: submittedMarkdown,
+      expectedSha: state.baseRevision,
     })
       .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
         : current))
-      .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
-        : current))
+      .catch(async (error: unknown) => {
+        if (await loadLatestPostConflict(operationRelativeId, error)) return
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
+          : current)
+      })
       .finally(() => { operationInFlightRef.current = false })
   }
   const deleteSourceAsset = (asset: PostAsset) => {
@@ -383,13 +453,17 @@ export function SourcePostEditorPage() {
       repoPath: asset.repoPath,
       markdownPath: asset.markdownPath,
       markdown: submittedMarkdown,
+      expectedSha: state.baseRevision,
     })
       .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
         : current))
-      .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
-        : current))
+      .catch(async (error: unknown) => {
+        if (await loadLatestPostConflict(operationRelativeId, error)) return
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
+          : current)
+      })
       .finally(() => { operationInFlightRef.current = false })
   }
   const saveAsDraft = () => {
@@ -411,8 +485,9 @@ export function SourcePostEditorPage() {
         saveDraftInFlightRef.current = false
         if (activeRelativeIdRef.current !== operationRelativeId) return
         let recoveryStored = true
-        if (markdownRef.current === submittedMarkdown) deleteEditorSnapshot(`source:${relativeId}`)
-        else recoveryStored = writeEditorSnapshot({ scope: `source:${relativeId}`, source: 'source', markdown: markdownRef.current, baseMarkdown: snapshotBase, baseRevision: snapshotRevision })
+        const snapshotScope = sourceSnapshotScope(relativeId, sessionId)
+        if (markdownRef.current === submittedMarkdown) deleteEditorSnapshot(snapshotScope)
+        else recoveryStored = writeEditorSnapshot({ scope: snapshotScope, source: 'source', markdown: markdownRef.current, baseMarkdown: snapshotBase, baseRevision: snapshotRevision })
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
           ? { ...current, savedDraft: draft, savingDraft: false, message: recoveryStored ? t('drafts.saved') : recoveryFailureMessage, assets: current.assets.map((asset) => ({ ...asset, draftId: draft.id })) }
           : current)
@@ -452,8 +527,9 @@ export function SourcePostEditorPage() {
       const response = await sendJson<PublishPostResponse>('/posts/publish', 'POST', {
         relativeId: operationRelativeId,
         markdown,
+        expectedSha: state.baseRevision,
       })
-      deleteEditorSnapshot(`source:${operationRelativeId}`)
+      deleteEditorSnapshot(sourceSnapshotScope(operationRelativeId, sessionId))
       setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? appendMarkdownEditRequest({
             ...current,
@@ -468,6 +544,7 @@ export function SourcePostEditorPage() {
           }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: markdown, source: 'server-response' })
         : current)
     } catch (error) {
+      if (await loadLatestPostConflict(operationRelativeId, error)) return
       setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? {
             ...current,
@@ -485,38 +562,54 @@ export function SourcePostEditorPage() {
     if (operationInFlightRef.current || saveDraftInFlightRef.current || state.assetOperationsInFlight || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || state.committing || state.publishingDirectly || state.changingId || state.savingDraft) return
     operationInFlightRef.current = true
     const operationRelativeId = state.post.post.relativeId
-    void sendJson<{ commitSha: string }>('/posts/delete', 'POST', { relativeId: state.post.post.relativeId })
+    void sendJson<{ commitSha: string }>('/posts/delete', 'POST', { relativeId: state.post.post.relativeId, expectedSha: state.baseRevision })
       .then((response) => {
         if (activeRelativeIdRef.current !== operationRelativeId) return
-        deleteEditorSnapshot(`source:${relativeId}`)
+        deleteEditorSnapshot(sourceSnapshotScope(relativeId, sessionId))
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
           ? { ...current, message: t('posts.deleteSuccess', { commitSha: response.commitSha }) }
           : current)
         navigate('/posts')
       })
-      .catch((error: unknown) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? { ...current, message: error instanceof Error ? error.message : 'Unknown error' }
-        : current))
+      .catch(async (error: unknown) => {
+        if (await loadLatestPostConflict(operationRelativeId, error)) return
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? { ...current, message: error instanceof Error ? error.message : 'Unknown error' }
+          : current)
+      })
       .finally(() => { operationInFlightRef.current = false })
   }
   const resolveConflictWithCloud = () => {
     if (blockOperationDuringComposition()) return
-    deleteEditorSnapshot(`source:${relativeId}`)
-    const markdown = state.conflict?.cloudMarkdown ?? state.markdown
+    const conflict = state.conflict
+    if (!conflict) return
+    const markdown = conflict.cloudMarkdown
     const expectedMarkdown = markdownRef.current
-    setState(appendMarkdownEditRequest({ ...state, markdown, conflict: undefined, message: undefined, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown }, { id: createMarkdownEditRequestId(), documentKey: state.post.post.relativeId, kind: 'replace-document', markdown, expectedMarkdown, source: 'conflict-resolution' }))
+    setState(appendMarkdownEditRequest({
+      ...state,
+      markdown,
+      conflict: undefined,
+      message: undefined,
+      baseMarkdown: markdown,
+      baseRevision: conflict.cloudRevision ?? state.baseRevision,
+      post: conflict.cloudPost ?? state.post,
+    }, { id: createMarkdownEditRequestId(), documentKey: state.post.post.relativeId, kind: 'replace-document', markdown, expectedMarkdown, source: 'conflict-resolution-cloud' }))
   }
   const resolveConflictWithLocal = (markdown = state.conflict?.localMarkdown ?? state.markdown, message = t('conflict.cloudBehindLocal')) => {
     if (blockOperationDuringComposition()) return
+    const conflict = state.conflict
+    const baseMarkdown = conflict?.cloudMarkdown ?? state.baseMarkdown
+    const baseRevision = conflict?.cloudRevision ?? state.baseRevision
+    const post = conflict?.cloudPost ?? state.post
     const recoveryStored = writeEditorSnapshot({
-      scope: `source:${relativeId}`,
+      scope: sourceSnapshotScope(relativeId, sessionId),
       source: 'source',
       markdown,
-      baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown,
-      baseRevision: state.baseRevision,
+      baseMarkdown,
+      baseRevision,
     })
     const expectedMarkdown = markdownRef.current
-    setState(appendMarkdownEditRequest({ ...state, markdown, conflict: undefined, message: recoveryStored ? message : recoveryFailureMessage, baseMarkdown: state.conflict?.cloudMarkdown ?? state.baseMarkdown }, { id: createMarkdownEditRequestId(), documentKey: state.post.post.relativeId, kind: 'replace-document', markdown, expectedMarkdown, source: 'conflict-resolution' }))
+    setState(appendMarkdownEditRequest({ ...state, post, markdown, conflict: undefined, message: recoveryStored ? message : recoveryFailureMessage, baseMarkdown, baseRevision }, { id: createMarkdownEditRequestId(), documentKey: post.post.relativeId, kind: 'replace-document', markdown, expectedMarkdown, source: 'conflict-resolution-local' }))
   }
   return (
     <section className={mergeClasses(styles.page, styles.editorWorkspacePage)}>
@@ -580,6 +673,7 @@ export function SourcePostEditorPage() {
             onOpenChange={setChangeIdOpen}
             currentRelativeId={state.post.post.relativeId}
             markdown={state.markdown}
+            expectedSha={state.baseRevision}
             disabled={state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight}
             onStart={() => {
               if (blockOperationDuringComposition() || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveDraftInFlightRef.current || state.committing || state.publishingDirectly || state.savingDraft) return false
@@ -591,6 +685,7 @@ export function SourcePostEditorPage() {
             }}
             onDone={(relativeId, markdown, commitSha) => {
               operationInFlightRef.current = false
+              deleteEditorSnapshot(sourceSnapshotScope(state.post.post.relativeId, sessionId))
               setState((current) => current.status === 'ready' && current.post.post.relativeId === state.post.post.relativeId
                 ? { ...current, markdown, baseMarkdown: markdown, changingId: false, message: t('posts.renameSuccess', { relativeId, commitSha }) }
                 : current)
@@ -600,10 +695,11 @@ export function SourcePostEditorPage() {
                 },
               })
             }}
-            onError={(message) => {
+            onError={async (error) => {
               operationInFlightRef.current = false
+              if (await loadLatestPostConflict(state.post.post.relativeId, error)) return
               setState((current) => current.status === 'ready' && current.post.post.relativeId === state.post.post.relativeId
-                ? { ...current, changingId: false, message }
+                ? { ...current, changingId: false, message: error instanceof Error ? error.message : 'Unknown error' }
                 : current)
             }}
           />
@@ -641,9 +737,13 @@ export function SourcePostEditorPage() {
           setState((current) => (current.status === 'ready' ? { ...current, assetObjectUrls } : current))
         }
         editRequest={state.editRequests?.[0]}
-        onEditConsumed={(id) =>
+        onEditConsumed={(id) => {
+          const request = state.status === 'ready' ? state.editRequests?.find((item) => item.id === id) : undefined
+          if (request?.kind === 'replace-document' && request.source === 'conflict-resolution-cloud') {
+            deleteEditorSnapshot(sourceSnapshotScope(relativeId, sessionId))
+          }
           setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
-        }
+        }}
         onEditRejected={(request, currentMarkdown) => {
           if (request.kind !== 'replace-document') return
           setState((current) => {
@@ -808,6 +908,7 @@ function ChangeIdDialog({
   onOpenChange,
   currentRelativeId,
   markdown,
+  expectedSha,
   disabled,
   onStart,
   onDone,
@@ -817,10 +918,11 @@ function ChangeIdDialog({
   onOpenChange: (open: boolean) => void
   currentRelativeId: string
   markdown: string
+  expectedSha?: string
   disabled?: boolean
   onStart: () => boolean
   onDone: (relativeId: string, markdown: string, commitSha: string) => void
-  onError: (message: string) => void
+  onError: (error: unknown) => void
 }) {
   const styles = useSourceEditorStyles()
   const { t } = useTranslation()
@@ -833,12 +935,13 @@ function ChangeIdDialog({
       relativeId: currentRelativeId,
       newRelativeId: value,
       markdown,
+      expectedSha,
     })
       .then((response) => {
         onOpenChange(false)
         onDone(response.relativeId, response.markdown, response.commitSha)
       })
-      .catch((error: unknown) => onError(error instanceof Error ? error.message : 'Unknown error'))
+      .catch(onError)
       .finally(() => setBusy(false))
   }
   return (

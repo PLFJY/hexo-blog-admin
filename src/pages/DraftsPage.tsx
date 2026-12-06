@@ -169,9 +169,12 @@ export function DraftsPage() {
   const removeSelectedDrafts = () => {
     if (state.status !== 'ready' || state.selectedDraftIds.length === 0 || state.batchDeleting) return
     if (!window.confirm(t('drafts.confirmBatchDeleteDescription', { count: state.selectedDraftIds.length }))) return
-    const ids = state.selectedDraftIds
+    const drafts = state.drafts.filter((draft) => state.selectedDraftIds.includes(draft.id))
     setState({ ...state, batchDeleting: true, message: undefined })
-    void sendJson<BatchDraftsResponse>('/drafts/batch', 'POST', { draftIds: ids, action: 'delete' })
+    void sendJson<BatchDraftsResponse>('/drafts/batch', 'POST', {
+      drafts: drafts.map((draft) => ({ id: draft.id, expectedRevision: draft.revision })),
+      action: 'delete',
+    })
       .then((response) => {
         response.draftIds.forEach((draftId) => deleteEditorSnapshot(`draft:${draftId}`))
         const deleted = new Set(response.draftIds)

@@ -8,6 +8,7 @@ import { LoadingState } from '../components/LoadingState'
 import { PressRevealPasswordInput } from '../components/PressRevealPasswordInput'
 import { StatusBadge } from '../components/StatusBadge'
 import { ApiError, getJson, sendJson } from '../lib/apiClient'
+import { readDraftCloudAutoSaveEnabled, subscribeDraftCloudAutoSavePreference, writeDraftCloudAutoSaveEnabled } from '../lib/draftAutoSavePreference'
 import type { AdminUiSettingsResponse, GitHubRepoStatus, SetupIncompleteError, SetupStatus, UpdateAdminUiSettingsRequest } from '../shared/apiTypes'
 import type { AuthUser, CreateUserRequest } from '../shared/authTypes'
 import { usePageStyles } from './pageStyles'
@@ -132,7 +133,34 @@ export function SettingsPage() {
         </pre>
       </section>
       <AppearanceSettings uiSettings={state.uiSettings} onUpdate={updateUiSettings} />
+      <DraftWritingSettings />
       <UserManager users={state.users} onCreate={createUser} onDelete={deleteUser} />
+    </section>
+  )
+}
+
+function DraftWritingSettings() {
+  const styles = usePageStyles()
+  const { t } = useTranslation()
+  const [enabled, setEnabled] = useState(readDraftCloudAutoSaveEnabled)
+  const [saveFailed, setSaveFailed] = useState(false)
+
+  useEffect(() => subscribeDraftCloudAutoSavePreference(setEnabled), [])
+
+  return (
+    <section className={styles.card}>
+      <Title3>{t('settings.writingTitle')}</Title3>
+      <Field label={t('settings.draftAutoSaveLabel')} hint={t('settings.draftAutoSaveHint')}>
+        <Switch
+          checked={enabled}
+          label={enabled ? t('actions.enabled') : t('actions.disabled')}
+          onChange={(_, data) => {
+            setEnabled(data.checked)
+            setSaveFailed(!writeDraftCloudAutoSaveEnabled(data.checked))
+          }}
+        />
+      </Field>
+      {saveFailed ? <Text role="status">{t('settings.draftAutoSavePreferenceFailed')}</Text> : null}
     </section>
   )
 }

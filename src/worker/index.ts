@@ -30,6 +30,8 @@ import { json } from './utils/response'
 import { getSetupStatus } from './utils/setup'
 import { ensureD1Schema } from './services/d1/d1Schema'
 import { clearSessionCookie, isAuthenticated } from './utils/auth'
+import { DraftConflictError, DraftNotFoundError } from './services/d1/d1Drafts'
+import { GitHubFileConflictError } from './services/github/githubGitCommit'
 
 const health: HealthResponse = {
   ok: true,
@@ -42,6 +44,13 @@ const authBypassPaths = new Set(['/api/health', '/api/setup/status', '/api/auth/
 
 function apiErrorResponse(error: unknown): Response {
   const message = error instanceof Error ? error.message : 'Unknown error'
+  if (error instanceof GitHubFileConflictError) {
+    return json({ error: 'CONFLICT', code: 'GITHUB_FILE_CHANGED', message: error.message }, { status: 409 })
+  }
+  if (error instanceof DraftConflictError) {
+    return json({ error: 'CONFLICT', code: error.code, message: error.message, latestDraft: error.latestDraft }, { status: 409 })
+  }
+  if (error instanceof DraftNotFoundError) return json({ error: 'NOT_FOUND', message: error.message }, { status: 404 })
   const lowerMessage = message.toLowerCase()
   const isMissingD1Schema =
     lowerMessage.includes('no such table: drafts') ||

@@ -97,6 +97,7 @@ export type PostContentResponse = {
 export type PublishPostRequest = {
   relativeId: string
   markdown: string
+  expectedSha?: string
   message?: string
   branch?: string
 }

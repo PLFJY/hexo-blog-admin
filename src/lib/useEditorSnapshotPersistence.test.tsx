@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createElement, useRef } from 'react'
+import { act, createElement, StrictMode, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readEditorSnapshot, writeEditorSnapshot } from './editorSnapshot'
@@ -49,6 +49,21 @@ describe('editor recovery persistence', () => {
 
     act(() => vi.advanceTimersByTime(500))
     expect(readEditorSnapshot('source:article')).toMatchObject({ kind: 'v2', snapshot: { markdown: '# edit 5' } })
+    expect(status).toBe('saved')
+  })
+
+  it('keeps the recovery debounce stable across equal snapshots and StrictMode replay', () => {
+    const snapshot: Snapshot = { scope: 'source:article', source: 'source', markdown: '# current', baseMarkdown: '# base' }
+    const render = (value: Snapshot) => act(() => root.render(createElement(StrictMode, null,
+      createElement(Harness, { snapshot: value, onStatus: (nextStatus) => { status = nextStatus } }),
+    )))
+
+    render(snapshot)
+    act(() => vi.advanceTimersByTime(300))
+    render({ ...snapshot })
+    act(() => vi.advanceTimersByTime(200))
+
+    expect(readEditorSnapshot(snapshot.scope)).toMatchObject({ kind: 'v2', snapshot: { markdown: snapshot.markdown } })
     expect(status).toBe('saved')
   })
 

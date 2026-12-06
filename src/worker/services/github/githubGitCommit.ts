@@ -1,6 +1,6 @@
 import type { WorkerEnv } from '../../env'
 import { requireConfig } from '../../utils/config'
-import { githubJson } from './githubClient'
+import { githubFetch, githubJson } from './githubClient'
 
 export type GitCommitFile = {
   path: string
@@ -13,6 +13,26 @@ export type GitBatchCommitRequest = {
   message: string
   files: GitCommitFile[]
   deletions?: string[]
+  expectedFiles?: Record<string, string | null>
+  operationId?: string
+}
+
+export class GitHubFileConflictError extends Error {
+  constructor(message = 'A GitHub file changed while this edit was open') {
+    super(message)
+    this.name = 'GitHubFileConflictError'
+  }
+}
+
+export async function findCommitByOperationId(env: WorkerEnv, branch: string, operationId: string): Promise<string | undefined> {
+  const owner = encodeURIComponent(env.GITHUB_OWNER ?? '')
+  const repo = encodeURIComponent(env.GITHUB_REPO ?? '')
+  const commits = await githubJson<Array<{ sha: string; commit: { message: string } }>>(
+    env,
+    `/repos/${owner}/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=100`,
+  )
+  const marker = `Hexo-Blog-Admin-Operation: ${operationId}`
+  return commits.find((entry) => entry.commit.message.includes(marker))?.sha
 }
 
 export async function createBatchCommit(
@@ -30,6 +50,18 @@ export async function createBatchCommit(
     env,
     `/repos/${owner}/${repo}/git/commits/${ref.object.sha}`,
   )
+
+  for (const [path, expectedSha] of Object.entries(request.expectedFiles ?? {})) {
+    const encodedPath = path.split('/').map(encodeURIComponent).join('/')
+    const response = await githubFetch(env, `/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref.object.sha)}`)
+    if (response.status === 404) {
+      if (expectedSha !== null) throw new GitHubFileConflictError(`GitHub file changed: ${path}`)
+      continue
+    }
+    if (!response.ok) throw new Error(`GitHub content request failed: ${response.status}`)
+    const file = await response.json() as { sha?: string }
+    if (expectedSha === null || file.sha !== expectedSha) throw new GitHubFileConflictError(`GitHub file changed: ${path}`)
+  }
 
   const blobs = await Promise.all(
     request.files.map(async (file) => ({
@@ -72,23 +104,31 @@ export async function createBatchCommit(
     }),
   })
 
+  const message = request.operationId
+    ? `${request.message}\n\nHexo-Blog-Admin-Operation: ${request.operationId}`
+    : request.message
   const newCommit = await githubJson<{ sha: string }>(env, `/repos/${owner}/${repo}/git/commits`, {
     method: 'POST',
     body: JSON.stringify({
-      message: request.message,
+      message,
       tree: newTree.sha,
       parents: [ref.object.sha],
     }),
   })
 
   // Use a single Git Data API commit so Markdown, assets, and deletions land atomically.
-  await githubJson(env, `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
+  const update = await githubFetch(env, `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
     method: 'PATCH',
     body: JSON.stringify({
       sha: newCommit.sha,
       force: false,
     }),
   })
+  if (!update.ok) {
+    const payload = await update.json().catch(() => null) as { message?: string } | null
+    if (update.status === 409 || update.status === 422) throw new GitHubFileConflictError(payload?.message || 'GitHub branch changed before commit')
+    throw new Error(payload?.message || `GitHub request failed: ${update.status}`)
+  }
 
   return { commitSha: newCommit.sha }
 }

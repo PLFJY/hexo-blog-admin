@@ -3,12 +3,14 @@ import { flushEditorSnapshots } from './editorRecovery'
 export class ApiError extends Error {
   readonly status: number
   readonly payload: unknown
+  readonly retryAfterMs?: number
 
-  constructor(message: string, status: number, payload: unknown) {
+  constructor(message: string, status: number, payload: unknown, retryAfterMs?: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.payload = payload
+    this.retryAfterMs = retryAfterMs
   }
 }
 
@@ -43,8 +45,8 @@ export async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     if (response.status === 401 && !path.includes('/auth/status')) {
-      flushEditorSnapshots()
-      window.dispatchEvent(new Event('hba:auth-expired'))
+      const recovery = flushEditorSnapshots()
+      window.dispatchEvent(new CustomEvent('hba:auth-expired', { detail: recovery }))
     }
     const message =
       typeof payload === 'object' &&
@@ -53,7 +55,13 @@ export async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
       typeof payload.message === 'string'
         ? payload.message
         : response.statusText || 'Request failed'
-    throw new ApiError(message, response.status, payload)
+    const retryAfter = response.headers.get('retry-after')
+    const retryAfterMs = retryAfter
+      ? /^\d+(?:\.\d+)?$/.test(retryAfter.trim())
+        ? Math.max(0, Number(retryAfter) * 1_000)
+        : Math.max(0, Date.parse(retryAfter) - Date.now())
+      : undefined
+    throw new ApiError(message, response.status, payload, Number.isFinite(retryAfterMs) ? retryAfterMs : undefined)
   }
 
   return payload as T

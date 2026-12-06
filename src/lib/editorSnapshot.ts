@@ -125,3 +125,10 @@ export function writeEditorSnapshot({
 export function deleteEditorSnapshot(scope: string) {
   return safeRemoveLocalStorage(snapshotKey(scope))
 }
+
+export function copyEditorSnapshot(fromScope: string, toScope: string) {
+  const stored = readEditorSnapshot(fromScope)
+  if (stored.kind === 'none') return false
+  if (stored.kind === 'v2') return writeEditorSnapshot({ ...stored.snapshot, scope: toScope })
+  return safeSetLocalStorage(snapshotKey(toScope), JSON.stringify(stored.snapshot))
+}

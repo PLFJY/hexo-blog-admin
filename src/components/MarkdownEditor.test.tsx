@@ -405,6 +405,59 @@ describe('MarkdownEditor sessions', () => {
     expect(view.state.doc.toString()).toBe('beXfore typed ![clip](clip.png)![clip-2](clip-2.png)after')
   })
 
+  it('preserves a changed selection and inserts the uploaded image at its mapped safe edge', async () => {
+    const onChange = vi.fn()
+    const onPasteImages = vi.fn()
+    const onEditConsumed = vi.fn()
+    const onEditorViewChange = vi.fn()
+    root = createRoot(container)
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, {
+        value: 'before after',
+        onChange,
+        onPasteImages,
+        onEditConsumed,
+        onEditorViewChange,
+        documentKey: 'same-document',
+      }))
+    })
+    const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
+    await act(async () => view.dispatch({ selection: { anchor: 0, head: 6 } }))
+    const file = new File(['image'], 'clip.png', { type: 'image/png' })
+    const paste = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent
+    Object.defineProperty(paste, 'clipboardData', {
+      value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+    })
+    await act(async () => view.dom.dispatchEvent(paste))
+    const [, anchorId, finishAnchor] = onPasteImages.mock.calls[0] as [File[], string, (requestIds: string[]) => void]
+    const request = {
+      id: 'paste-after-selection-edit',
+      documentKey: 'same-document',
+      kind: 'insert' as const,
+      text: '![clip](clip.png)',
+      anchorId,
+    }
+    await act(async () => finishAnchor([request.id]))
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: 6, insert: 'kept' }, selection: { anchor: 10 } })
+    })
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, {
+        value: 'before after',
+        onChange,
+        onPasteImages,
+        onEditConsumed,
+        onEditorViewChange,
+        editRequest: request,
+        documentKey: 'same-document',
+      }))
+    })
+
+    expect(view.state.doc.toString()).toBe('kept![clip](clip.png) after')
+    expect(onEditConsumed).toHaveBeenCalledWith(request.id)
+  })
+
   it('does not apply a queued external document over newer local input on blur', async () => {
     const onChange = vi.fn()
     const onEditorViewChange = vi.fn()

@@ -401,7 +401,7 @@ const readOnlyExtensions = (readOnly: boolean) => [
 ]
 const editorViewportExtensions = (compact: boolean) => compact ? [] : [lineNumbers(), highlightActiveLineGutter(), foldGutter()]
 
-type EditInsertionAnchor = { from: number; to: number }
+type EditInsertionAnchor = { from: number; to: number; conflicted?: boolean }
 type AnchorRequestLifecycle = {
   expectedRequestIds: Set<string> | null
   consumedRequestIds: Set<string>
@@ -414,10 +414,7 @@ const editInsertionAnchorField = StateField.define<Map<string, EditInsertionAnch
   update(value, transaction) {
     let anchors = value
     if (transaction.docChanged && value.size > 0) {
-      anchors = new Map([...value].map(([id, anchor]) => [id, {
-        from: transaction.changes.mapPos(anchor.from, anchor.from === anchor.to ? 1 : -1),
-        to: transaction.changes.mapPos(anchor.to, 1),
-      }]))
+      anchors = new Map([...value].map(([id, anchor]) => [id, mapStructuredEditAnchor(anchor, transaction.changes)]))
     }
     for (const effect of transaction.effects) {
       if (effect.is(setEditInsertionAnchor)) {
@@ -1280,8 +1277,8 @@ export function MarkdownEditor({
         : undefined
       const backgroundInsertion = Boolean(editRequest.anchorId)
       const currentSelection = editorView.state.selection.main
-      const from = anchor?.from ?? (backgroundInsertion ? currentSelection.head : currentSelection.from)
-      const to = anchor?.to ?? (backgroundInsertion ? currentSelection.head : currentSelection.to)
+      const from = anchor ? anchor.conflicted ? anchor.to : anchor.from : backgroundInsertion ? currentSelection.head : currentSelection.from
+      const to = anchor ? anchor.to : backgroundInsertion ? currentSelection.head : currentSelection.to
       const nextAnchorPosition = from + editRequest.text.length
       editorView.dispatch({
         changes: { from, to, insert: editRequest.text },
@@ -1295,6 +1292,9 @@ export function MarkdownEditor({
         if (editorViewRef.current === editorView && editorDocumentKeyRef.current === documentKey) setEditRequestNotice(t('editor.imageInsertionFallback'))
       })
       emitChange(editorView.state.doc.toString(), editorView)
+      if (anchor?.conflicted) queueMicrotask(() => {
+        if (editorViewRef.current === editorView && editorDocumentKeyRef.current === documentKey) setEditRequestNotice(t('editor.imageInsertionFallback'))
+      })
     } else if (editRequest.kind === 'replace-document') {
       const currentState = editorView.state
       const current = currentState.doc.toString()

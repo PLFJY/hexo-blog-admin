@@ -6,7 +6,7 @@ export type MarkdownEditRequest =
       kind: 'replace-document'
       markdown: string
       expectedMarkdown: string
-      source: 'conflict-resolution' | 'asset-operation' | 'server-response' | 'external'
+      source: 'conflict-resolution' | 'conflict-resolution-cloud' | 'conflict-resolution-local' | 'asset-operation' | 'server-response' | 'external'
     }
   | { id: string; documentKey: string; kind: 'replace-all'; replacements: MarkdownTextReplacement[] }
 
