@@ -15,6 +15,8 @@ export type GitBatchCommitRequest = {
   deletions?: string[]
   expectedFiles?: Record<string, string | null>
   operationId?: string
+  operationBinding?: string
+  beforeRefUpdate?: () => Promise<void>
 }
 
 export class GitHubFileConflictError extends Error {
@@ -24,7 +26,7 @@ export class GitHubFileConflictError extends Error {
   }
 }
 
-export async function findCommitByOperationId(env: WorkerEnv, branch: string, operationId: string): Promise<string | undefined> {
+export async function findCommitByOperationId(env: WorkerEnv, branch: string, operationId: string, operationBinding?: string): Promise<string | undefined> {
   const owner = encodeURIComponent(env.GITHUB_OWNER ?? '')
   const repo = encodeURIComponent(env.GITHUB_REPO ?? '')
   const commits = await githubJson<Array<{ sha: string; commit: { message: string } }>>(
@@ -32,13 +34,27 @@ export async function findCommitByOperationId(env: WorkerEnv, branch: string, op
     `/repos/${owner}/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=100`,
   )
   const marker = `Hexo-Blog-Admin-Operation: ${operationId}`
-  return commits.find((entry) => entry.commit.message.includes(marker))?.sha
+  const bindingMarker = operationBinding ? `Hexo-Blog-Admin-Binding: ${operationBinding}` : undefined
+  return commits.find((entry) => {
+    const lines = entry.commit.message.split(/\r?\n/)
+    return lines.some((line) => line === marker) && (!bindingMarker || lines.some((line) => line === bindingMarker))
+  })?.sha
+}
+
+export async function findFileBlobShaInCommit(env: WorkerEnv, commitSha: string, path: string): Promise<string | undefined> {
+  const owner = encodeURIComponent(env.GITHUB_OWNER ?? '')
+  const repo = encodeURIComponent(env.GITHUB_REPO ?? '')
+  const commit = await githubJson<{ files?: Array<{ filename: string; sha?: string }> }>(
+    env,
+    `/repos/${owner}/${repo}/commits/${encodeURIComponent(commitSha)}`,
+  )
+  return commit.files?.find((file) => file.filename === path)?.sha
 }
 
 export async function createBatchCommit(
   env: WorkerEnv,
   request: GitBatchCommitRequest,
-): Promise<{ commitSha: string }> {
+): Promise<{ commitSha: string; fileShas: Record<string, string> }> {
   const owner = encodeURIComponent(env.GITHUB_OWNER ?? '')
   const repo = encodeURIComponent(env.GITHUB_REPO ?? '')
   const branch = request.branch || requireConfig(env).GITHUB_BRANCH
@@ -105,7 +121,7 @@ export async function createBatchCommit(
   })
 
   const message = request.operationId
-    ? `${request.message}\n\nHexo-Blog-Admin-Operation: ${request.operationId}`
+    ? `${request.message}\n\nHexo-Blog-Admin-Operation: ${request.operationId}${request.operationBinding ? `\nHexo-Blog-Admin-Binding: ${request.operationBinding}` : ''}`
     : request.message
   const newCommit = await githubJson<{ sha: string }>(env, `/repos/${owner}/${repo}/git/commits`, {
     method: 'POST',
@@ -115,6 +131,8 @@ export async function createBatchCommit(
       parents: [ref.object.sha],
     }),
   })
+
+  await request.beforeRefUpdate?.()
 
   // Use a single Git Data API commit so Markdown, assets, and deletions land atomically.
   const update = await githubFetch(env, `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
@@ -130,5 +148,8 @@ export async function createBatchCommit(
     throw new Error(payload?.message || `GitHub request failed: ${update.status}`)
   }
 
-  return { commitSha: newCommit.sha }
+  return {
+    commitSha: newCommit.sha,
+    fileShas: Object.fromEntries(blobs.map(({ file, blob }) => [file.path, blob.sha])),
+  }
 }

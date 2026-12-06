@@ -117,6 +117,9 @@ BLOG_ASSET_PUBLIC_URL=https://blog-admin-cache.plfjy.top
 
 - `drafts` 表：草稿 ID、`relative_id`、标题、Markdown、创建/更新时间。
 - `draft_assets` 表：草稿图片 metadata，包括 R2 key、Markdown 引用路径和最终 GitHub repo path。
+- `source_revision`：从正式文章派生的草稿打开时所见的 GitHub Markdown Blob SHA。
+- `generation_id`：草稿文档实例 ID；删除后同路径新建的草稿会得到新的实例 ID。
+- `publish_operations`：幂等发布记录，保存文档绑定、资源指纹、提交 SHA 和已发布 Markdown Blob SHA。
 - R2：保存草稿图片 blob。
 
 KV 保存：
@@ -125,6 +128,12 @@ KV 保存：
 - `config:adminBackgroundUrl`：后台背景图 URL。
 
 `admin-index.json` 不再写入 Worker KV；`/api/index` 和 `/api/posts/tree` 每次直接读取博客公开站点。
+
+`migrations/0005_add_draft_source_revision_and_generation.sql` 为现有草稿添加源版本和文档实例字段，并为已有记录回填 generation ID；`0006_add_publish_operations.sql` 增加发布恢复记录。Worker 的 `ensureD1Schema` 使用增量建列和 `CREATE TABLE IF NOT EXISTS` 兼容旧数据库，不重建草稿或资源表。
+
+GitHub 写操作使用文件 Blob SHA 作为 `expectedFiles` 条件，新增目标路径也会明确检查仍不存在。文章路径、图片移动和删除会同时校验受影响的源文件；文章直接发布及草稿发布会校验 Markdown 源 SHA 和暂存图片目标路径。Commit SHA 只表示提交对象，不作为后续 Markdown 写入基准。
+
+发布记录把 operation ID 绑定到 GitHub 仓库、分支、文章身份、文档 generation、revision、源文章 SHA、资源清单指纹和 Markdown。Commit message 的 operation / binding marker 按完整行匹配。D1 记录提交 SHA 和 Markdown Blob SHA；重试可恢复已提交结果，并在清理失败后继续删除原发布版本拥有的资源，不重复提交或删除后续资源。
 
 ## 前端入口与路由
 
@@ -186,8 +195,12 @@ KV 保存：
 - 如果 Worker 配置了 `BLOG_ASSET_PUBLIC_URL`，暂存图片会带 `publicUrl`，预览和缩略图优先使用公开 R2 URL；未配置时回退到 `/api/assets/blob`。
 - 上传大图时，浏览器端可先转 WebP 并压缩。
 - 上传、粘贴、剪贴板读取共用同一套 incoming image flow。
+- 图片列表支持按文件名、Markdown 路径和来源本地过滤。上传响应先更新已知 manifest，后续刷新失败不会撤销已成功上传或 Markdown 插入。
 - 重命名暂存图片会同步 D1 metadata，并回调编辑器替换 Markdown 路径。
-- 源站图片重命名/删除会调用 Worker 提交 GitHub commit。
+- 源站图片重命名/删除会调用 Worker 提交 GitHub commit，并验证源图片与 Markdown 的 Blob SHA。
+- 两类文章编辑页共用辅助 Drawer 的“图片资源”和“文章属性”Tab；切换 Tab 会保留两个面板的业务状态。
+- 文章属性编辑支持 `title`、`date`、`updated`、`tags`、`categories`、`published` 和草稿 / 派生草稿的 `relativeId`。属性变更作为版本化 CodeMirror edit request 应用，Undo/Redo、恢复快照和云端自动保存继续使用 Markdown 原文。
+- Front Matter 更新仅改动目标 YAML 字段并保留其他字段、注释、换行和常见引号风格。日期未修改时保留原始时区与精度；无效 YAML、嵌套分类或无法安全编辑的值需要回到源码处理，不会自动 flatten 或规范化。
 
 ### 编辑快照与冲突处理
 
@@ -209,7 +222,7 @@ KV 保存：
 ### 文档会话与云端保存
 
 - D1 草稿使用服务端单调递增 `revision`。新客户端更新、重命名和删除会携带 `expectedRevision`，通过条件写入拒绝过期版本；旧客户端请求仍可用，但没有完整的陈旧写入保护。
-- `migrations/0003_add_draft_revision.sql` 为已有 D1 增量增加 revision 与操作租约列；`migrations/0004_add_draft_placeholder_marker.sql` 标记图片上传创建的占位行。`ensureD1Schema` 也按列检查进行兼容初始化，不重建或清空旧草稿。
+- `migrations/0003_add_draft_revision.sql` 为已有 D1 增量增加 revision 与操作租约列；`0004_add_draft_placeholder_marker.sql` 标记图片上传创建的占位行；`0005` 增加 `source_revision` / `generation_id`；`0006` 增加 `publish_operations`。`ensureD1Schema` 按列检查并创建缺失表，不重建或清空旧草稿。
 - 创建请求对相同内容重试保持幂等；不同内容占用同一 ID / 路径时返回冲突。图片上传建立的空占位草稿由 `is_placeholder` 标记，只允许在仍为空且版本未变化时被新文章接管；已有空草稿不会仅因含有图片而被当作占位行。
 - 同一标签页的编辑恢复快照按 `draftId + sessionId` 隔离，记录本地内容和云端基线 revision。恢复快照一直保留到云端明确确认同一版本，冲突期间继续跟踪用户当前的本地内容。
 - 草稿云端自动保存默认开启，仅适用于已存在且具有服务端 revision 的草稿；新草稿仍通过明确的手动保存建立。自动保存使用 2 秒静默等待和 12 秒最长等待，离线时保留本地快照，联网后重试；服务器 `Retry-After` 优先于有上限的指数退避。手动保存与自动保存共用 `DraftSaveCoordinator`。
@@ -218,8 +231,9 @@ KV 保存：
 - 首次创建时 Worker 会补充 Front Matter 日期；丢失创建响应后的回查只接受与提交正文相同、且差异仅为服务端补入日期的版本。
 - 自动保存遇到 404 会暂停云端写入并保留编辑会话。页面提示用户云端草稿已不存在；只有用户明确选择“另存为新草稿”后，才会为保留的 Markdown 分配一个未占用的新文章 ID。
 - 草稿改名在取得 revision 租约后移动草稿和图片 manifest；数据库条件失败时不会清理旧记录。图片上传、改名和删除也受发布租约约束。
-- 发布请求绑定 `expectedRevision`，Worker 取得 D1 发布租约后只发布该版本；GitHub commit 带 operation ID，可在超时后识别已提交操作。已提交但 D1 / R2 清理失败会保留可重试状态，清理仅删除对应 revision 的草稿。缺少任一待发布暂存图片时发布会失败，不会静默忽略。
-- 正式文章写入继续以 GitHub 文件 SHA 校验打开时的版本，并使用 fast-forward 分支更新。正式文章不会因输入、页面切换或联网而自动提交。
+- 发布请求绑定 `expectedRevision` 和 `generation_id`，Worker 取得 D1 发布租约后只发布该实例版本。operation ID 还会校验仓库、分支、源版本、Markdown 和图片 manifest 指纹；GitHub marker 仅用于辅助恢复，持久化结果记录不依赖最近提交数量。已提交但 D1 / R2 清理失败会保留可重试状态，清理仅删除已确认发布版本的资源。缺少任一待发布暂存图片时发布会失败，不会静默忽略。
+- 正式文章直接发布也会对暂存图片 manifest 使用 D1 租约；GitHub ref 更新前再次验证资源指纹。发布恢复会保存真实 Markdown Blob SHA，连续直接发布使用该 SHA 做下一次条件写入。正式文章不会因输入、页面切换或联网而自动提交。
+- 缺少 `source_revision` 的旧派生草稿发布时会读取当前源文章并显示差异；用户明确确认后才会保存新的源基准，草稿正文保持原样，仍需再次点击确认发布。
 - StableTable 使用 Lezer 表格节点定位合法 GFM 表格，局部按行解析单元格时会忽略转义竖线和行内代码中的竖线。
 
 ## Worker 请求链路

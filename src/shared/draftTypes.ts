@@ -1,7 +1,9 @@
 export type DraftRecord = {
   id: string
+  generationId: string
   relativeId: string
   sourceRelativeId?: string
+  sourceRevision?: string
   title: string
   markdown: string
   createdAt?: string
@@ -16,14 +18,19 @@ export type DraftListResponse = {
 export type SaveDraftRequest = {
   relativeId: string
   sourceRelativeId?: string
+  sourceRevision?: string
   title: string
   markdown: string
   expectedRevision?: number
+  expectedGenerationId?: string
 }
 
 export type PublishDraftRequest = {
   draftId: string
   expectedRevision?: number
+  expectedGenerationId?: string
+  assetFingerprint?: string
+  operationBinding?: string
   operationId?: string
   relativeId?: string
   message?: string
@@ -41,7 +48,7 @@ export type BatchDraftAction = 'delete'
 
 export type BatchDraftsRequest = {
   draftIds?: string[]
-  drafts?: Array<{ id: string; expectedRevision: number }>
+  drafts?: Array<{ id: string; expectedRevision: number; expectedGenerationId: string }>
   action: BatchDraftAction
 }
 

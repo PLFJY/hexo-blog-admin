@@ -15,6 +15,7 @@ import {
   Popover,
   PopoverSurface,
   PopoverTrigger,
+  SearchBox,
   Text,
   Tooltip,
   makeStyles,
@@ -190,10 +191,12 @@ type MarkdownAssetPanelProps = {
   documentKey?: string
   relativeId: string
   draftId?: string
+  expectedGenerationId?: string
+  assetTargetType?: 'draft' | 'source-post'
   assets: DraftAsset[]
   sourceAssets?: PostAsset[]
   onAssetsChange: (assets: DraftAsset[]) => void
-  onDraftIdChange?: (draftId: string) => void
+  onDraftIdChange?: (draftId: string, generationId?: string) => void
   onInsertMarkdown: (markdown: string, anchorId?: string) => string | undefined
   onMarkdownPathReplace?: (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => void
   onSourceAssetRename?: (asset: PostAsset, filename: string) => void
@@ -216,6 +219,8 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   documentKey,
   relativeId,
   draftId,
+  expectedGenerationId,
+  assetTargetType = 'draft',
   assets,
   sourceAssets = [],
   onAssetsChange,
@@ -244,11 +249,16 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   const [imagePreview, setImagePreview] = useState<{ src: string; fallbackSrc?: string; alt: string } | null>(null)
   const [publicPreviewFallbackKeys, setPublicPreviewFallbackKeys] = useState<Set<string>>(() => new Set())
   const operationIdentity = documentKey || relativeId
+  const [searchState, setSearchState] = useState({ operationIdentity, query: '' })
+  const searchQuery = searchState.operationIdentity === operationIdentity ? searchState.query : ''
+  const updateSearchQuery = (query: string) => setSearchState({ operationIdentity, query })
   const operationToken = useMemo(() => ({ identity: operationIdentity }), [operationIdentity])
   const contextRef = useRef({
     operationToken,
     relativeId,
     draftId,
+    expectedGenerationId,
+    assetTargetType,
     assets,
     onAssetsChange,
     onDraftIdChange,
@@ -261,6 +271,8 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
       operationToken,
       relativeId,
       draftId,
+      expectedGenerationId,
+      assetTargetType,
       assets,
       onAssetsChange,
       onDraftIdChange,
@@ -268,7 +280,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
       onMarkdownPathReplace,
       onOperationBusyChange,
     }
-  }, [assets, draftId, onAssetsChange, onDraftIdChange, onInsertMarkdown, onMarkdownPathReplace, onOperationBusyChange, operationToken, relativeId])
+  }, [assets, assetTargetType, draftId, expectedGenerationId, onAssetsChange, onDraftIdChange, onInsertMarkdown, onMarkdownPathReplace, onOperationBusyChange, operationToken, relativeId])
 
   const beginOperation = useCallback(() => {
     const notify = contextRef.current.onOperationBusyChange
@@ -343,6 +355,8 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         draftId: uploadContext.draftId,
+        expectedGenerationId: uploadContext.expectedGenerationId,
+        targetType: uploadContext.assetTargetType,
         relativeId: uploadContext.relativeId,
         filename: file.name,
         contentType: file.type || 'application/octet-stream',
@@ -350,9 +364,16 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
       }),
     })
     if (!isCurrentOperation(expectedToken)) return response.asset
-    contextRef.current.onDraftIdChange?.(response.asset.draftId)
+    contextRef.current = {
+      ...contextRef.current,
+      draftId: response.asset.draftId,
+      expectedGenerationId: response.manifest.generationId,
+    }
+    contextRef.current.onDraftIdChange?.(response.asset.draftId, response.manifest.generationId)
     contextRef.current.onAssetsChange(response.manifest.assets)
-    await refresh(response.asset.draftId, expectedToken, uploadContext.relativeId)
+    void refresh(response.asset.draftId, expectedToken, uploadContext.relativeId).catch(() => {
+      setMessageForOperation(expectedToken, { kind: 'info', text: t('assets.refreshFailed') })
+    })
     if (options?.insertMarkdown !== false && isCurrentOperation(expectedToken)) {
       const requestId = contextRef.current.onInsertMarkdown(`![${response.asset.filename}](${response.asset.markdownPath})`, options?.anchorId)
       options?.onInsertRequestCreated?.(requestId)
@@ -636,8 +657,18 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
           <Text>{visibleMessage.text}</Text>
         </div>
       ) : null}
+      <SearchBox
+        size="small"
+        value={searchQuery}
+        onChange={(_, data) => updateSearchQuery(data.value)}
+        placeholder={t('assets.search')}
+        aria-label={t('assets.search')}
+      />
       <ul className={styles.assetList}>
-        {warehouseAssets.map((asset) => {
+        {warehouseAssets.filter((asset) => {
+          const query = searchQuery.trim().toLocaleLowerCase()
+          return !query || `${asset.filename} ${asset.markdownPath} ${asset.kind}`.toLocaleLowerCase().includes(query)
+        }).map((asset) => {
           const key = assetKey(asset)
           const usingPublicUrl = Boolean(asset.publicUrl && !publicPreviewFallbackKeys.has(key))
           return (

@@ -172,7 +172,7 @@ export function DraftsPage() {
     const drafts = state.drafts.filter((draft) => state.selectedDraftIds.includes(draft.id))
     setState({ ...state, batchDeleting: true, message: undefined })
     void sendJson<BatchDraftsResponse>('/drafts/batch', 'POST', {
-      drafts: drafts.map((draft) => ({ id: draft.id, expectedRevision: draft.revision })),
+      drafts: drafts.map((draft) => ({ id: draft.id, expectedRevision: draft.revision, expectedGenerationId: draft.generationId })),
       action: 'delete',
     })
       .then((response) => {

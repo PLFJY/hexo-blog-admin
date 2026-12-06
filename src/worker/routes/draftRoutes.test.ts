@@ -3,6 +3,7 @@ import type { DraftAsset } from '../../shared/assetTypes'
 import type { DraftRecord } from '../../shared/draftTypes'
 import type { WorkerEnv } from '../env'
 import { getDraft, saveDraft } from '../services/d1/d1Drafts'
+import { createAssetFingerprint, createPublishBinding } from '../../shared/publishBinding'
 
 const mocks = vi.hoisted(() => ({
   createBatchCommit: vi.fn(),
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   getPostSourceAssets: vi.fn(),
   getDraftAsset: vi.fn(),
   getDraftAssetManifest: vi.fn(),
+  getGitHubFile: vi.fn(),
   manifestAssets: [] as DraftAsset[],
 }))
 
@@ -18,7 +20,7 @@ vi.mock('../services/github/githubGitCommit', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/github/githubGitCommit')>()
   return { ...actual, createBatchCommit: mocks.createBatchCommit, findCommitByOperationId: mocks.findCommitByOperationId }
 })
-vi.mock('../services/github/githubContent', () => ({ getGitHubFileBase64: vi.fn() }))
+vi.mock('../services/github/githubContent', () => ({ getGitHubFile: mocks.getGitHubFile, getGitHubFileBase64: vi.fn() }))
 vi.mock('../services/indexer/adminIndex', () => ({ getAdminIndex: mocks.getAdminIndex }))
 vi.mock('../services/indexer/postAssetIndex', () => ({ getPostSourceAssets: mocks.getPostSourceAssets }))
 vi.mock('../services/d1/d1DraftAssets', () => ({
@@ -27,6 +29,7 @@ vi.mock('../services/d1/d1DraftAssets', () => ({
 }))
 
 import { handlePublishDraft } from './draftRoutes'
+import { handlePublishPost } from './postRoutes'
 
 type SqliteValue = string | number | bigint | Uint8Array | null
 type SqliteStatement = {
@@ -122,11 +125,19 @@ async function createTestEnv() {
   return env
 }
 
-const request = (draft: DraftRecord, operationId = 'publish-test') => new Request('https://admin.example.test/api/drafts/publish', {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ draftId: draft.id, expectedRevision: draft.revision, operationId }),
-})
+const request = async (draft: DraftRecord, operationId = 'publish-test', operationBinding?: string) => {
+  const assetFingerprint = await createAssetFingerprint(mocks.manifestAssets)
+  const binding = operationBinding ?? await createPublishBinding({
+    operationKind: 'draft', repository: 'owner/blog', branch: 'main', documentId: draft.id, generationId: draft.generationId,
+    revision: draft.revision, relativeId: draft.relativeId, sourceRevision: draft.sourceRevision,
+    markdown: draft.markdown, assetFingerprint,
+  })
+  return new Request('https://admin.example.test/api/drafts/publish', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ draftId: draft.id, expectedRevision: draft.revision, expectedGenerationId: draft.generationId, relativeId: draft.relativeId, assetFingerprint, operationBinding: binding, operationId }),
+  })
+}
 
 const fixtureAsset = (draft: DraftRecord): DraftAsset => ({
   key: 'assets/note-image.png',
@@ -150,10 +161,14 @@ async function insertAsset(asset: DraftAsset) {
 
 describe('handlePublishDraft', () => {
   beforeEach(() => {
-    mocks.createBatchCommit.mockReset().mockResolvedValue({ commitSha: 'commit-1' })
+    mocks.createBatchCommit.mockReset().mockImplementation(async (_env, request) => ({
+      commitSha: 'commit-1',
+      fileShas: Object.fromEntries(request.files.map((file: { path: string }) => [file.path, `blob-${file.path}`])),
+    }))
     mocks.findCommitByOperationId.mockReset().mockResolvedValue(undefined)
     mocks.getAdminIndex.mockReset().mockResolvedValue({ posts: [], tree: [] })
     mocks.getPostSourceAssets.mockReset().mockResolvedValue([])
+    mocks.getGitHubFile.mockReset().mockResolvedValue({ content: '# Current source', sha: 'blob-source-current' })
     mocks.getDraftAsset.mockReset().mockResolvedValue({ arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer })
     mocks.getDraftAssetManifest.mockReset().mockImplementation(async (_workerEnv: WorkerEnv, draftId: string, relativeId: string) => ({
       draftId,
@@ -173,7 +188,7 @@ describe('handlePublishDraft', () => {
     const draft = await saveDraft(env, { relativeId: 'notes/publish', title: '', markdown: '# Original' })
     await saveDraft(env, { relativeId: draft.relativeId, title: '', markdown: '# Newer', expectedRevision: draft.revision }, draft.id)
 
-    const response = await handlePublishDraft(env, request(draft))
+    const response = await handlePublishDraft(env, await request(draft))
     const payload = await response.json() as { code?: string; latestDraft?: DraftRecord }
 
     expect(response.status).toBe(409)
@@ -188,15 +203,15 @@ describe('handlePublishDraft', () => {
     let releaseCommit!: () => void
     const commitEntered = new Promise<void>((resolve) => { enteredCommit = resolve })
     const commitGate = new Promise<void>((resolve) => { releaseCommit = resolve })
-    mocks.createBatchCommit.mockImplementation(async () => {
+    mocks.createBatchCommit.mockImplementation(async (_env, request) => {
       enteredCommit()
       await commitGate
-      return { commitSha: 'commit-race' }
+      return { commitSha: 'commit-race', fileShas: Object.fromEntries(request.files.map((file: { path: string }) => [file.path, `blob-${file.path}`])) }
     })
 
-    const first = handlePublishDraft(env, request(draft, 'publish-a'))
+    const first = handlePublishDraft(env, await request(draft, 'publish-a'))
     await commitEntered
-    const second = await handlePublishDraft(env, request(draft, 'publish-b'))
+    const second = await handlePublishDraft(env, await request(draft, 'publish-b'))
     const secondPayload = await second.json() as { code?: string }
 
     expect(second.status).toBe(409)
@@ -215,7 +230,7 @@ describe('handlePublishDraft', () => {
     mocks.manifestAssets = [asset]
     mocks.getDraftAsset.mockResolvedValue(null)
 
-    const response = await handlePublishDraft(env, request(draft))
+    const response = await handlePublishDraft(env, await request(draft))
     const payload = await response.json() as { error?: string; message?: string }
     const latest = await getDraft(env, draft.id)
     const lock = await env.BLOG_ADMIN_DB!.prepare('SELECT publish_token FROM drafts WHERE id = ?1').bind(draft.id).first<{ publish_token: string | null }>()
@@ -237,15 +252,116 @@ describe('handlePublishDraft', () => {
     const deleteBlob = env.BLOG_ADMIN_KV!.delete as ReturnType<typeof vi.fn>
     deleteBlob.mockRejectedValueOnce(new Error('R2 temporarily unavailable'))
 
-    const first = await handlePublishDraft(env, request(draft, 'stable-operation'))
+    const first = await handlePublishDraft(env, await request(draft, 'stable-operation'))
     const firstPayload = await first.json() as { cleanupPending?: boolean; commitSha?: string }
     expect(firstPayload).toMatchObject({ cleanupPending: true, commitSha: 'commit-1' })
     expect(await getDraft(env, draft.id)).not.toBeNull()
 
-    const retry = await handlePublishDraft(env, request(draft, 'stable-operation'))
+    const retry = await handlePublishDraft(env, await request(draft, 'stable-operation'))
     const retryPayload = await retry.json() as { cleanupPending?: boolean; commitSha?: string }
     expect(retryPayload).toMatchObject({ cleanupPending: false, commitSha: 'commit-1' })
     expect(mocks.createBatchCommit).toHaveBeenCalledTimes(1)
     expect(await getDraft(env, draft.id)).toBeNull()
+  })
+
+  it('rejects reuse of an operation ID for a different publish binding', async () => {
+    await createTestEnv()
+    const draft = await saveDraft(env, { relativeId: 'notes/reused-operation', title: '', markdown: '# Bound version' })
+    const first = await handlePublishDraft(env, await request(draft, 'reused-operation'))
+    expect(first.status).toBe(200)
+
+    const reused = await handlePublishDraft(env, await request(draft, 'reused-operation', 'different-binding'))
+    const payload = await reused.json() as { code?: string }
+    expect(reused.status).toBe(409)
+    expect(payload.code).toBe('OPERATION_ID_REUSED')
+    expect(mocks.createBatchCommit).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires an explicit source baseline review for a legacy derived draft', async () => {
+    await createTestEnv()
+    const draft = await saveDraft(env, {
+      relativeId: 'notes/legacy-derived',
+      sourceRelativeId: 'notes/source',
+      title: '',
+      markdown: '# Keep this derived draft',
+    })
+    mocks.getAdminIndex.mockResolvedValue({ posts: [{ relativeId: 'notes/source', path: 'source/_posts/notes/source.md' }], tree: [] })
+
+    const response = await handlePublishDraft(env, await request(draft))
+    const payload = await response.json() as { code?: string; sourceReview?: { relativeId: string; markdown: string; sha?: string } }
+
+    expect(response.status).toBe(409)
+    expect(payload).toMatchObject({
+      code: 'SOURCE_REVISION_REQUIRED',
+      sourceReview: { relativeId: 'notes/source', markdown: '# Current source', sha: 'blob-source-current' },
+    })
+    expect(await getDraft(env, draft.id)).toMatchObject({ markdown: '# Keep this derived draft', sourceRevision: undefined })
+    expect(mocks.createBatchCommit).not.toHaveBeenCalled()
+  })
+})
+
+describe('handlePublishPost', () => {
+  afterEach(() => {
+    for (const database of databases.splice(0)) database.close()
+  })
+  beforeEach(async () => {
+    await createTestEnv()
+    mocks.createBatchCommit.mockReset().mockImplementation(async (_workerEnv, requestBody) => ({
+      commitSha: 'source-commit-1',
+      fileShas: Object.fromEntries(requestBody.files.map((file: { path: string }) => [file.path, `blob-${file.path}`])),
+    }))
+    mocks.findCommitByOperationId.mockReset().mockResolvedValue(undefined)
+    mocks.getAdminIndex.mockReset().mockResolvedValue({ posts: [{ relativeId: 'notes/direct-publish', path: 'source/_posts/notes/direct-publish.md' }], tree: [] })
+    mocks.getDraftAssetManifest.mockReset().mockImplementation(async (_workerEnv: WorkerEnv, draftId: string, relativeId: string) => ({
+      draftId, relativeId, assets: mocks.manifestAssets, updatedAt: '2026-01-01T00:00:00.000Z',
+    }))
+    mocks.manifestAssets = []
+  })
+
+  const sourceRequest = async (markdown: string, operationId = 'source-publish', expectedSha = 'source-blob-1') => {
+    const assetFingerprint = await createAssetFingerprint(mocks.manifestAssets)
+    const operationBinding = await createPublishBinding({
+      operationKind: 'source-post', repository: 'owner/blog', branch: 'main',
+      documentId: 'notes/direct-publish', generationId: expectedSha, revision: 0,
+      relativeId: 'notes/direct-publish', sourceRevision: expectedSha, markdown, assetFingerprint,
+    })
+    return new Request('https://admin.example.test/api/posts/publish', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ relativeId: 'notes/direct-publish', markdown, expectedSha, assetFingerprint, operationBinding, operationId }),
+    })
+  }
+
+  it('guards the source Blob SHA and returns the committed Markdown Blob SHA', async () => {
+    mocks.getGitHubFile.mockResolvedValue({ content: '---\ntitle: Direct\ndate: 2026-01-01\n---\n\n# Old', sha: 'source-blob-1' })
+    const response = await handlePublishPost(env, await sourceRequest('---\ntitle: Direct\ndate: 2026-01-01\n---\n\n# New'))
+    const payload = await response.json() as { commitSha?: string; markdownSha?: string }
+
+    expect(response.status).toBe(200)
+    expect(payload).toMatchObject({ commitSha: 'source-commit-1', markdownSha: 'blob-source/_posts/notes/direct-publish.md' })
+    expect(mocks.createBatchCommit.mock.calls[0]?.[1]).toMatchObject({
+      expectedFiles: { 'source/_posts/notes/direct-publish.md': 'source-blob-1' },
+      operationId: 'source-publish',
+    })
+    expect(await getDraft(env, 'notes/direct-publish')).toBeNull()
+  })
+
+  it('blocks a stale source version and refuses a missing staged image', async () => {
+    mocks.getGitHubFile.mockResolvedValue({ content: '# Current', sha: 'source-blob-new' })
+    const stale = await handlePublishPost(env, await sourceRequest('# Candidate'))
+    expect(stale.status).toBe(409)
+    expect(mocks.createBatchCommit).not.toHaveBeenCalled()
+
+    mocks.getGitHubFile.mockResolvedValue({ content: '# Current', sha: 'source-blob-1' })
+    mocks.manifestAssets = [{
+      key: 'assets/direct/image.png', draftId: 'notes/direct-publish', relativeId: 'notes/direct-publish',
+      filename: 'image.png', contentType: 'image/png', size: 3, createdAt: '2026-01-01T00:00:00.000Z',
+      markdownPath: '/draft-assets/image.png', finalRepoPath: 'source/images/image.png',
+    }]
+    mocks.getDraftAsset.mockResolvedValue(null)
+    const missing = await handlePublishPost(env, await sourceRequest('# Candidate', 'missing-image'))
+    const payload = await missing.json() as { error?: string; message?: string }
+    expect(missing.status).toBe(409)
+    expect(payload.error).toBe('ASSET_MISSING')
+    expect(mocks.createBatchCommit).not.toHaveBeenCalled()
   })
 })

@@ -14,7 +14,7 @@ import { AssetNameTakenError, isSharedAssetNameTaken } from '../assets/assetUsag
 import { createDraftId, resolveDraftId } from './draftIds'
 import { ensureD1Schema } from './d1Schema'
 import { deleteAssetBlob, getAssetBlob, putAssetBlob, type AssetBlob } from '../storage/assetBlobStore'
-import { acquireDraftPublishLock, DraftConflictError, DraftNotFoundError, getDraft, releaseDraftPublishLock } from './d1Drafts'
+import { acquireDraftPublishLock, DraftConflictError, DraftNotFoundError, getDraft, releaseDraftPublishLock, renewDraftPublishLock } from './d1Drafts'
 
 type DraftAssetRow = {
   id: string
@@ -33,6 +33,8 @@ type DraftAssetRow = {
 type PutDraftAssetOptions = {
   postsDir: string
   draftId?: string
+  expectedGenerationId?: string
+  targetType?: 'draft' | 'source-post'
   relativeId: string
   filename: string
   contentType: string
@@ -79,15 +81,22 @@ async function resolveSharedFilename(env: WorkerEnv, assetDir: string, filename:
 
 const nowIso = () => new Date().toISOString()
 
-async function withDraftMutationLock<T>(env: WorkerEnv, draftId: string, action: () => Promise<T>): Promise<T> {
+async function withDraftMutationLock<T>(
+  env: WorkerEnv,
+  draftId: string,
+  action: (operationId: string, draft: NonNullable<Awaited<ReturnType<typeof getDraft>>>) => Promise<T>,
+  existingOperationId?: string,
+): Promise<T> {
   const draft = await getDraft(env, draftId)
   if (!draft) throw new DraftNotFoundError()
-  const operationId = `asset:${crypto.randomUUID()}`
-  await acquireDraftPublishLock(env, draft.id, draft.revision, operationId)
+  const operationId = existingOperationId ?? `asset:${crypto.randomUUID()}`
+  if (existingOperationId) await renewDraftPublishLock(env, draft.id, draft.revision, operationId, draft.generationId)
+  else await acquireDraftPublishLock(env, draft.id, draft.revision, operationId, new Date(), draft.generationId)
   try {
-    return await action()
+    await renewDraftPublishLock(env, draft.id, draft.revision, operationId, draft.generationId)
+    return await action(operationId, draft)
   } finally {
-    await releaseDraftPublishLock(env, draft.id, draft.revision, operationId)
+    if (!existingOperationId) await releaseDraftPublishLock(env, draft.id, draft.revision, operationId)
   }
 }
 
@@ -142,7 +151,9 @@ export async function getDraftAssetManifest(
     .bind(draftId)
     .all<DraftAssetRow>()
 
-  return manifestFromRows(draftId, relativeId, result.results ?? [])
+  const manifest = manifestFromRows(draftId, relativeId, result.results ?? [])
+  const draft = await getDraft(env, draftId)
+  return { ...manifest, generationId: draft?.generationId }
 }
 
 export async function listDraftAssetManifests(env: WorkerEnv): Promise<DraftAssetManifest[]> {
@@ -181,23 +192,30 @@ export async function putDraftAsset(env: WorkerEnv, options: PutDraftAssetOption
   })
   const now = nowIso()
   const database = db(env)
-  if (!requestedDraftId) {
+  const targetType = options.targetType ?? (requestedDraftId ? 'source-post' : 'draft')
+  const currentDraft = requestedDraftId ? await getDraft(env, draftId) : null
+  if (requestedDraftId && targetType === 'draft' && !currentDraft) throw new DraftNotFoundError()
+  if (currentDraft && options.expectedGenerationId && currentDraft.generationId !== options.expectedGenerationId) {
+    throw new DraftConflictError('REVISION_MISMATCH', 'Draft instance changed before the image could be uploaded', currentDraft)
+  }
+  if (!requestedDraftId || (requestedDraftId && !currentDraft && targetType === 'source-post')) {
     const existing = await database.prepare('SELECT 1 AS present FROM drafts WHERE id = ?1 OR relative_id = ?2')
       .bind(draftId, relativeId)
       .first<{ present: number }>()
-    if (existing) throw new DraftConflictError('DRAFT_EXISTS', `A draft already exists for ${relativeId}`)
+    if (existing && !currentDraft) throw new DraftConflictError('DRAFT_EXISTS', `A draft already exists for ${relativeId}`)
   }
-  const placeholder = await database
-    .prepare(
-      `INSERT INTO drafts (id, relative_id, title, markdown, created_at, updated_at, is_placeholder)
-       VALUES (?1, ?2, '', '', ?3, ?3, 1)
-       ON CONFLICT(id) DO NOTHING`,
-    )
-    .bind(draftId, relativeId, now)
-    .run()
-  const ownsPlaceholder = !requestedDraftId && (placeholder.meta?.changes ?? 0) > 0
-  if (!requestedDraftId && !ownsPlaceholder) {
-    throw new DraftConflictError('DRAFT_EXISTS', `A draft already exists for ${relativeId}`)
+  let ownsPlaceholder = false
+  if (!currentDraft) {
+    const placeholder = await database
+      .prepare(
+        `INSERT INTO drafts (id, generation_id, relative_id, title, markdown, created_at, updated_at, is_placeholder)
+         VALUES (?1, ?2, ?3, '', '', ?4, ?4, 1)
+         ON CONFLICT(id) DO NOTHING`,
+      )
+      .bind(draftId, crypto.randomUUID(), relativeId, now)
+      .run()
+    ownsPlaceholder = (placeholder.meta?.changes ?? 0) > 0
+    if (!ownsPlaceholder) throw new DraftConflictError('DRAFT_EXISTS', `A draft already exists for ${relativeId}`)
   }
   // Uploading an image may happen before the user saves the editor, so create a placeholder draft row.
   const asset: DraftAsset = {
@@ -213,7 +231,7 @@ export async function putDraftAsset(env: WorkerEnv, options: PutDraftAssetOption
   }
 
   try {
-    return await withDraftMutationLock(env, draftId, async () => {
+    return await withDraftMutationLock(env, draftId, async (operationId, lockedDraft) => {
       const existing = await db(env)
         .prepare(
           `SELECT id, r2_key
@@ -227,6 +245,7 @@ export async function putDraftAsset(env: WorkerEnv, options: PutDraftAssetOption
       // Keep the old object until the D1 manifest points at the uploaded replacement.
       await putObject(env, key, options.body, asset)
       try {
+        await renewDraftPublishLock(env, draftId, lockedDraft.revision, operationId, lockedDraft.generationId)
         if (existing) {
           const updated = await db(env)
             .prepare(
@@ -239,19 +258,23 @@ export async function putDraftAsset(env: WorkerEnv, options: PutDraftAssetOption
                    markdown_path = ?6,
                    final_repo_path = ?7,
                    updated_at = ?8
-               WHERE id = ?9 AND r2_key = ?10`,
+               WHERE id = ?9 AND r2_key = ?10 AND EXISTS (
+                 SELECT 1 FROM drafts WHERE id = ?11 AND revision = ?12 AND generation_id = ?13 AND publish_token = ?14
+               )`,
             )
-            .bind(relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, existing.id, existing.r2_key)
+            .bind(relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, existing.id, existing.r2_key, draftId, lockedDraft.revision, lockedDraft.generationId, operationId)
             .run()
           if ((updated.meta?.changes ?? 0) === 0) throw new Error('Draft asset changed while it was being replaced')
         } else {
-          await db(env)
+          const result = await db(env)
             .prepare(
               `INSERT INTO draft_assets (id, draft_id, relative_id, r2_key, filename, content_type, size, markdown_path, final_repo_path, created_at, updated_at)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+               SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+               WHERE EXISTS (SELECT 1 FROM drafts WHERE id = ?2 AND revision = ?12 AND generation_id = ?13 AND publish_token = ?14)`,
             )
-            .bind(crypto.randomUUID(), draftId, relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, now)
+            .bind(crypto.randomUUID(), draftId, relativeId, key, filename, asset.contentType, asset.size, asset.markdownPath, asset.finalRepoPath, now, now, lockedDraft.revision, lockedDraft.generationId, operationId)
             .run()
+          if ((result.meta?.changes ?? 0) === 0) throw new DraftConflictError('DRAFT_BUSY', 'Draft lock expired before the image could be added', lockedDraft)
         }
       } catch (error) {
         await deleteAssetBlob(env, key).catch(() => undefined)
@@ -280,9 +303,12 @@ export async function getDraftAsset(env: WorkerEnv, key: string): Promise<AssetB
 export async function deleteDraftAsset(env: WorkerEnv, key: string): Promise<{ deleted: boolean }> {
   const row = await getAssetRowByKey(env, key)
   if (!row) return { deleted: false }
-  return withDraftMutationLock(env, row.draft_id, async () => {
+  return withDraftMutationLock(env, row.draft_id, async (operationId, draft) => {
+    const deleted = await db(env).prepare(`DELETE FROM draft_assets WHERE r2_key = ?1 AND draft_id = ?2 AND EXISTS (
+      SELECT 1 FROM drafts WHERE id = ?2 AND revision = ?3 AND generation_id = ?4 AND publish_token = ?5
+    )`).bind(key, row.draft_id, draft.revision, draft.generationId, operationId).run()
+    if ((deleted.meta?.changes ?? 0) === 0) throw new DraftConflictError('DRAFT_BUSY', 'Draft lock expired before the image could be deleted', draft)
     await deleteAssetBlob(env, key)
-    await db(env).prepare('DELETE FROM draft_assets WHERE r2_key = ?1 AND draft_id = ?2').bind(key, row.draft_id).run()
     return { deleted: true }
   })
 }
@@ -296,7 +322,7 @@ export async function renameDraftAsset(
   const oldRow = await getAssetRowByKey(env, key)
   if (!oldRow) throw new Error('Asset not found')
 
-  return withDraftMutationLock(env, oldRow.draft_id, async () => {
+  return withDraftMutationLock(env, oldRow.draft_id, async (operationId, draft) => {
 
   const nextFilename = assertSafeImageFilename(filename)
   // In a shared dir a rename has to be unique across the whole directory, not
@@ -325,17 +351,21 @@ export async function renameDraftAsset(
     finalRepoPath: paths.finalRepoPath,
   }
 
-  await db(env)
+  await renewDraftPublishLock(env, oldRow.draft_id, draft.revision, operationId, draft.generationId)
+  const updated = await db(env)
     .prepare(
       `UPDATE draft_assets
        SET filename = ?1,
            markdown_path = ?2,
            final_repo_path = ?3,
            updated_at = ?4
-       WHERE id = ?5`,
+       WHERE id = ?5 AND EXISTS (
+         SELECT 1 FROM drafts WHERE id = ?6 AND revision = ?7 AND generation_id = ?8 AND publish_token = ?9
+       )`,
     )
-    .bind(nextFilename, paths.markdownPath, paths.finalRepoPath, now, oldRow.id)
+    .bind(nextFilename, paths.markdownPath, paths.finalRepoPath, now, oldRow.id, oldRow.draft_id, draft.revision, draft.generationId, operationId)
     .run()
+  if ((updated.meta?.changes ?? 0) === 0) throw new DraftConflictError('DRAFT_BUSY', 'Draft lock expired before the image could be renamed', draft)
 
   return { asset: nextAsset, manifest: await getDraftAssetManifest(env, oldRow.draft_id, relativeId) }
   })
@@ -369,22 +399,26 @@ export async function deleteDraftAssets(env: WorkerEnv, options: { keys?: string
         .all<DraftAssetRow>()
     ).results ?? []
 
-  const locks: Array<{ draftId: string; revision: number; operationId: string }> = []
+  const locks: Array<{ draftId: string; revision: number; generationId: string; operationId: string }> = []
   try {
     for (const draftId of Array.from(new Set(rows.map((row) => row.draft_id))).sort()) {
       const draft = await getDraft(env, draftId)
       if (!draft) continue
       const operationId = `asset:${crypto.randomUUID()}`
-      await acquireDraftPublishLock(env, draft.id, draft.revision, operationId)
-      locks.push({ draftId: draft.id, revision: draft.revision, operationId })
+      await acquireDraftPublishLock(env, draft.id, draft.revision, operationId, new Date(), draft.generationId)
+      locks.push({ draftId: draft.id, revision: draft.revision, generationId: draft.generationId, operationId })
     }
-    await Promise.all(rows.map((row) => deleteAssetBlob(env, row.r2_key)))
-    if (rows.length > 0) {
-      await db(env)
-        .prepare(`DELETE FROM draft_assets WHERE id IN (${rows.map(() => '?').join(', ')})`)
-        .bind(...rows.map((row) => row.id))
-        .run()
-    }
+    const lockByDraftId = new Map(locks.map((lock) => [lock.draftId, lock]))
+    const lockedRows = rows.filter((row) => lockByDraftId.has(row.draft_id))
+    const deleteStatements = lockedRows.map((row) => {
+      const lock = lockByDraftId.get(row.draft_id)!
+      return db(env).prepare(`DELETE FROM draft_assets WHERE id = ?1 AND draft_id = ?2 AND EXISTS (
+        SELECT 1 FROM drafts WHERE id = ?2 AND revision = ?3 AND generation_id = ?4 AND publish_token = ?5
+      )`).bind(row.id, row.draft_id, lock.revision, lock.generationId, lock.operationId)
+    })
+    const results = deleteStatements.length ? await db(env).batch(deleteStatements) : []
+    const removedRows = lockedRows.filter((_, index) => (results[index]?.meta?.changes ?? 0) > 0)
+    await Promise.all(removedRows.map((row) => deleteAssetBlob(env, row.r2_key)))
   } finally {
     await Promise.all(locks.map((lock) => releaseDraftPublishLock(env, lock.draftId, lock.revision, lock.operationId)))
   }
@@ -394,7 +428,7 @@ export async function deleteDraftAssets(env: WorkerEnv, options: { keys?: string
 
 export async function moveDraftAssetManifest(env: WorkerEnv, options: MoveDraftAssetManifestOptions): Promise<DraftAssetManifest> {
   const relativeId = assertSafeRelativeId(options.relativeId)
-  return withDraftMutationLock(env, options.draftId, async () => {
+  return withDraftMutationLock(env, options.draftId, async (operationId, draft) => {
     const manifest = await getDraftAssetManifest(env, options.draftId, relativeId)
     const now = nowIso()
 
@@ -408,17 +442,21 @@ export async function moveDraftAssetManifest(env: WorkerEnv, options: MoveDraftA
           filename,
           ...resolveAssetLayout(env),
         })
-        await db(env)
+        await renewDraftPublishLock(env, options.draftId, draft.revision, operationId, draft.generationId)
+        const moved = await db(env)
           .prepare(
             `UPDATE draft_assets
              SET relative_id = ?1,
                  markdown_path = ?2,
                  final_repo_path = ?3,
                  updated_at = ?4
-             WHERE r2_key = ?5`,
+             WHERE r2_key = ?5 AND EXISTS (
+               SELECT 1 FROM drafts WHERE id = ?6 AND revision = ?7 AND generation_id = ?8 AND publish_token = ?9
+             )`,
           )
-          .bind(relativeId, paths.markdownPath, paths.finalRepoPath, now, asset.key)
+          .bind(relativeId, paths.markdownPath, paths.finalRepoPath, now, asset.key, options.draftId, draft.revision, draft.generationId, operationId)
           .run()
+        if ((moved.meta?.changes ?? 0) === 0) throw new DraftConflictError('DRAFT_BUSY', 'Draft lock expired before its image path could be changed', draft)
       }),
     )
 
@@ -426,10 +464,13 @@ export async function moveDraftAssetManifest(env: WorkerEnv, options: MoveDraftA
   })
 }
 
-export async function deleteDraftAssetManifest(env: WorkerEnv, draftId: string): Promise<void> {
-  return withDraftMutationLock(env, draftId, async () => {
+export async function deleteDraftAssetManifest(env: WorkerEnv, draftId: string, publishOperationId?: string): Promise<void> {
+  return withDraftMutationLock(env, draftId, async (operationId, draft) => {
     const manifest = await getDraftAssetManifest(env, draftId)
+    const result = await db(env).prepare(`DELETE FROM draft_assets WHERE draft_id = ?1 AND EXISTS (
+      SELECT 1 FROM drafts WHERE id = ?1 AND revision = ?2 AND generation_id = ?3 AND publish_token = ?4
+    )`).bind(draftId, draft.revision, draft.generationId, operationId).run()
+    if (manifest.assets.length > 0 && (result.meta?.changes ?? 0) === 0) throw new DraftConflictError('DRAFT_BUSY', 'Draft lock expired before image cleanup', draft)
     await Promise.all(manifest.assets.map((asset) => deleteAssetBlob(env, asset.key)))
-    await db(env).prepare('DELETE FROM draft_assets WHERE draft_id = ?1').bind(draftId).run()
-  })
+  }, publishOperationId)
 }

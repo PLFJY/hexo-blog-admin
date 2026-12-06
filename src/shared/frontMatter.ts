@@ -1,4 +1,4 @@
-import { isMap, isScalar, parseDocument, type YAMLMap } from 'yaml'
+import { isMap, isScalar, isSeq, parseDocument, stringify, YAMLMap } from 'yaml'
 
 type FrontMatterRange = { start: number; end: number; closeStart: number; newline: '\n' | '\r\n' }
 
@@ -19,9 +19,9 @@ function findFrontMatter(markdown: string): FrontMatterRange | undefined {
 function parseFrontMatter(markdown: string) {
   const range = findFrontMatter(markdown)
   if (!range) return undefined
-  const document = parseDocument(markdown.slice(range.start, range.end), { uniqueKeys: true })
-  if (document.errors.length || !isMap(document.contents)) return undefined
-  return { range, document, contents: document.contents as YAMLMap }
+  const document = parseDocument(markdown.slice(range.start, range.end), { uniqueKeys: true, schema: 'core' })
+  if (document.errors.length || (document.contents !== null && !isMap(document.contents))) return undefined
+  return { range, document, contents: document.contents === null ? new YAMLMap() : document.contents as YAMLMap }
 }
 
 function scalarString(value: unknown) {
@@ -43,6 +43,187 @@ export function extractFrontMatterTitle(markdown: string) {
   const parsed = parseFrontMatter(markdown)
   if (!parsed) return ''
   return scalarString(parsed.document.get('title'))
+}
+
+export type FrontMatterProperties = {
+  status: 'missing' | 'invalid' | 'valid'
+  title?: string
+  date?: string
+  updated?: string
+  tags?: string[]
+  tagsEditable: boolean
+  categories?: string[]
+  categoriesEditable: boolean
+  published?: boolean
+  publishedInvalid: boolean
+}
+
+export type FrontMatterPropertyKey = 'title' | 'date' | 'updated' | 'tags' | 'categories' | 'published'
+export type FrontMatterPropertyValue = string | string[] | boolean | undefined
+export type FrontMatterPropertyEdit = {
+  key: FrontMatterPropertyKey
+  value: FrontMatterPropertyValue
+  expectedValue: FrontMatterPropertyValue
+  expectedPublishedInvalid?: boolean
+}
+
+function readPropertyScalar(document: ReturnType<typeof parseDocument>, key: string): string | undefined {
+  const value = document.get(key)
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString()
+  if (typeof value === 'string' || typeof value === 'number') return String(value)
+  return undefined
+}
+
+function readFlatStringList(document: ReturnType<typeof parseDocument>, key: string) {
+  const node = document.get(key, true)
+  if (!node) return { value: undefined, editable: true }
+  if (isScalar(node)) {
+    if (typeof node.value !== 'string') return { value: undefined, editable: false }
+    return { value: [node.value], editable: true }
+  }
+  if (!isSeq(node)) return { value: undefined, editable: false }
+  const values: string[] = []
+  for (const item of node.items) {
+    if (!isScalar(item) || typeof item.value !== 'string') return { value: undefined, editable: false }
+    values.push(item.value)
+  }
+  return { value: values, editable: true }
+}
+
+export function readFrontMatterProperties(markdown: string): FrontMatterProperties {
+  const parsed = parseFrontMatter(markdown)
+  if (!parsed) {
+    const firstLine = markdown.slice(0, markdown.indexOf('\n') < 0 ? undefined : markdown.indexOf('\n')).replace(/^\uFEFF/, '').replace(/\r$/, '')
+    return {
+      status: firstLine === '---' ? 'invalid' : 'missing',
+      tagsEditable: firstLine !== '---',
+      categoriesEditable: firstLine !== '---',
+      publishedInvalid: false,
+    }
+  }
+  const tags = readFlatStringList(parsed.document, 'tags')
+  const categories = readFlatStringList(parsed.document, 'categories')
+  const publishedNode = parsed.document.get('published', true)
+  const publishedValue = parsed.document.get('published')
+  return {
+    status: 'valid',
+    title: readPropertyScalar(parsed.document, 'title'),
+    date: readPropertyScalar(parsed.document, 'date'),
+    updated: readPropertyScalar(parsed.document, 'updated'),
+    tags: tags.value,
+    tagsEditable: tags.editable,
+    categories: categories.value,
+    categoriesEditable: categories.editable,
+    published: typeof publishedValue === 'boolean' ? publishedValue : undefined,
+    publishedInvalid: Boolean(publishedNode && typeof publishedValue !== 'boolean'),
+  }
+}
+
+function serializeString(value: string, previous: unknown): string {
+  if (isScalar(previous) && previous.type === 'QUOTE_DOUBLE') return JSON.stringify(value)
+  if (isScalar(previous) && previous.type === 'QUOTE_SINGLE') return `'${value.replaceAll("'", "''")}'`
+  if (isScalar(previous) && previous.type === 'PLAIN' && value && !/^[\s#,[\]{}&*!|>'"%@`]|:\s|\s#|[\r\n]/.test(value)) return value
+  return stringify(value).trim()
+}
+
+function commentStart(line: string) {
+  let quote = ''
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index]!
+    if (character === '\\' && quote === '"') {
+      index += 1
+      continue
+    }
+    if (quote) {
+      if (character === quote) {
+        if (quote === "'" && line[index + 1] === "'") index += 1
+        else quote = ''
+      }
+    } else if (character === '"' || character === "'") quote = character
+    else if (character === '#' && (index === 0 || /\s/.test(line[index - 1]!))) return index
+  }
+  return -1
+}
+
+function removeTopLevelValue(markdown: string, parsed: NonNullable<ReturnType<typeof parseFrontMatter>>, key: string) {
+  if (parsed.contents.flow) return undefined
+  const pair = parsed.contents.items.find((item) => isScalar(item.key) && item.key.value === key)
+  if (!pair?.key || !isScalar(pair.key) || !pair.key.range) return markdown
+  const keyStart = parsed.range.start + pair.key.range[0]
+  const lineStart = markdown.lastIndexOf('\n', keyStart - 1) + 1
+  const lineEndIndex = markdown.indexOf('\n', keyStart)
+  const lineEnd = lineEndIndex < 0 || lineEndIndex > parsed.range.closeStart ? parsed.range.closeStart : lineEndIndex
+  const line = markdown.slice(lineStart, lineEnd)
+  const comment = commentStart(line)
+  if (comment >= 0) {
+    const indent = line.match(/^\s*/)?.[0] ?? ''
+    const suffix = line.slice(comment)
+    return `${markdown.slice(0, lineStart)}${indent}${suffix}${markdown.slice(lineEnd)}`
+  }
+  const removeEnd = lineEnd < markdown.length && markdown[lineEnd] === '\n' ? lineEnd + 1 : lineEnd
+  return `${markdown.slice(0, lineStart)}${markdown.slice(removeEnd)}`
+}
+
+function serializeStringList(values: string[], previous: unknown, markdown: string, rangeStart: number, rangeEnd: number): string | undefined {
+  if (!isSeq(previous)) {
+    if (values.length === 0) return '[]'
+    if (values.length === 1) return serializeString(values[0]!, previous)
+    return `[${values.map((value) => serializeString(value, undefined)).join(', ')}]`
+  }
+  const existingText = markdown.slice(rangeStart, rangeEnd)
+  if (existingText.includes('#') || previous.items.some((item) => !isScalar(item) || typeof item.value !== 'string')) return undefined
+  const items = values.map((value, index) => serializeString(value, previous.items[index] ?? previous.items.at(-1)))
+  if (previous.flow) return `[${items.join(', ')}]`
+  if (items.length === 0) return '[]'
+  const indent = markdown.slice(markdown.lastIndexOf('\n', rangeStart - 1) + 1, rangeStart).match(/^\s*/)?.[0] ?? ''
+  return items.map((value) => `- ${value}`).join(`\n${indent}`)
+}
+
+/** Applies one user-requested property edit while preserving unrelated YAML source text. */
+export function setFrontMatterProperty(
+  markdown: string,
+  key: 'title' | 'date' | 'updated' | 'tags' | 'categories' | 'published',
+  value: string | string[] | boolean | undefined,
+): string | undefined {
+  let parsed = parseFrontMatter(markdown)
+  if (!parsed) {
+    if (findFrontMatter(markdown)) return undefined
+    const newline = markdown.includes('\r\n') ? '\r\n' : '\n'
+    const bom = markdown.startsWith('\uFEFF') ? '\uFEFF' : ''
+    markdown = `${bom}---${newline}${key}: ${Array.isArray(value) ? `[${value.map((item) => serializeString(item, undefined)).join(', ')}]` : typeof value === 'boolean' ? String(value) : serializeString(value ?? '', undefined)}${newline}---${newline}${newline}${markdown.slice(bom.length)}`
+    parsed = parseFrontMatter(markdown)
+    return parsed ? markdown : undefined
+  }
+
+  const previous = parsed.document.get(key, true)
+  if (value === undefined) return removeTopLevelValue(markdown, parsed, key)
+  let serialized: string | undefined
+  if (Array.isArray(value)) {
+    if (key !== 'tags' && key !== 'categories') return undefined
+    const range = previous && typeof previous === 'object' && 'range' in previous
+      ? (previous.range as [number, number, number?])
+      : undefined
+    serialized = serializeStringList(value, previous, markdown, range ? parsed.range.start + range[0] : parsed.range.closeStart, range ? parsed.range.start + range[1] : parsed.range.closeStart)
+    if (serialized === undefined) return undefined
+    if (isSeq(previous) && !previous.flow && range) {
+      const rangeEnd = parsed.range.start + range[1]
+      const suffix = markdown.slice(rangeEnd)
+      if (suffix && !suffix.startsWith('\n') && !suffix.startsWith('\r')) serialized += parsed.range.newline
+    }
+  } else if (typeof value === 'boolean') {
+    if (key !== 'published') return undefined
+    serialized = String(value)
+  } else {
+    if (key === 'published') return undefined
+    serialized = serializeString(value, previous)
+  }
+
+  if (previous && typeof previous === 'object' && 'range' in previous && previous.range) {
+    const [from, to] = previous.range as [number, number, number?]
+    return `${markdown.slice(0, parsed.range.start + from)}${serialized}${markdown.slice(parsed.range.start + to)}`
+  }
+  if (parsed.contents.flow) return undefined
+  return addTopLevelValue(markdown, key, serialized)
 }
 
 export function readFrontMatterBoolean(markdown: string, key: string): boolean | undefined {

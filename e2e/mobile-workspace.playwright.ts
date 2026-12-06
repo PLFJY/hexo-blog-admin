@@ -105,11 +105,12 @@ test('a draft with no post ID explains the save path and opens its field', async
   const save = page.getByRole('button', { name: 'Save to cloud drafts' })
   await expect(save).toBeDisabled()
   await expect(page.getByRole('alert')).toContainText('Open Resources and document info')
-  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await page.getByRole('button', { name: 'Properties', exact: true }).click()
 
   const postId = page.getByRole('textbox', { name: 'Post ID' })
   await expect(postId).toBeVisible()
   await postId.fill('notes/new-post')
+  await page.getByRole('button', { name: 'Apply changes' }).click()
   await expect(page.getByRole('alert')).toHaveCount(0)
   await page.getByRole('button', { name: 'Close side panel' }).click()
   await expect(save).toBeEnabled()
@@ -276,7 +277,7 @@ test('Split content columns stay aligned through resizing, drawer changes and th
   }
 
   await page.setViewportSize({ width: 1920, height: 960 })
-  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await page.getByRole('button', { name: 'Images', exact: true }).click()
   const inlineDrawer = page.getByTestId('article-inline-drawer')
   await expect(inlineDrawer).toBeVisible()
   await expect.poll(async () => {
@@ -300,7 +301,7 @@ test('asset rows remain compact and keep all actions reachable from narrow throu
   await installEditorApiMocks(page, undefined, { withAssets: true })
   await page.setViewportSize({ width: 320, height: 800 })
   await page.goto('/drafts/edit?draftId=fixture-draft')
-  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await page.getByRole('button', { name: 'Images', exact: true }).click()
 
   const items = page.getByTestId('markdown-asset-item')
   await expect(items).toHaveCount(2)
@@ -348,7 +349,7 @@ test('asset rows remain compact and keep all actions reachable from narrow throu
   await page.screenshot({ path: testInfo.outputPath('assets-light.png'), fullPage: false })
   await page.evaluate(() => localStorage.setItem('theme', 'dark'))
   await page.reload()
-  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await page.getByRole('button', { name: 'Images', exact: true }).click()
   await expect(items).toHaveCount(2)
   const panel = page.getByTestId('markdown-asset-panel')
   await expect(panel).toBeVisible()
@@ -367,6 +368,6 @@ test('asset rows remain compact and keep all actions reachable from narrow throu
   await inlineDrawer.getByRole('button', { name: 'Close side panel' }).click()
   await expect(inlineDrawer).toHaveCount(0)
   await expect(page.locator('.cm-editor')).toBeVisible()
-  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await page.getByRole('button', { name: 'Images', exact: true }).click()
   await expect(items).toHaveCount(2)
 })

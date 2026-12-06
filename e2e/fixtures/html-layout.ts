@@ -95,7 +95,9 @@ declare global {
 
 window.__editorView = view
 window.__originalEditorView = view
-window.__editorSource = source
+// CodeMirror normalizes CRLF documents to LF; keep test offsets in that same
+// coordinate space so string indexes map directly to document positions.
+window.__editorSource = view.state.doc.toString()
 window.__setEditorMode = (nextMode, nextTheme) => {
   view.dispatch({
     effects: [

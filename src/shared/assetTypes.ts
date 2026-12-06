@@ -13,6 +13,7 @@ export type DraftAsset = {
 
 export type DraftAssetManifest = {
   draftId: string
+  generationId?: string
   relativeId: string
   assets: DraftAsset[]
   updatedAt: string

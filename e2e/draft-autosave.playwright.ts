@@ -161,9 +161,10 @@ test('a deleted cloud draft stays local until the user recovers it as a new draf
 
   await page.getByRole('button', { name: 'Save as a new draft' }).click()
   await expect(page.getByRole('alert')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await page.getByRole('button', { name: 'Properties', exact: true }).click()
   await expect(page.getByRole('textbox', { name: 'Post ID' })).toHaveValue('notes/mobile-editor-recovered')
   await expect(editor).toContainText('local content after cloud deletion')
+  await page.getByRole('button', { name: 'Close side panel' }).click()
   await expect(page.getByRole('button', { name: 'Save to cloud drafts' })).toBeEnabled()
 })
 
@@ -269,8 +270,9 @@ test('a lost first-save response adopts the draft created by that request', asyn
   })
 
   await page.goto('/drafts/edit')
-  await page.getByRole('button', { name: 'Resources and document info' }).click()
+  await page.getByRole('button', { name: 'Properties', exact: true }).click()
   await page.getByRole('textbox', { name: 'Post ID' }).fill('notes/unknown-create')
+  await page.getByRole('button', { name: 'Apply changes' }).click()
   await page.getByRole('button', { name: 'Close side panel' }).click()
 
   const editor = page.locator('.cm-content')

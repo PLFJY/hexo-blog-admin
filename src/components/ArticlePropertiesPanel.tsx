@@ -1,0 +1,258 @@
+import { Button, Checkbox, Field, Input, Tag, TagGroup, TagPicker, TagPickerControl, TagPickerGroup, TagPickerInput, TagPickerList, TagPickerOption, Text, makeStyles, tokens } from '@fluentui/react-components'
+import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { readFrontMatterProperties, setFrontMatterProperty, type FrontMatterPropertyEdit, type FrontMatterPropertyKey } from '../shared/frontMatter'
+
+type PropertyKey = FrontMatterPropertyKey
+type PropertyValues = Record<'title' | 'date' | 'updated', string> & { tags: string[]; categories: string[]; published?: boolean }
+type PropertyState = {
+  markdown: string
+  values: PropertyValues
+  baseline: PropertyValues
+  dirty: Set<PropertyKey>
+  relativeId: string
+  relativeIdBaseline: string
+  pendingApply?: { keys: Set<PropertyKey>; values: PropertyValues; relativeId: string }
+}
+
+const propertyKeys: PropertyKey[] = ['title', 'date', 'updated', 'tags', 'categories', 'published']
+
+const useStyles = makeStyles({
+  root: { display: 'grid', gap: tokens.spacingVerticalM, minWidth: 0 },
+  heading: { display: 'grid', gap: tokens.spacingVerticalXXS },
+  fields: { display: 'grid', gap: tokens.spacingVerticalM, minWidth: 0 },
+  tagSection: { display: 'grid', gap: tokens.spacingVerticalXS, minWidth: 0 },
+  tagRow: { display: 'flex', gap: tokens.spacingHorizontalS, alignItems: 'end', minWidth: 0 },
+  tagInput: { flex: 1, minWidth: 0 },
+  tagPicker: { minWidth: 0, width: '100%' },
+  tagGroup: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalXS, minWidth: 0, maxWidth: '100%', width: '100%' },
+  actionRow: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS, justifyContent: 'flex-end' },
+  note: { color: tokens.colorNeutralForeground3 },
+})
+
+function valuesFrom(markdown: string): PropertyValues {
+  const properties = readFrontMatterProperties(markdown)
+  return {
+    title: properties.title ?? '',
+    date: properties.date ?? '',
+    updated: properties.updated ?? '',
+    tags: properties.tags ?? [],
+    categories: properties.categories ?? [],
+    published: properties.published,
+  }
+}
+
+function equalValue(key: PropertyKey, left: PropertyValues[PropertyKey], right: PropertyValues[PropertyKey]) {
+  if (key === 'tags' || key === 'categories') return JSON.stringify(left) === JSON.stringify(right)
+  return left === right
+}
+
+function synchronizePropertyState(current: PropertyState, markdown: string, relativeId: string): PropertyState {
+  if (current.markdown === markdown && current.relativeIdBaseline === relativeId) return current
+  const nextValues = valuesFrom(markdown)
+  const pendingApply = current.pendingApply
+  if (pendingApply && [...pendingApply.keys].every((key) => equalValue(key, nextValues[key], pendingApply.values[key]))) {
+    return {
+      markdown,
+      values: nextValues,
+      baseline: nextValues,
+      dirty: new Set([...current.dirty].filter((key) => !pendingApply.keys.has(key))),
+      relativeId: pendingApply.relativeId,
+      relativeIdBaseline: relativeId,
+    }
+  }
+  const values = { ...current.values }
+  const baseline = { ...current.baseline }
+  for (const key of propertyKeys) {
+    if (!current.dirty.has(key)) {
+      values[key] = nextValues[key] as never
+      baseline[key] = nextValues[key] as never
+    }
+  }
+  const relativeIdChangedLocally = current.relativeId !== current.relativeIdBaseline
+  return {
+    ...current,
+    markdown,
+    values,
+    baseline,
+    relativeId: relativeIdChangedLocally ? current.relativeId : relativeId,
+    relativeIdBaseline: relativeIdChangedLocally ? current.relativeIdBaseline : relativeId,
+  }
+}
+
+export function ArticlePropertiesPanel({
+  markdown,
+  relativeId,
+  relativeIdEditable = true,
+  disabled = false,
+  onOpenChangeId,
+  onOpenYamlSource,
+  onApply,
+  tagOptions = [],
+  categoryOptions = [],
+}: {
+  markdown: string
+  relativeId: string
+  relativeIdEditable?: boolean
+  disabled?: boolean
+  onOpenChangeId?: () => void
+  onOpenYamlSource: () => void
+  onApply: (edits: FrontMatterPropertyEdit[], values: PropertyValues, changedKeys: Set<PropertyKey>, relativeId: string) => void
+  tagOptions?: string[]
+  categoryOptions?: string[]
+}) {
+  const styles = useStyles()
+  const { t } = useTranslation()
+  const parsed = useMemo(() => readFrontMatterProperties(markdown), [markdown])
+  const markdownValues = useMemo(() => valuesFrom(markdown), [markdown])
+  const [storedForm, setStoredForm] = useState<PropertyState>(() => ({
+    markdown,
+    values: valuesFrom(markdown), baseline: valuesFrom(markdown), dirty: new Set(), relativeId, relativeIdBaseline: relativeId,
+  }))
+  const form = useMemo(() => synchronizePropertyState(storedForm, markdown, relativeId), [markdown, relativeId, storedForm])
+  const setForm = (update: (current: PropertyState) => PropertyState) => {
+    setStoredForm((current) => update(synchronizePropertyState(current, markdown, relativeId)))
+  }
+  const [tagEntry, setTagEntry] = useState('')
+  const [categoryEntry, setCategoryEntry] = useState('')
+  const [message, setMessage] = useState('')
+
+  const hasChanges = form.dirty.size > 0 || form.relativeId !== form.relativeIdBaseline
+  const conflictingKeys = propertyKeys.filter((key) => form.dirty.has(key)
+    && !equalValue(key, markdownValues[key], form.baseline[key]))
+
+  const updateProperty = <K extends PropertyKey>(key: K, value: PropertyValues[K]) => {
+    setMessage('')
+    setForm((current) => {
+      const dirty = new Set(current.dirty)
+      if (equalValue(key, value, current.baseline[key])) dirty.delete(key)
+      else dirty.add(key)
+      return { ...current, values: { ...current.values, [key]: value }, dirty }
+    })
+  }
+
+  const removeListItem = (key: 'tags' | 'categories', index: number) => {
+    updateProperty(key, form.values[key].filter((_, itemIndex) => itemIndex !== index))
+  }
+
+  const apply = () => {
+    if (!hasChanges || disabled || form.pendingApply) return
+    if (conflictingKeys.length) {
+      setMessage(t('editor.articleProperties.conflict'))
+      return
+    }
+    let nextMarkdown = markdown
+    const edits: FrontMatterPropertyEdit[] = []
+    for (const key of propertyKeys) {
+      if (!form.dirty.has(key)) continue
+      const fieldValue = form.values[key]
+      const value = (key === 'title' || key === 'date' || key === 'updated') && fieldValue === '' ? undefined : fieldValue
+      const updated = setFrontMatterProperty(nextMarkdown, key, value)
+      if (updated === undefined) {
+        setMessage(t('editor.articleProperties.losslessEditUnavailable'))
+        return
+      }
+      nextMarkdown = updated
+      edits.push({
+        key,
+        value,
+        expectedValue: form.baseline[key],
+        ...(key === 'published' ? { expectedPublishedInvalid: parsed.publishedInvalid } : {}),
+      })
+    }
+    onApply(edits, form.values, new Set(form.dirty), form.relativeId)
+    if (edits.length) {
+      setForm((current) => ({ ...current, pendingApply: { keys: new Set(current.dirty), values: { ...current.values }, relativeId: current.relativeId } }))
+    } else {
+      setForm(() => ({ ...form, markdown, values: { ...form.values }, baseline: { ...form.values }, dirty: new Set(), relativeId: form.relativeId, relativeIdBaseline: form.relativeId }))
+    }
+    setMessage('')
+  }
+
+  const listField = (key: 'tags' | 'categories', values: string[], label: string, inputValue: string, setInputValue: (value: string) => void, editable: boolean, suggestions: string[]) => (
+    <div className={styles.tagSection}>
+      <Field label={label}>
+        <TagPicker
+          selectedOptions={values}
+          disabled={disabled || parsed.status === 'invalid' || !editable}
+          onOptionSelect={(_, data) => { updateProperty(key, data.selectedOptions); setInputValue('') }}
+        >
+          <TagPickerControl className={styles.tagPicker}>
+            <TagPickerGroup>
+              <TagGroup className={styles.tagGroup} dismissible onDismiss={(_, data) => removeListItem(key, values.indexOf(String(data.value)))}>
+                {values.map((value, index) => <Tag key={`${value}-${index}`} value={value} shape="rounded">{value}</Tag>)}
+              </TagGroup>
+            </TagPickerGroup>
+            <TagPickerInput
+              aria-label={label}
+              value={inputValue}
+              placeholder={t('editor.articleProperties.addValue')}
+              onChange={(event) => setInputValue(event.currentTarget.value)}
+            />
+          </TagPickerControl>
+          <TagPickerList>
+            {suggestions
+              .filter((value) => value.toLocaleLowerCase().includes(inputValue.trim().toLocaleLowerCase()) && !values.includes(value))
+              .map((value) => <TagPickerOption key={value} value={value}>{value}</TagPickerOption>)}
+            {inputValue.trim() && !values.some((value) => value.toLocaleLowerCase() === inputValue.trim().toLocaleLowerCase())
+              && !suggestions.some((value) => value.toLocaleLowerCase() === inputValue.trim().toLocaleLowerCase())
+              ? <TagPickerOption value={inputValue.trim()}>{t('editor.articleProperties.addSuggestion', { value: inputValue.trim() })}</TagPickerOption>
+              : null}
+          </TagPickerList>
+        </TagPicker>
+      </Field>
+      {!editable ? <Text className={styles.note} size={200}>{t(key === 'tags' ? 'editor.articleProperties.complexTags' : 'editor.articleProperties.complexCategories')}</Text> : null}
+    </div>
+  )
+
+  return (
+    <section className={styles.root} aria-labelledby="article-properties-heading">
+      <div className={styles.heading}>
+        <Text id="article-properties-heading" weight="semibold">{t('editor.articleProperties.title')}</Text>
+        <Text size={200} className={styles.note}>{t('editor.articleProperties.description')}</Text>
+      </div>
+      {parsed.status === 'invalid' ? <Text role="alert">{t('editor.articleProperties.invalidFrontMatter')}</Text> : null}
+      <div className={styles.fields}>
+        {relativeIdEditable ? (
+        <Field label={t('drafts.relativeIdLabel')}>
+            <Input value={form.relativeId} disabled={disabled} onChange={(_, data) => setForm((current) => ({ ...current, relativeId: data.value }))} />
+          </Field>
+        ) : (
+          <Field label={t('drafts.relativeIdLabel')}>
+            <div className={styles.tagRow}><Input value={relativeId} readOnly /><Button disabled={disabled} onClick={onOpenChangeId}>{t('posts.changeId')}</Button></div>
+          </Field>
+        )}
+        <Field label={t('editor.articleProperties.titleField')}>
+          <Input value={form.values.title} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('title', data.value)} />
+        </Field>
+        <Field label={t('editor.articleProperties.date')}>
+          <Input value={form.values.date} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('date', data.value)} placeholder="2026-12-06 12:30:00 +08:00" />
+        </Field>
+        <Field label={t('editor.articleProperties.updated')}>
+          <Input value={form.values.updated} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('updated', data.value)} />
+        </Field>
+        {listField('tags', form.values.tags, t('editor.articleProperties.tags'), tagEntry, setTagEntry, parsed.tagsEditable, tagOptions)}
+        {listField('categories', form.values.categories, t('editor.articleProperties.categories'), categoryEntry, setCategoryEntry, parsed.categoriesEditable, categoryOptions)}
+        <Field label={t('editor.articleProperties.published')}>
+          <Checkbox checked={form.values.published ?? false} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('published', Boolean(data.checked))} label={form.values.published === undefined && !parsed.publishedInvalid ? t('editor.articleProperties.publishedUnset') : undefined} />
+          {parsed.publishedInvalid ? <Text role="alert" size={200}>{t('editor.articleProperties.invalidPublished')}</Text> : null}
+        </Field>
+      </div>
+      {message ? <Text role="alert">{message}</Text> : null}
+      {conflictingKeys.length ? (
+        <div>
+          <Text role="alert">{t('editor.articleProperties.conflict')}</Text>
+          <Button appearance="subtle" size="small" onClick={() => {
+            const values = valuesFrom(markdown)
+            setForm(() => ({ markdown, values, baseline: values, dirty: new Set(), relativeId, relativeIdBaseline: relativeId }))
+            setMessage('')
+          }}>{t('editor.articleProperties.reload')}</Button>
+        </div>
+      ) : null}
+      <div className={styles.actionRow}>
+        <Button appearance="subtle" onClick={onOpenYamlSource}>{t('editor.articleProperties.editYaml')}</Button>
+        <Button appearance="primary" onClick={apply} disabled={!hasChanges || disabled || form.pendingApply !== undefined || conflictingKeys.length > 0}>{t('editor.articleProperties.apply')}</Button>
+      </div>
+    </section>
+  )
+}

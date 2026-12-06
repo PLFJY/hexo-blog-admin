@@ -1,3 +1,5 @@
+import type { FrontMatterPropertyEdit } from '../shared/frontMatter'
+
 export type MarkdownEditRequest =
   | { id: string; documentKey: string; kind: 'insert'; text: string; anchorId?: string }
   | {
@@ -8,6 +10,8 @@ export type MarkdownEditRequest =
       expectedMarkdown: string
       source: 'conflict-resolution' | 'conflict-resolution-cloud' | 'conflict-resolution-local' | 'asset-operation' | 'server-response' | 'external'
     }
+  | { id: string; documentKey: string; kind: 'replace-image-path'; oldPath: string; newPath: string }
+  | { id: string; documentKey: string; kind: 'replace-front-matter-properties'; edits: FrontMatterPropertyEdit[] }
   | { id: string; documentKey: string; kind: 'replace-all'; replacements: MarkdownTextReplacement[] }
 
 export type MarkdownTextReplacement = { oldText: string; newText: string }

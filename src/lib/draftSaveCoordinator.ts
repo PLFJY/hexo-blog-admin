@@ -6,6 +6,7 @@ export type DraftSaveTask = {
 type Waiter<Result> = {
   sessionKey: string
   localVersion: number
+  entry: object
   resolve: (result: Result) => void
   reject: (error: unknown) => void
 }
@@ -70,7 +71,7 @@ export class DraftSaveCoordinator<Task extends DraftSaveTask, Result> {
     this.clearTimers(entry)
     entry.ready = true
     const result = new Promise<Result>((resolve, reject) => {
-      this.waiters.push({ sessionKey: task.sessionKey, localVersion: task.localVersion, resolve, reject })
+      this.waiters.push({ sessionKey: task.sessionKey, localVersion: task.localVersion, entry, resolve, reject })
     })
     void this.drain()
     return result
@@ -130,20 +131,20 @@ export class DraftSaveCoordinator<Task extends DraftSaveTask, Result> {
     void this.drain()
   }
 
-  private settleSaved(task: Task, result: Result) {
+  private settleSaved(task: Task, entry: SaveEntry<Task>, result: Result) {
     for (let index = this.waiters.length - 1; index >= 0; index -= 1) {
       const waiter = this.waiters[index]!
-      if (waiter.sessionKey === task.sessionKey && waiter.localVersion <= task.localVersion) {
+      if (waiter.sessionKey === task.sessionKey && waiter.entry === entry && waiter.localVersion <= task.localVersion) {
         this.waiters.splice(index, 1)
         waiter.resolve(result)
       }
     }
   }
 
-  private settleFailed(sessionKey: string, error: unknown, throughVersion = Number.POSITIVE_INFINITY) {
+  private settleFailed(sessionKey: string, error: unknown, throughVersion = Number.POSITIVE_INFINITY, entry?: SaveEntry<Task>) {
     for (let index = this.waiters.length - 1; index >= 0; index -= 1) {
       const waiter = this.waiters[index]!
-      if (waiter.sessionKey === sessionKey && waiter.localVersion <= throughVersion) {
+      if (waiter.sessionKey === sessionKey && (!entry || waiter.entry === entry) && waiter.localVersion <= throughVersion) {
         this.waiters.splice(index, 1)
         waiter.reject(error)
       }
@@ -163,10 +164,12 @@ export class DraftSaveCoordinator<Task extends DraftSaveTask, Result> {
     this.running = true
     try {
       const result = await this.saveTask(task)
+      if (this.entries.get(sessionKey) !== entry) return
       entry.retryCount = 0
-      this.settleSaved(task, result)
-      if (!entry.task) this.entries.delete(sessionKey)
+      this.settleSaved(task, entry, result)
+      if (!entry.task && this.entries.get(sessionKey) === entry) this.entries.delete(sessionKey)
     } catch (error) {
+      if (this.entries.get(sessionKey) !== entry) return
       const shouldRetry = (() => {
         try {
           return this.onError(error, task)
@@ -185,8 +188,8 @@ export class DraftSaveCoordinator<Task extends DraftSaveTask, Result> {
         }, Math.max(0, this.retryDelay(entry.retryCount, error)))
       } else {
         this.clearTimers(entry)
-        this.entries.delete(sessionKey)
-        this.settleFailed(sessionKey, error)
+        if (this.entries.get(sessionKey) === entry) this.entries.delete(sessionKey)
+        this.settleFailed(sessionKey, error, Number.POSITIVE_INFINITY, entry)
       }
     } finally {
       this.running = false

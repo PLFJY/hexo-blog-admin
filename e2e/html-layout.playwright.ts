@@ -44,7 +44,10 @@ async function inspect(page: import('@playwright/test').Page): Promise<LayoutDia
     const viewport = scroller.getBoundingClientRect()
     const gutters = view.dom.querySelector<HTMLElement>('.cm-gutters')?.getBoundingClientRect()
     const row = gutters
-      ? document.elementFromPoint(gutters.left + gutters.width / 2, viewport.top + 36)?.closest('.cm-gutterElement')
+      ? [...view.dom.querySelectorAll<HTMLElement>('.cm-gutterElement')].find((candidate) => {
+          const rect = candidate.getBoundingClientRect()
+          return rect.bottom > viewport.top && rect.top < viewport.bottom
+        })
       : null
     const widget = view.dom.querySelector<HTMLElement>('.cm-hexo-html-block-preview')
     const widgetRect = widget?.getBoundingClientRect()
@@ -119,13 +122,13 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
 
   let current = await inspect(page)
   let previousScrollTop = current.scrollTop
-  for (let attempt = 0; attempt < 18; attempt += 1) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
     const widgetIsVisible = current.widgetTop !== null && current.widgetBottom !== null
       && current.widgetTop >= current.viewportTop && current.widgetBottom <= current.viewportBottom
     const followingTextIsVisible = current.followingTextTop !== null
-      && current.followingTextTop >= current.viewportTop && current.followingTextTop < current.viewportBottom
+      && current.followingTextTop >= current.viewportTop && current.followingTextTop + 8 < current.viewportBottom
     if (widgetIsVisible && followingTextIsVisible) break
-    await page.mouse.wheel(0, 100)
+    await page.mouse.wheel(0, 25)
     await page.waitForTimeout(80)
     current = await inspect(page)
     expect(current.selectionLine).toBe(14)
@@ -177,8 +180,11 @@ test('scrolling past the real multi-line Firefox Kit block preserves the offscre
     const coords = window.__editorView.coordsAtPos(window.__editorSource.indexOf('这个是一个') + 4)
     const x = (coords?.left ?? 80) + 4
     const y = (coords?.top ?? 0) + 4
-    const gutters = window.__editorView.dom.querySelector<HTMLElement>('.cm-gutters')!.getBoundingClientRect()
-    const gutter = document.elementFromPoint(gutters.left + gutters.width / 2, y)?.closest('.cm-gutterElement')
+    const gutterRows = [...window.__editorView.dom.querySelectorAll<HTMLElement>('.cm-lineNumbers .cm-gutterElement')]
+    const gutter = gutterRows.find((row) => {
+      const rect = row.getBoundingClientRect()
+      return y >= rect.top && y < rect.bottom
+    })
     return {
       x,
       y,
@@ -373,7 +379,9 @@ test('the Draftly 3.0.1 baseline attaches HTMLBlock previews to a visible source
     sourceRange: (() => {
       const view = window.__editorView
       const from = window.__editorSource.indexOf('<div style="max-width:960px')
-      const to = window.__editorSource.indexOf('</div>\n<br/>', from)
+      // The fixture is checked in with CRLF line endings on Windows, so match
+      // the closing element itself rather than requiring a literal LF suffix.
+      const to = window.__editorSource.indexOf('</div>', from)
       return { from: view.state.doc.lineAt(from).number, to: view.state.doc.lineAt(to).number }
     })(),
   }))

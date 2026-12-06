@@ -17,6 +17,8 @@ import { json } from '../utils/response'
 
 type JsonAssetUploadRequest = {
   draftId?: string
+  expectedGenerationId?: string
+  targetType?: 'draft' | 'source-post'
   relativeId?: string
   filename?: string
   contentType?: string
@@ -86,6 +88,8 @@ export async function handleAssets(env: WorkerEnv, request: Request): Promise<Re
       return uploadDraftAssetResponse(env, {
         postsDir: requireConfig(env).POSTS_DIR,
         draftId: body.draftId,
+        expectedGenerationId: body.expectedGenerationId,
+        targetType: body.targetType,
         relativeId: body.relativeId,
         filename: body.filename,
         contentType: body.contentType ?? 'application/octet-stream',

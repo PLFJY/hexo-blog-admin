@@ -5,6 +5,8 @@ const schemaStatements = [
     id TEXT PRIMARY KEY,
     relative_id TEXT NOT NULL UNIQUE,
     source_relative_id TEXT,
+    source_revision TEXT,
+    generation_id TEXT,
     title TEXT NOT NULL DEFAULT '',
     markdown TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -34,6 +36,21 @@ const schemaStatements = [
   'CREATE INDEX IF NOT EXISTS idx_draft_assets_draft_id ON draft_assets(draft_id)',
   'CREATE INDEX IF NOT EXISTS idx_draft_assets_relative_id ON draft_assets(relative_id)',
   'CREATE INDEX IF NOT EXISTS idx_draft_assets_updated_at ON draft_assets(updated_at)',
+  `CREATE TABLE IF NOT EXISTS publish_operations (
+    operation_id TEXT PRIMARY KEY,
+    operation_kind TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    generation_id TEXT NOT NULL,
+    expected_revision INTEGER NOT NULL,
+    relative_id TEXT NOT NULL,
+    asset_fingerprint TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    commit_sha TEXT,
+    markdown_sha TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
 ]
 
 const initialization = new WeakMap<D1Database, Promise<void>>()
@@ -60,6 +77,9 @@ export async function ensureD1Schema(env: WorkerEnv): Promise<void> {
     ready = database.batch(schemaStatements.map((statement) => database.prepare(statement)))
     .then(async () => {
       await ensureColumn(env, 'drafts', 'source_relative_id', 'source_relative_id TEXT')
+      await ensureColumn(env, 'drafts', 'source_revision', 'source_revision TEXT')
+      await ensureColumn(env, 'drafts', 'generation_id', 'generation_id TEXT')
+      await database.prepare("UPDATE drafts SET generation_id = lower(hex(randomblob(16))) WHERE generation_id IS NULL OR generation_id = ''").run()
       await ensureColumn(env, 'drafts', 'revision', 'revision INTEGER NOT NULL DEFAULT 1')
       await ensureColumn(env, 'drafts', 'is_placeholder', 'is_placeholder INTEGER NOT NULL DEFAULT 0')
       // Before placeholders had an explicit marker, only image uploads created
@@ -71,6 +91,7 @@ export async function ensureD1Schema(env: WorkerEnv): Promise<void> {
       await ensureColumn(env, 'drafts', 'operation_token', 'operation_token TEXT')
       await ensureColumn(env, 'drafts', 'publish_token', 'publish_token TEXT')
       await ensureColumn(env, 'drafts', 'publish_started_at', 'publish_started_at TEXT')
+      await ensureColumn(env, 'publish_operations', 'markdown_sha', 'markdown_sha TEXT')
       await database.prepare('CREATE INDEX IF NOT EXISTS idx_drafts_source_relative_id ON drafts(source_relative_id)').run()
     })
     .then(() => undefined)

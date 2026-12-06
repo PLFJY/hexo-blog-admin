@@ -13,6 +13,7 @@ import { validateMermaidMarkdown } from "../lib/mermaidValidation";
 import type { ResolvedMarkdownResourceUrl } from "../lib/markdownResource";
 import type { DraftAsset } from "../shared/assetTypes";
 import { useEditorWorkspace } from "../app/EditorWorkspaceContext";
+import type { ArticleAuxiliaryTab } from "./ArticleAuxiliaryTabs";
 
 const MarkdownPreview = lazy(() => import("./MarkdownPreview").then((module) => ({ default: module.MarkdownPreview })));
 const INLINE_DRAWER_WIDTH = 320;
@@ -468,8 +469,24 @@ type ArticleMarkdownWorkspaceProps = {
   documentKey?: string;
   readOnly?: boolean;
   commandBar?: ReactNode;
-  auxiliaryPanel?: ReactNode;
+  auxiliaryPanel?: ReactNode | ((controls: ArticleAuxiliaryPanelControls) => ReactNode);
 };
+
+export type ArticleAuxiliaryPanelControls = {
+  selectedTab: ArticleAuxiliaryTab;
+  onSelectTab: (tab: ArticleAuxiliaryTab) => void;
+  openSourceAtFrontMatter: () => void;
+};
+
+function AuxiliaryPanelRenderer({
+  panel,
+  controls,
+}: {
+  panel: ReactNode | ((controls: ArticleAuxiliaryPanelControls) => ReactNode) | undefined;
+  controls: ArticleAuxiliaryPanelControls;
+}) {
+  return typeof panel === "function" ? panel(controls) : panel;
+}
 
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
@@ -831,6 +848,7 @@ export function ArticleMarkdownWorkspace({
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const [splitRatio, setSplitRatio] = useState(50);
   const [auxiliaryPanelOpen, setAuxiliaryPanelOpen] = useState(false);
+  const [auxiliaryPanelTab, setAuxiliaryPanelTab] = useState<ArticleAuxiliaryTab>("assets");
   const [inlineDrawerHost, setInlineDrawerHost] = useState<HTMLDivElement | null>(null);
   const [overlayDrawerHost, setOverlayDrawerHost] = useState<HTMLDivElement | null>(null);
   const [auxiliaryPortalTarget] = useState<HTMLElement | null>(() =>
@@ -860,6 +878,27 @@ export function ArticleMarkdownWorkspace({
   const mermaidValidationRunRef = useRef(0);
   const editorViewRef = useRef<EditorView | null>(null);
   const previewRootRef = useRef<HTMLDivElement | null>(null);
+
+  const openSourceAtFrontMatter = useCallback(() => {
+    setAuxiliaryPanelOpen(false);
+    setPreferredMode("source");
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const view = editorViewRef.current;
+      if (!view) return;
+      view.dispatch({
+        selection: { anchor: markdown.startsWith("\uFEFF") ? 1 : 0 },
+        effects: EditorView.scrollIntoView(markdown.startsWith("\uFEFF") ? 1 : 0, { y: "start" }),
+      });
+      view.focus();
+    }));
+  }, [markdown]);
+
+  const auxiliaryPanelControls: ArticleAuxiliaryPanelControls = {
+    selectedTab: auxiliaryPanelTab,
+    onSelectTab: setAuxiliaryPanelTab,
+    openSourceAtFrontMatter,
+  };
+  const auxiliaryPanelContent = <AuxiliaryPanelRenderer panel={auxiliaryPanel} controls={auxiliaryPanelControls} />;
 
   useLayoutEffect(() => {
     if (!auxiliaryPortalTarget) return;
@@ -2242,12 +2281,23 @@ export function ArticleMarkdownWorkspace({
           {auxiliaryPanel ? (
             <Button
               className={styles.auxiliaryButton}
-              appearance={auxiliaryPanelOpen ? "primary" : "subtle"}
+              appearance={auxiliaryPanelOpen && auxiliaryPanelTab === "assets" ? "primary" : "subtle"}
               size="small"
               aria-expanded={auxiliaryPanelOpen}
-              onClick={() => setAuxiliaryPanelOpen(true)}
+              onClick={() => { setAuxiliaryPanelTab("assets"); setAuxiliaryPanelOpen(true); }}
             >
-              {t("editor.auxiliaryPanel")}
+              {t("editor.assetsTab")}
+            </Button>
+          ) : null}
+          {auxiliaryPanel ? (
+            <Button
+              className={styles.auxiliaryButton}
+              appearance={auxiliaryPanelOpen && auxiliaryPanelTab === "properties" ? "primary" : "subtle"}
+              size="small"
+              aria-expanded={auxiliaryPanelOpen}
+              onClick={() => { setAuxiliaryPanelTab("properties"); setAuxiliaryPanelOpen(true); }}
+            >
+              {t("editor.propertiesTab")}
             </Button>
           ) : null}
         </div>
@@ -2391,7 +2441,7 @@ export function ArticleMarkdownWorkspace({
         <DrawerBody><div ref={setOverlayDrawerHost} className={styles.drawerPanelHost} /></DrawerBody>
       </OverlayDrawer>
     ) : null}
-    {auxiliaryPanel && auxiliaryPortalTarget ? createPortal(auxiliaryPanel, auxiliaryPortalTarget) : null}
+    {auxiliaryPanel && auxiliaryPortalTarget ? createPortal(auxiliaryPanelContent, auxiliaryPortalTarget) : null}
     </>
   );
 }

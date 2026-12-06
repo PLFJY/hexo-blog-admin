@@ -1,15 +1,18 @@
-import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
+import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { DeleteRegular, RocketRegular, SaveRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { ArticleMarkdownWorkspace } from '../components/ArticleMarkdownWorkspace'
+import { ArticleAuxiliaryTabs } from '../components/ArticleAuxiliaryTabs'
+import { ArticlePropertiesPanel } from '../components/ArticlePropertiesPanel'
 import { DocumentCommandBar } from '../components/DocumentCommandBar'
 import type { MarkdownEditRequest } from '../components/MarkdownEditor'
 import { appendMarkdownEditRequest, consumeMarkdownEditRequest, createMarkdownEditRequestId } from '../lib/markdownEditRequest'
 import { getEditorDocumentStatus } from '../lib/editorDocumentStatus'
 import { EditorConflictResolverDialog } from '../components/EditorConflictResolverDialog'
+import { createMergeHunks } from '../lib/markdownDiff'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
 import type { MermaidRenderError } from '../components/MarkdownPreview'
@@ -29,9 +32,10 @@ import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
 import type { DraftListResponse, DraftRecord, PublishDraftResponse } from '../shared/draftTypes'
 import { matchesMarkdownAfterDateNormalization } from '../shared/frontMatter'
-import { applyMarkdownTextReplacements, createMarkdownAssetReplacements, removeMarkdownImageReferences } from '../shared/markdownAssets'
+import { createAssetFingerprint, createPublishBinding } from '../shared/publishBinding'
+import { replaceMarkdownImagePaths, removeMarkdownImageReferences } from '../shared/markdownAssets'
 import type { PostAsset, PostAssetIndexResponse, PostContentResponse, PostTreeResponse } from '../shared/postTypes'
-import { buildPostAssetPaths } from '../features/posts/postPathUtils'
+import { buildPostAssetPaths, buildPostPaths } from '../features/posts/postPathUtils'
 import { isValidRelativeId, normalizeRelativeId } from '../features/posts/relativeId'
 import { usePageStyles } from './pageStyles'
 
@@ -53,6 +57,15 @@ const useStyles = makeStyles({
     display: 'grid',
     gap: tokens.spacingVerticalM,
     minWidth: 0,
+  },
+  changeIdNote: {
+    flex: '0 1 240px',
+    minWidth: 0,
+    maxWidth: '240px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    '@media (max-width: 1280px)': { display: 'none' },
   },
   statusPanelSuccess: {
     borderTopColor: tokens.colorPaletteGreenBorder2,
@@ -110,10 +123,45 @@ const useStyles = makeStyles({
     justifyContent: 'flex-end',
     gap: tokens.spacingHorizontalS,
   },
+  legacyReviewSurface: {
+    width: 'min(980px, calc(100vw - 32px))',
+    maxWidth: 'min(980px, calc(100vw - 32px))',
+  },
+  legacyReviewContent: {
+    display: 'grid',
+    gap: tokens.spacingVerticalM,
+    maxHeight: 'min(72vh, 720px)',
+    overflowY: 'auto',
+  },
+  legacyReviewHunks: {
+    display: 'grid',
+    gap: tokens.spacingVerticalM,
+  },
+  legacyReviewHunk: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+    gap: tokens.spacingHorizontalM,
+    '@media (max-width: 720px)': { gridTemplateColumns: '1fr' },
+  },
+  legacyReviewCode: {
+    minWidth: 0,
+    maxHeight: '220px',
+    overflow: 'auto',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    padding: tokens.spacingVerticalS,
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: tokens.colorNeutralBackground2,
+    fontFamily: tokens.fontFamilyMonospace,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+  },
 })
 
 const emptyDraft = (): DraftRecord => ({
   id: '',
+  generationId: '',
   relativeId: '',
   sourceRelativeId: undefined,
   title: '',
@@ -207,24 +255,25 @@ function makeDraftCloudSaveTask(
   }
 }
 
-type PendingDraftPublish = { operationId: string; revision: number; relativeId: string }
+type PendingDraftPublish = { operationId: string; revision: number; relativeId: string; generationId: string; assetFingerprint: string; binding: string }
 
 function draftPublishStorageKey(draftId: string, sessionId: string) {
   return `draft-publish-operation:${sessionId}:${draftId}`
 }
 
-function getDraftPublishOperation(draft: DraftRecord, sessionId: string): { operationId: string; existing: boolean } {
+function getDraftPublishOperation(draft: DraftRecord, sessionId: string, assetFingerprint: string, binding: string): { operationId: string; existing: boolean } {
   const key = draftPublishStorageKey(draft.id, sessionId)
   try {
     const raw = window.sessionStorage.getItem(key)
     if (raw) {
       const previous = JSON.parse(raw) as Partial<PendingDraftPublish>
-      if (typeof previous.operationId === 'string' && previous.revision === draft.revision && previous.relativeId === draft.relativeId) {
+      if (typeof previous.operationId === 'string' && previous.revision === draft.revision && previous.relativeId === draft.relativeId
+        && previous.generationId === draft.generationId && previous.assetFingerprint === assetFingerprint && previous.binding === binding) {
         return { operationId: previous.operationId, existing: true }
       }
     }
     const operationId = crypto.randomUUID()
-    window.sessionStorage.setItem(key, JSON.stringify({ operationId, revision: draft.revision, relativeId: draft.relativeId } satisfies PendingDraftPublish))
+    window.sessionStorage.setItem(key, JSON.stringify({ operationId, revision: draft.revision, relativeId: draft.relativeId, generationId: draft.generationId, assetFingerprint, binding } satisfies PendingDraftPublish))
     return { operationId, existing: false }
   } catch {
     return { operationId: crypto.randomUUID(), existing: false }
@@ -239,6 +288,7 @@ function hasPendingDraftPublish(draft: DraftRecord, sessionId: string) {
     return typeof pending.operationId === 'string'
       && pending.revision === draft.revision
       && pending.relativeId === draft.relativeId
+      && pending.generationId === draft.generationId
   } catch {
     return false
   }
@@ -303,6 +353,7 @@ type State =
       deleting?: boolean
       publishedCleanupPending?: boolean
       cloudDraftDeleted?: boolean
+      legacySourceReview?: { relativeId: string; markdown: string; sha?: string }
       assetOperationsInFlight?: boolean
       baseMarkdown: string
       baseDraftMetadata: DraftSnapshotMetadata
@@ -341,9 +392,15 @@ export function DraftEditorPage() {
   activeDraftIdRef.current = draftId
   const renamedFrom = params.get('renamedFrom') ?? ''
   const [state, setState] = useState<State>({ status: 'loading' })
+  const legacySourceMarkdown = state.status === 'ready' ? state.legacySourceReview?.markdown : undefined
+  const legacyDraftMarkdown = state.status === 'ready' ? state.draft.markdown : undefined
+  const legacyReviewHunks = useMemo(() => legacySourceMarkdown !== undefined && legacyDraftMarkdown !== undefined
+    ? createMergeHunks({ cloudMarkdown: legacySourceMarkdown, localMarkdown: legacyDraftMarkdown })
+    : [], [legacyDraftMarkdown, legacySourceMarkdown])
   const stateRef = useRef(state)
   stateRef.current = state
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false)
+  const [publishConfirmationOpen, setPublishConfirmationOpen] = useState(false)
   const draftRef = useRef<DraftRecord | null>(null)
   const [mermaidErrors, setMermaidErrors] = useState<MermaidRenderError[]>([])
   const [mermaidRenderErrors, setMermaidRenderErrors] = useState<MermaidRenderError[]>([])
@@ -756,6 +813,21 @@ export function DraftEditorPage() {
         message: undefined,
       }
     })
+
+  const updateMarkdown = (markdown: string) => {
+    if (markdown !== markdownRef.current) {
+      markdownRef.current = markdown
+      localVersionRef.current += 1
+    }
+    setState((current) => current.status === 'ready' && !current.committing && !current.publishing && !current.deleting
+      ? {
+          ...current,
+          draft: { ...current.draft, markdown },
+          ...(current.conflict ? { conflict: { ...current.conflict, localMarkdown: markdown } } : {}),
+          message: undefined,
+        }
+      : current)
+  }
   const updateAssets = (assets: DraftAsset[]) =>
     setState((current) => {
       if (current.status !== 'ready' || current.committing || current.publishing || current.deleting) return current
@@ -803,8 +875,9 @@ export function DraftEditorPage() {
   }
   const replaceMarkdownPath = (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => {
     if (operationInFlightRef.current || state.committing || state.publishing || state.deleting) return
-    const replacements = createMarkdownAssetReplacements(oldPath, newPath, oldFilename, newFilename)
-    const nextMarkdown = applyMarkdownTextReplacements(state.draft.markdown, replacements)
+    void oldFilename
+    void newFilename
+    const nextMarkdown = replaceMarkdownImagePaths(state.draft.markdown, oldPath, newPath)
     if (nextMarkdown !== state.draft.markdown) {
       localVersionRef.current += 1
       markdownRef.current = nextMarkdown
@@ -815,7 +888,7 @@ export function DraftEditorPage() {
             ...current,
             draft: { ...current.draft, markdown: nextMarkdown },
             message: undefined,
-            editRequests: [...(current.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: editorDocumentKeyRef.current || draftDocumentKey(current.draft.id, temporaryDraftSessionId), kind: 'replace-all', replacements }],
+            editRequests: [...(current.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: editorDocumentKeyRef.current || draftDocumentKey(current.draft.id, temporaryDraftSessionId), kind: 'replace-image-path', oldPath, newPath }],
           }
         : current,
     )
@@ -850,6 +923,7 @@ export function DraftEditorPage() {
               ...operationDraft,
               markdown: nextMarkdown,
               expectedRevision: operationDraft.revision,
+              expectedGenerationId: operationDraft.generationId,
             })
           : { ...operationDraft, markdown: nextMarkdown }
         if (savedDraft.id) confirmedDraftBySessionRef.current.set(operationDocumentKey, savedDraft)
@@ -932,6 +1006,7 @@ export function DraftEditorPage() {
           markdown: task.markdown,
           relativeId: task.relativeId,
           expectedRevision: submittedDraft.id ? submittedDraft.revision : undefined,
+          expectedGenerationId: submittedDraft.id ? submittedDraft.generationId : undefined,
         })
       } catch (error) {
         let latestDraft = latestDraftFromConflict(error)
@@ -1139,7 +1214,7 @@ export function DraftEditorPage() {
     const operationDraftId = state.draft.id
     const operationDocumentKey = editorDocumentKeyRef.current
     setState((current) => current.status === 'ready' && current.draft.id === operationDraftId ? { ...current, deleting: true } : current)
-    void sendJson<{ deleted: boolean }>(`/drafts/${encodeURIComponent(operationDraftId)}`, 'DELETE', { expectedRevision: state.draft.revision })
+    void sendJson<{ deleted: boolean }>(`/drafts/${encodeURIComponent(operationDraftId)}`, 'DELETE', { expectedRevision: state.draft.revision, expectedGenerationId: state.draft.generationId })
       .then(() => {
         deleteEditorSnapshot(draftSnapshotScope(operationDraftId, temporaryDraftSessionId))
         if (activeDraftIdRef.current === operationDraftId && editorDocumentKeyRef.current === operationDocumentKey) navigate('/drafts')
@@ -1151,6 +1226,7 @@ export function DraftEditorPage() {
   }
 
   const publish = async () => {
+    setPublishConfirmationOpen(false)
     if (blockOperationDuringComposition()) return
     if (state.editRequests?.length || !state.draft.id || !canSaveDraft || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
     operationInFlightRef.current = true
@@ -1195,16 +1271,33 @@ export function DraftEditorPage() {
         return
       }
       const pendingKey = draftPublishStorageKey(draft.id, operationSessionId)
+      const assetFingerprint = await createAssetFingerprint(state.assets)
+      const operationBinding = await createPublishBinding({
+        operationKind: 'draft',
+        repository: `${state.publicConfig?.GITHUB_OWNER ?? ''}/${state.publicConfig?.GITHUB_REPO ?? ''}`,
+        branch: state.publicConfig?.GITHUB_BRANCH ?? '',
+        documentId: draft.id,
+        generationId: draft.generationId,
+        revision: draft.revision,
+        relativeId: draft.relativeId,
+        sourceRevision: draft.sourceRevision,
+        markdown: draft.markdown,
+        assetFingerprint,
+      })
       let operation = pendingPublishOperationsRef.current.get(pendingKey)
-      if (!operation || operation.revision !== draft.revision || operation.relativeId !== draft.relativeId) {
-        const stored = getDraftPublishOperation(draft, operationSessionId)
-        operation = { operationId: stored.operationId, revision: draft.revision, relativeId: draft.relativeId }
+      if (!operation || operation.revision !== draft.revision || operation.relativeId !== draft.relativeId
+        || operation.generationId !== draft.generationId || operation.assetFingerprint !== assetFingerprint || operation.binding !== operationBinding) {
+        const stored = getDraftPublishOperation(draft, operationSessionId, assetFingerprint, operationBinding)
+        operation = { operationId: stored.operationId, revision: draft.revision, relativeId: draft.relativeId, generationId: draft.generationId, assetFingerprint, binding: operationBinding }
         pendingPublishOperationsRef.current.set(pendingKey, operation)
       }
       const response = await sendJson<PublishDraftResponse>('/drafts/publish', 'POST', {
         draftId: draft.id,
         expectedRevision: draft.revision,
+        expectedGenerationId: draft.generationId,
         relativeId: draft.relativeId,
+        assetFingerprint,
+        operationBinding,
         operationId: operation.operationId,
       })
       if (response.cleanupPending) {
@@ -1221,6 +1314,20 @@ export function DraftEditorPage() {
         : `${t('drafts.published')}: ${response.commitSha}`
       if (operationIsCurrent()) navigate('/drafts', { state: { message } })
     } catch (error) {
+      const sourceReview = error instanceof ApiError && error.status === 409 && typeof error.payload === 'object' && error.payload !== null
+        ? (error.payload as { code?: unknown; sourceReview?: unknown }).code === 'SOURCE_REVISION_REQUIRED'
+          ? (error.payload as { sourceReview?: unknown }).sourceReview
+          : undefined
+        : undefined
+      if (typeof sourceReview === 'object' && sourceReview !== null
+        && typeof (sourceReview as { relativeId?: unknown }).relativeId === 'string'
+        && typeof (sourceReview as { markdown?: unknown }).markdown === 'string') {
+        const review = sourceReview as { relativeId: string; markdown: string; sha?: string }
+        setState((current) => current.status === 'ready' && operationIsCurrent()
+          ? { ...current, saving: false, publishing: false, legacySourceReview: review, message: t('drafts.legacySourceReviewRequired') }
+          : current)
+        return
+      }
       const latestDraft = latestDraftFromConflict(error)
       if (latestDraft && operationIsCurrent()) applyDraftCloudConflict(latestDraft)
       const unknownResult = !(error instanceof ApiError) || error.status === 408 || error.status === 429 || error.status >= 500
@@ -1233,6 +1340,55 @@ export function DraftEditorPage() {
             message: unknownResult ? t('drafts.publishRetryPending') : error instanceof Error ? error.message : 'Unknown error',
           }
         : current)
+    } finally {
+      operationInFlightRef.current = false
+    }
+  }
+
+  const requestPublish = () => {
+    if (blockOperationDuringComposition() || state.editRequests?.length || !state.draft.id || !canSaveDraft
+      || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy()
+      || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
+    setPublishConfirmationOpen(true)
+  }
+
+  const confirmLegacySourceBaseline = async () => {
+    const current = stateRef.current
+    if (current.status !== 'ready' || !current.legacySourceReview?.sha || !current.draft.id
+      || current.editRequests?.length || saveInFlightRef.current || operationInFlightRef.current) return
+    const review = current.legacySourceReview
+    const operationDocumentKey = editorDocumentKeyRef.current
+    operationInFlightRef.current = true
+    setState((value) => value.status === 'ready' && editorDocumentKeyRef.current === operationDocumentKey
+      ? { ...value, saving: true, committing: true, legacySourceReview: undefined, message: undefined }
+      : value)
+    try {
+      const saved = await sendJson<DraftRecord>(`/drafts/${encodeURIComponent(current.draft.id)}`, 'PUT', {
+        ...current.draft,
+        sourceRelativeId: review.relativeId,
+        sourceRevision: review.sha,
+        markdown: current.draft.markdown,
+        expectedRevision: current.draft.revision,
+        expectedGenerationId: current.draft.generationId,
+      })
+      confirmedDraftBySessionRef.current.set(operationDocumentKey, saved)
+      setState((value) => value.status === 'ready' && editorDocumentKeyRef.current === operationDocumentKey
+        ? {
+            ...value,
+            draft: saved,
+            baseMarkdown: saved.markdown,
+            baseDraftMetadata: draftSnapshotMetadata(saved),
+            baseRelativeId: saved.relativeId,
+            baseUpdatedAt: saved.updatedAt,
+            saving: false,
+            committing: false,
+            message: t('drafts.legacySourceBaselineSaved'),
+          }
+        : value)
+    } catch (error) {
+      setState((value) => value.status === 'ready' && editorDocumentKeyRef.current === operationDocumentKey
+        ? { ...value, saving: false, committing: false, legacySourceReview: review, message: error instanceof Error ? error.message : 'Unknown error' }
+        : value)
     } finally {
       operationInFlightRef.current = false
     }
@@ -1350,6 +1506,35 @@ export function DraftEditorPage() {
           ))}
         </section>
       ) : null}
+      {state.status === 'ready' && state.legacySourceReview ? (
+        <Dialog open modalType="modal" onOpenChange={(_, data) => !data.open && setState((current) => current.status === 'ready' ? { ...current, legacySourceReview: undefined } : current)}>
+          <DialogSurface className={localStyles.legacyReviewSurface}>
+            <DialogBody>
+              <DialogTitle>{t('drafts.legacySourceReviewTitle')}</DialogTitle>
+              <DialogContent className={localStyles.legacyReviewContent}>
+                <Text>{t('drafts.legacySourceReviewDescription', { relativeId: state.legacySourceReview.relativeId })}</Text>
+                {legacyReviewHunks.filter((hunk) => hunk.type !== 'equal').length > 0 ? (
+                  <div className={localStyles.legacyReviewHunks}>
+                    {legacyReviewHunks.filter((hunk) => hunk.type !== 'equal').slice(0, 24).map((hunk) => (
+                        <div className={localStyles.legacyReviewHunk} key={hunk.id}>
+                          <div><Text weight="semibold">{t('drafts.legacySourceCurrent')}</Text><pre className={localStyles.legacyReviewCode}>{hunk.cloudLines.join('')}</pre></div>
+                          <div><Text weight="semibold">{t('drafts.legacySourceDraft')}</Text><pre className={localStyles.legacyReviewCode}>{hunk.localLines.join('')}</pre></div>
+                        </div>
+                      ))}
+                  </div>
+                ) : <Text>{t('drafts.legacySourceNoDifferences')}</Text>}
+                <Text>{t('drafts.legacySourceBaselineWarning')}</Text>
+              </DialogContent>
+              <DialogActions>
+                <Button appearance="secondary" onClick={() => setState((current) => current.status === 'ready' ? { ...current, legacySourceReview: undefined } : current)}>{t('actions.cancel')}</Button>
+                <Button appearance="primary" disabled={!state.legacySourceReview.sha || state.saving || state.committing} onClick={() => void confirmLegacySourceBaseline()}>
+                  {t('drafts.confirmLegacySourceBaseline')}
+                </Button>
+              </DialogActions>
+            </DialogBody>
+          </DialogSurface>
+        </Dialog>
+      ) : null}
       {state.conflict ? (
         <EditorConflictResolverDialog
           open
@@ -1374,23 +1559,36 @@ export function DraftEditorPage() {
             status={documentStatus}
             mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight}>{state.saving ? t('actions.saving') : t('drafts.saveDraft')}</Button>}
             mobileMoreActions={[
-              { id: 'publish', label: t(state.publishedCleanupPending ? 'drafts.retryPublish' : 'drafts.publishDraft'), disabled: !state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: publish },
+              { id: 'publish', label: t(state.publishedCleanupPending ? 'drafts.retryPublish' : 'drafts.publishDraft'), disabled: !state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: requestPublish },
               { id: 'delete', label: t('drafts.deleteDraft'), disabled: !state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight, onSelect: () => setDeleteConfirmationOpen(true) },
             ]}
             actions={<>
           <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight}>
             {state.saving ? t('actions.saving') : t('drafts.saveDraft')}
           </Button>
-          <Button icon={<RocketRegular />} onClick={publish} disabled={!state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0}>
+          <Button icon={<RocketRegular />} onClick={requestPublish} disabled={!state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0}>
             {state.publishing ? t('actions.publishing') : t(state.publishedCleanupPending ? 'drafts.retryPublish' : 'drafts.publishDraft')}
           </Button>
           <DeleteDraftDialog open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen} disabled={!state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight} onConfirm={remove} />
+          <PublishDraftDialog
+            open={publishConfirmationOpen}
+            onOpenChange={setPublishConfirmationOpen}
+            disabled={state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight}
+            title={state.draft.title}
+            relativeId={state.draft.relativeId}
+            targetPath={state.publicConfig ? buildPostPaths({ postsDir: state.publicConfig.POSTS_DIR, relativeId: state.draft.relativeId }).postPath : state.draft.relativeId}
+            onConfirm={publish}
+          />
           <ChangeIdNote />
             </>}
           />
         )}
-        auxiliaryPanel={(
-          <div className={localStyles.auxiliaryPanel}>
+        auxiliaryPanel={(controls) => (
+          <ArticleAuxiliaryTabs
+            selected={controls.selectedTab}
+            onSelect={controls.onSelectTab}
+            assets={(
+              <div className={localStyles.auxiliaryPanel}>
         {showStatusPanel ? (
           <section className={localStyles.statusPanel}>
             <div className={localStyles.statusPanelHeader}>
@@ -1399,29 +1597,24 @@ export function DraftEditorPage() {
             {state.message ? <Text>{state.message}</Text> : null}
           </section>
         ) : null}
-        <Field
-          label={t('drafts.relativeIdLabel')}
-          validationState={!canSaveDraft ? 'error' : undefined}
-          validationMessage={relativeIdValidationMessage}
-        >
-          <Input value={state.draft.relativeId} onChange={(_, data) => updateDraft({ relativeId: data.value })} placeholder="ap-csa/00-about-ap-csa" />
-        </Field>
         {assetPublicUrlDebug ? <DraftIdDebugPanel draft={state.draft} baseRelativeId={state.baseRelativeId} normalizedRelativeId={normalizedRelativeId} assets={state.assets} /> : null}
         <MarkdownAssetPanel
           ref={assetPanelRef}
           documentKey={editorDocumentKeyRef.current || draftDocumentKey(state.draft.id, temporaryDraftSessionId)}
           relativeId={state.draft.relativeId}
           draftId={state.draft.id}
+          expectedGenerationId={state.draft.generationId}
+          assetTargetType="draft"
           assets={state.assets}
           sourceAssets={state.sourceAssets}
           onAssetsChange={updateAssets}
-          onDraftIdChange={(id) => {
+          onDraftIdChange={(id, generationId) => {
             if (!state.draft.id && id) {
               const fromScope = draftSnapshotScope('', temporaryDraftSessionId)
               const migrated = migrateDraftSnapshotAfterIdAssignment(fromScope, draftSnapshotScope(id, temporaryDraftSessionId), recoverySnapshotRef)
               if (!migrated) showRecoverySaveFailure()
             }
-            updateDraft({ id })
+            updateDraft({ id, ...(generationId ? { generationId } : {}) })
           }}
           onInsertMarkdown={insertMarkdown}
           onMarkdownPathReplace={replaceMarkdownPath}
@@ -1430,23 +1623,33 @@ export function DraftEditorPage() {
           uploadDisabled={!canSaveDraft || Boolean(state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight)}
           operationsDisabled={Boolean(state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight)}
         />
-          </div>
+              </div>
+            )}
+            properties={(
+              <ArticlePropertiesPanel
+                markdown={state.draft.markdown}
+                relativeId={state.draft.relativeId}
+                disabled={Boolean(state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight)}
+                onOpenYamlSource={controls.openSourceAtFrontMatter}
+                onApply={(edits, values, changedKeys, relativeId) => {
+                  if (edits.length) {
+                    setState((current) => current.status === 'ready'
+                      ? appendMarkdownEditRequest(current, {
+                          id: createMarkdownEditRequestId(),
+                          documentKey: editorDocumentKeyRef.current || draftDocumentKey(current.draft.id, temporaryDraftSessionId),
+                          kind: 'replace-front-matter-properties',
+                          edits,
+                        })
+                      : current)
+                  }
+                  updateDraft({ relativeId, ...(changedKeys.has('title') ? { title: values.title } : {}) })
+                }}
+              />
+            )}
+          />
         )}
         markdown={state.draft.markdown}
-        onChange={(markdown) => {
-          if (markdown !== markdownRef.current) {
-            markdownRef.current = markdown
-            localVersionRef.current += 1
-          }
-          setState((current) => current.status === 'ready' && !current.committing && !current.publishing && !current.deleting
-            ? {
-                ...current,
-                draft: { ...current.draft, markdown },
-                ...(current.conflict ? { conflict: { ...current.conflict, localMarkdown: markdown } } : {}),
-                message: undefined,
-              }
-            : current)
-        }}
+        onChange={updateMarkdown}
         resolveResourceUrl={resolveResourceUrl}
         assets={state.assets}
         onAssetObjectUrlsChange={(assetObjectUrls) =>
@@ -1461,6 +1664,12 @@ export function DraftEditorPage() {
           setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
         }}
         onEditRejected={(request, currentMarkdown) => {
+          if (request.kind === 'replace-front-matter-properties') {
+            setState((current) => current.status === 'ready' && current.editRequests?.some((item) => item.id === request.id)
+              ? { ...consumeMarkdownEditRequest(current, request.id), draft: { ...current.draft, markdown: currentMarkdown }, message: t('editor.structuredEditStale') }
+              : current)
+            return
+          }
           if (request.kind !== 'replace-document') return
           setState((current) => {
             if (current.status !== 'ready' || !current.editRequests?.some((item) => item.id === request.id)) return current
@@ -1506,8 +1715,10 @@ export function DraftEditorPage() {
 }
 
 function ChangeIdNote() {
+  const styles = useStyles()
   const { t } = useTranslation()
-  return <Text>{t('drafts.changeIdNote')}</Text>
+  const note = t('drafts.changeIdNote')
+  return <Text className={styles.changeIdNote} title={note} size={200}>{note}</Text>
 }
 
 function DraftIdDebugPanel({
@@ -1574,5 +1785,45 @@ function DeleteDraftDialog({ disabled, onConfirm, open, onOpenChange }: { disabl
         </DialogSurface>
       </Dialog>
     </>
+  )
+}
+
+function PublishDraftDialog({
+  disabled,
+  onConfirm,
+  open,
+  onOpenChange,
+  title,
+  relativeId,
+  targetPath,
+}: {
+  disabled?: boolean
+  onConfirm: () => void
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  title: string
+  relativeId: string
+  targetPath: string
+}) {
+  const localStyles = useStyles()
+  const { t } = useTranslation()
+  return (
+    <Dialog open={open} modalType="modal" onOpenChange={(_, data) => !disabled && onOpenChange(data.open)}>
+      <DialogSurface className={localStyles.confirmSurface}>
+        <DialogBody>
+          <DialogTitle>{t('drafts.confirmPublishTitle')}</DialogTitle>
+          <DialogContent>
+            <Text weight="semibold">{title.trim() || relativeId}</Text>
+            <Text block>{relativeId}</Text>
+            <Text block>{targetPath}</Text>
+            <Text block>{t('drafts.confirmPublishDescription')}</Text>
+          </DialogContent>
+          <DialogActions>
+            <Button appearance="secondary" onClick={() => onOpenChange(false)} disabled={disabled}>{t('actions.cancel')}</Button>
+            <Button appearance="primary" icon={<RocketRegular />} disabled={disabled} onClick={() => { onOpenChange(false); onConfirm() }}>{t('drafts.publishDraft')}</Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
   )
 }

@@ -12,7 +12,7 @@ const useStyles = makeStyles({
     padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground1,
-    '@media (max-width: 720px)': {
+    '@media (max-width: 900px)': {
       gap: tokens.spacingHorizontalS,
       padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalS}`,
     },
@@ -22,7 +22,7 @@ const useStyles = makeStyles({
     gap: tokens.spacingVerticalXXS,
     flex: 1,
     minWidth: '96px',
-    '@media (max-width: 720px)': { minWidth: 0 },
+    '@media (max-width: 900px)': { minWidth: 0 },
   },
   title: {
     overflow: 'hidden',
@@ -34,7 +34,7 @@ const useStyles = makeStyles({
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-    '@media (max-width: 720px)': { maxWidth: '100%' },
+    '@media (max-width: 900px)': { maxWidth: '100%' },
   },
   actions: {
     display: 'flex',
@@ -44,11 +44,11 @@ const useStyles = makeStyles({
     minWidth: 0,
     overflow: 'visible',
     whiteSpace: 'nowrap',
-    '@media (max-width: 720px)': { display: 'none' },
+    '@media (max-width: 900px)': { display: 'none' },
   },
   mobileActions: {
     display: 'none',
-    '@media (max-width: 720px)': {
+    '@media (max-width: 900px)': {
       display: 'flex',
       alignItems: 'center',
       gap: tokens.spacingHorizontalXS,
@@ -86,7 +86,7 @@ export function DocumentCommandBar({
   const { t } = useTranslation()
 
   return (
-    <header className={styles.root}>
+    <header className={styles.root} data-testid="document-command-bar">
       <Tooltip content={backLabel} relationship="label">
         <Button appearance="subtle" size="small" icon={<ArrowLeftRegular />} aria-label={backLabel} onClick={onBack} />
       </Tooltip>

@@ -7,6 +7,8 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { useAppTheme } from '../app/themeContext'
 import { ArticleMarkdownWorkspace } from '../components/ArticleMarkdownWorkspace'
+import { ArticleAuxiliaryTabs } from '../components/ArticleAuxiliaryTabs'
+import { ArticlePropertiesPanel } from '../components/ArticlePropertiesPanel'
 import { DocumentCommandBar } from '../components/DocumentCommandBar'
 import type { MarkdownEditRequest } from '../components/MarkdownEditor'
 import { appendMarkdownEditRequest, consumeMarkdownEditRequest, createMarkdownEditRequestId } from '../lib/markdownEditRequest'
@@ -28,7 +30,8 @@ import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
 import type { DraftRecord } from '../shared/draftTypes'
 import { extractFrontMatterTitle } from '../shared/frontMatter'
-import { applyMarkdownTextReplacements, createMarkdownAssetReplacements } from '../shared/markdownAssets'
+import { replaceMarkdownImagePaths } from '../shared/markdownAssets'
+import { createAssetFingerprint, createPublishBinding } from '../shared/publishBinding'
 import type { PostAssetIndexResponse, PostContentResponse, PublishPostResponse } from '../shared/postTypes'
 import type { PostAsset } from '../shared/postTypes'
 import { usePageStyles } from './pageStyles'
@@ -109,6 +112,8 @@ const useSourceEditorStyles = makeStyles({
     },
   },
   confirmSurface: { display: 'grid', gap: tokens.spacingVerticalM, width: 'min(320px, 90vw)' },
+  directPublishSurface: { width: 'min(560px, calc(100vw - 32px))', maxWidth: 'min(560px, calc(100vw - 32px))' },
+  directPublishContent: { display: 'grid', gap: tokens.spacingVerticalS, minWidth: 0, '& > span': { overflowWrap: 'anywhere' } },
   changeIdSurface: { width: 'min(520px, 92vw)' },
   changeIdContent: { display: 'grid', gap: tokens.spacingVerticalM },
 })
@@ -406,13 +411,14 @@ export function SourcePostEditorPage() {
   }
   const replaceMarkdownPath = (oldPath: string, newPath: string, oldFilename?: string, newFilename?: string) => {
     if (operationInFlightRef.current) return
-    const replacements = createMarkdownAssetReplacements(oldPath, newPath, oldFilename, newFilename)
+    void oldFilename
+    void newFilename
     setState((current) => (current.status === 'ready'
       ? {
           ...current,
-          markdown: applyMarkdownTextReplacements(current.markdown, replacements),
+          markdown: replaceMarkdownImagePaths(current.markdown, oldPath, newPath),
           message: undefined,
-          editRequests: [...(current.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: current.post.post.relativeId, kind: 'replace-all', replacements }],
+          editRequests: [...(current.editRequests ?? []), { id: createMarkdownEditRequestId(), documentKey: current.post.post.relativeId, kind: 'replace-image-path', oldPath, newPath }],
         }
       : current))
   }
@@ -423,15 +429,16 @@ export function SourcePostEditorPage() {
     const operationRelativeId = state.post.post.relativeId
     const submittedMarkdown = markdownRef.current
     setState((current) => current.status === 'ready' ? { ...current, committing: true, message: t('assets.submittingRename') } : current)
-    void sendJson<{ commitSha: string; markdown: string; asset: PostAsset }>('/posts/asset/rename', 'POST', {
+    void sendJson<{ commitSha: string; markdownSha?: string; markdown: string; asset: PostAsset }>('/posts/asset/rename', 'POST', {
       relativeId: operationRelativeId,
       repoPath: asset.repoPath,
+      expectedAssetSha: asset.sha,
       filename,
       markdown: submittedMarkdown,
       expectedSha: state.baseRevision,
     })
       .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
+      ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, baseRevision: response.markdownSha ?? current.baseRevision, sourceAssets: current.sourceAssets.map((item) => item.repoPath === asset.repoPath ? response.asset : item), committing: false, message: t('assets.renameCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
         : current))
       .catch(async (error: unknown) => {
         if (await loadLatestPostConflict(operationRelativeId, error)) return
@@ -448,15 +455,16 @@ export function SourcePostEditorPage() {
     const operationRelativeId = state.post.post.relativeId
     const submittedMarkdown = markdownRef.current
     setState((current) => current.status === 'ready' ? { ...current, committing: true, message: t('assets.submittingDelete') } : current)
-    void sendJson<{ commitSha: string; markdown: string }>('/posts/asset/delete', 'POST', {
+    void sendJson<{ commitSha: string; markdownSha?: string; markdown: string }>('/posts/asset/delete', 'POST', {
       relativeId: operationRelativeId,
       repoPath: asset.repoPath,
       markdownPath: asset.markdownPath,
+      expectedAssetSha: asset.sha,
       markdown: submittedMarkdown,
       expectedSha: state.baseRevision,
     })
       .then((response) => setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-        ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
+        ? appendMarkdownEditRequest({ ...current, markdown: response.markdown, baseMarkdown: response.markdown, baseRevision: response.markdownSha ?? current.baseRevision, sourceAssets: current.sourceAssets.filter((item) => item.repoPath !== asset.repoPath), committing: false, message: t('assets.deleteCommitSuccess', { commitSha: response.commitSha }) }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: submittedMarkdown, source: 'asset-operation' })
         : current))
       .catch(async (error: unknown) => {
         if (await loadLatestPostConflict(operationRelativeId, error)) return
@@ -478,6 +486,7 @@ export function SourcePostEditorPage() {
     void sendJson<DraftRecord>('/drafts', 'POST', {
       relativeId: operationRelativeId,
       sourceRelativeId: operationRelativeId,
+      sourceRevision: state.baseRevision,
       title: extractFrontMatterTitle(submittedMarkdown),
       markdown: submittedMarkdown,
     })
@@ -524,23 +533,39 @@ export function SourcePostEditorPage() {
           : current)
         return
       }
+      if (!state.baseRevision) {
+        setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
+          ? { ...current, publishingDirectly: false, directPublishConfirmOpen: false, message: t('posts.sourceRevisionMissing') }
+          : current)
+        return
+      }
+      const assetFingerprint = await createAssetFingerprint(state.assets)
+      const operationBinding = await createPublishBinding({
+        operationKind: 'source-post', repository: `${state.publicConfig?.GITHUB_OWNER ?? ''}/${state.publicConfig?.GITHUB_REPO ?? ''}`,
+        branch: state.publicConfig?.GITHUB_BRANCH ?? '', documentId: operationRelativeId, generationId: state.baseRevision,
+        revision: 0, relativeId: operationRelativeId, sourceRevision: state.baseRevision,
+        markdown, assetFingerprint,
+      })
       const response = await sendJson<PublishPostResponse>('/posts/publish', 'POST', {
         relativeId: operationRelativeId,
         markdown,
         expectedSha: state.baseRevision,
+        assetFingerprint,
+        operationBinding,
+        operationId: `source-post-${operationBinding}`,
       })
-      deleteEditorSnapshot(sourceSnapshotScope(operationRelativeId, sessionId))
+      if (!response.cleanupPending) deleteEditorSnapshot(sourceSnapshotScope(operationRelativeId, sessionId))
       setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? appendMarkdownEditRequest({
             ...current,
             markdown: response.markdown,
             baseMarkdown: response.markdown,
-            baseRevision: response.commitSha,
-            assets: [],
-            assetObjectUrls: {},
+            baseRevision: response.markdownSha ?? response.commitSha,
+            assets: response.cleanupPending ? current.assets : [],
+            assetObjectUrls: response.cleanupPending ? current.assetObjectUrls : {},
             publishingDirectly: false,
             directPublishConfirmOpen: false,
-            message: t('posts.directPublishSuccess', { commitSha: response.commitSha }),
+            message: response.cleanupPending ? t('drafts.publishCleanupPending') : t('posts.directPublishSuccess', { commitSha: response.commitSha }),
           }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: markdown, source: 'server-response' })
         : current)
     } catch (error) {
@@ -706,8 +731,12 @@ export function SourcePostEditorPage() {
             </>}
           />
         )}
-        auxiliaryPanel={(
-          <div className={localStyles.auxiliaryPanel}>
+        auxiliaryPanel={(controls) => (
+          <ArticleAuxiliaryTabs
+            selected={controls.selectedTab}
+            onSelect={controls.onSelectTab}
+            assets={(
+              <div className={localStyles.auxiliaryPanel}>
             {assetPublicUrlDebug && renamedFrom && renamedFrom !== state.post.post.relativeId ? (
               <SourceIdDebugPanel sourceRelativeId={renamedFrom} currentRelativeId={state.post.post.relativeId} />
             ) : null}
@@ -716,6 +745,7 @@ export function SourcePostEditorPage() {
           documentKey={state.post.post.relativeId}
           relativeId={state.post.post.relativeId}
           draftId={state.post.post.relativeId}
+          assetTargetType="source-post"
           assets={state.assets}
           sourceAssets={state.sourceAssets}
           onAssetsChange={(assets) => setState((current) => (current.status === 'ready' ? { ...current, assets } : current))}
@@ -727,7 +757,30 @@ export function SourcePostEditorPage() {
           onSourceAssetRename={renameSourceAsset}
           onSourceAssetDelete={deleteSourceAsset}
         />
-          </div>
+              </div>
+            )}
+            properties={(
+              <ArticlePropertiesPanel
+                markdown={state.markdown}
+                relativeId={state.post.post.relativeId}
+                relativeIdEditable={false}
+                disabled={Boolean(state.savingDraft || state.committing || state.publishingDirectly || state.changingId || state.assetOperationsInFlight)}
+                onOpenChangeId={() => setChangeIdOpen(true)}
+                onOpenYamlSource={controls.openSourceAtFrontMatter}
+                onApply={(edits) => {
+                  if (!edits.length) return
+                  setState((current) => current.status === 'ready'
+                    ? appendMarkdownEditRequest(current, {
+                        id: createMarkdownEditRequestId(),
+                        documentKey: state.post.post.relativeId,
+                        kind: 'replace-front-matter-properties',
+                        edits,
+                      })
+                    : current)
+                }}
+              />
+            )}
+          />
         )}
         markdown={state.markdown}
         onChange={setMarkdown}
@@ -745,6 +798,12 @@ export function SourcePostEditorPage() {
           setState((current) => current.status === 'ready' ? consumeMarkdownEditRequest(current, id) : current)
         }}
         onEditRejected={(request, currentMarkdown) => {
+          if (request.kind === 'replace-front-matter-properties') {
+            setState((current) => current.status === 'ready' && current.editRequests?.some((item) => item.id === request.id)
+              ? { ...consumeMarkdownEditRequest(current, request.id), markdown: currentMarkdown, message: t('editor.structuredEditStale') }
+              : current)
+            return
+          }
           if (request.kind !== 'replace-document') return
           setState((current) => {
             if (current.status !== 'ready' || !current.editRequests?.some((item) => item.id === request.id)) return current
@@ -785,6 +844,8 @@ export function SourcePostEditorPage() {
       <DirectPublishDialog
         open={Boolean(state.directPublishConfirmOpen)}
         submitting={Boolean(state.publishingDirectly)}
+        title={state.post.post.title || state.post.post.relativeId}
+        targetPath={state.post.post.path}
         onCancel={() => setState({ ...state, directPublishConfirmOpen: false })}
         onConfirm={publishDirectly}
       />
@@ -839,21 +900,28 @@ function DraftSavedOverlay({
 function DirectPublishDialog({
   open,
   submitting,
+  title,
+  targetPath,
   onCancel,
   onConfirm,
 }: {
   open: boolean
   submitting: boolean
+  title: string
+  targetPath: string
   onCancel: () => void
   onConfirm: () => void
 }) {
+  const styles = useSourceEditorStyles()
   const { t } = useTranslation()
   return (
     <Dialog open={open} onOpenChange={(_, data) => !submitting && !data.open && onCancel()}>
-      <DialogSurface>
+      <DialogSurface className={styles.directPublishSurface}>
         <DialogBody>
           <DialogTitle>{t('posts.directPublishTitle')}</DialogTitle>
-          <DialogContent>
+          <DialogContent className={styles.directPublishContent}>
+            <Text weight="semibold">{title}</Text>
+            <Text block>{targetPath}</Text>
             <Text>{t('posts.directPublishDescription')}</Text>
           </DialogContent>
           <DialogActions>

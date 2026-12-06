@@ -81,4 +81,38 @@ describe('DraftSaveCoordinator', () => {
     await vi.advanceTimersByTimeAsync(1)
     await expect(pending).resolves.toBe('saved')
   })
+
+  it('does not let a canceled in-flight request settle or remove a replacement session entry', async () => {
+    let releaseOld!: (result: string) => void
+    const save = vi.fn((task: Task) => task.markdown === 'old'
+      ? new Promise<string>((resolve) => { releaseOld = resolve })
+      : Promise.resolve(task.markdown))
+    const coordinator = new DraftSaveCoordinator<Task, string>({ save, onError: () => true })
+    const oldWaiter = coordinator.flush({ sessionKey: 'doc', localVersion: 1, markdown: 'old' })
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+
+    coordinator.cancelSession('doc')
+    await expect(oldWaiter).rejects.toThrow('canceled')
+    const newWaiter = coordinator.flush({ sessionKey: 'doc', localVersion: 1, markdown: 'new' })
+    releaseOld('old result')
+
+    await expect(newWaiter).resolves.toBe('new')
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not recreate retries for an in-flight request canceled with all pending tasks', async () => {
+    let rejectOld!: (error: Error) => void
+    const save = vi.fn(() => new Promise<string>((_resolve, reject) => { rejectOld = reject }))
+    const onError = vi.fn(() => true)
+    const coordinator = new DraftSaveCoordinator<Task, string>({ save, onError })
+    const oldWaiter = coordinator.flush({ sessionKey: 'doc', localVersion: 1, markdown: 'old' })
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    coordinator.cancelPending()
+    await expect(oldWaiter).rejects.toThrow('canceled')
+
+    coordinator.schedule({ sessionKey: 'doc', localVersion: 2, markdown: 'new' })
+    rejectOld(new Error('late failure'))
+    await vi.waitFor(() => expect(onError).not.toHaveBeenCalled())
+    expect(save).toHaveBeenCalledTimes(1)
+  })
 })

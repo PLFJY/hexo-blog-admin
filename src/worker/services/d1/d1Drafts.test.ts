@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkerEnv } from '../../env'
-import { acquireDraftPublishLock, deleteDraft, DraftConflictError, DraftNotFoundError, getDraft, listDrafts, saveDraft } from './d1Drafts'
+import { acquireDraftPublishLock, deleteDraft, deleteDrafts, DraftConflictError, DraftNotFoundError, getDraft, listDrafts, renewDraftPublishLock, saveDraft } from './d1Drafts'
 
 const assetBlobMocks = vi.hoisted(() => ({
   deleteAssetBlob: vi.fn(async () => undefined),
@@ -95,8 +95,10 @@ const makeEnv = async (): Promise<WorkerEnv> => {
   return { BLOG_ADMIN_DB: database as unknown as D1Database }
 }
 
-const createRequest = (relativeId: string, markdown: string, expectedRevision?: number) => ({
+const createRequest = (relativeId: string, markdown: string, expectedRevision?: number, sourceRevision?: string) => ({
   relativeId,
+  sourceRelativeId: sourceRevision ? relativeId : undefined,
+  sourceRevision,
   title: '',
   markdown,
   expectedRevision,
@@ -122,6 +124,26 @@ describe('D1 draft revisions with SQLite', () => {
       code: 'DRAFT_EXISTS',
     })
     expect(await getDraft(env, created.id)).toEqual(created)
+  })
+
+  it('preserves source blob baselines and rejects writes from a deleted draft generation', async () => {
+    const env = await makeEnv()
+    const original = await saveDraft(env, createRequest('notes/source', '# Derived', undefined, 'blob-source-1'))
+    expect(original).toMatchObject({ sourceRelativeId: 'notes/source', sourceRevision: 'blob-source-1' })
+
+    const edited = await saveDraft(env, {
+      ...createRequest('notes/source', '# Edited', original.revision),
+      expectedGenerationId: original.generationId,
+    }, original.id)
+    expect(edited).toMatchObject({ generationId: original.generationId, sourceRevision: 'blob-source-1' })
+
+    await deleteDraft(env, edited.id, edited.revision, undefined, edited.generationId)
+    const recreated = await saveDraft(env, createRequest('notes/source', '# Recreated'))
+    expect(recreated.generationId).not.toBe(edited.generationId)
+    await expect(saveDraft(env, {
+      ...createRequest('notes/source', '# Stale update', edited.revision),
+      expectedGenerationId: edited.generationId,
+    }, recreated.id)).rejects.toMatchObject({ code: 'REVISION_MISMATCH' })
   })
 
   it('allows only one of two different concurrent creates for the same path', async () => {
@@ -173,6 +195,26 @@ describe('D1 draft revisions with SQLite', () => {
     await expect(saveDraft(env, createRequest('notes/deleted', '# Should stay deleted'), created.id))
       .rejects.toBeInstanceOf(DraftNotFoundError)
     expect(await getDraft(env, created.id)).toBeNull()
+  })
+
+  it('requires the expected generation when deleting drafts in a batch', async () => {
+    const env = await makeEnv()
+    const draft = await saveDraft(env, createRequest('notes/batch-generation', '# Keep'))
+    const now = '2026-01-01T00:00:00.000Z'
+    await env.BLOG_ADMIN_DB!.prepare(`INSERT INTO draft_assets
+      (id, draft_id, relative_id, r2_key, filename, content_type, size, markdown_path, final_repo_path, created_at, updated_at)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)`)
+      .bind('asset-batch', draft.id, draft.relativeId, 'asset/batch-generation', 'image.png', 'image/png', 4, 'image.png', 'source/image.png', now).run()
+
+    await expect(deleteDrafts(env, [{ id: draft.id, expectedRevision: draft.revision, expectedGenerationId: 'old-generation' }]))
+      .rejects.toMatchObject({ code: 'REVISION_MISMATCH' })
+    expect(await getDraft(env, draft.id)).toEqual(draft)
+    expect(assetBlobMocks.deleteAssetBlob).not.toHaveBeenCalled()
+
+    await expect(deleteDrafts(env, [{ id: draft.id, expectedRevision: draft.revision, expectedGenerationId: draft.generationId }]))
+      .resolves.toMatchObject({ deleted: 1 })
+    expect(await getDraft(env, draft.id)).toBeNull()
+    expect(assetBlobMocks.deleteAssetBlob).toHaveBeenCalledWith(env, 'asset/batch-generation')
   })
 
   it('keeps legacy writes compatible while incrementing the server revision', async () => {
@@ -324,15 +366,7 @@ describe('D1 draft revisions with SQLite', () => {
     await acquireDraftPublishLock(env, created.id, created.revision!, 'publish-a', started)
     await expect(acquireDraftPublishLock(env, created.id, created.revision!, 'publish-a', started))
       .rejects.toMatchObject({ code: 'DRAFT_BUSY' })
-    const resumed = await acquireDraftPublishLock(
-      env,
-      created.id,
-      created.revision!,
-      'publish-a',
-      new Date(started.getTime() + 1_000),
-      true,
-    )
-    expect(resumed.revision).toBe(created.revision)
+    await renewDraftPublishLock(env, created.id, created.revision!, 'publish-a', created.generationId, new Date(started.getTime() + 1_000))
     await expect(acquireDraftPublishLock(env, created.id, created.revision!, 'publish-b', started))
       .rejects.toMatchObject({ code: 'DRAFT_BUSY' })
     await expect(saveDraft(env, createRequest('notes/publish', '# Concurrent save', created.revision), created.id))
@@ -342,6 +376,18 @@ describe('D1 draft revisions with SQLite', () => {
     expect(recovered.revision).toBe(created.revision)
     expect(await deleteDraft(env, created.id, created.revision, 'publish-b')).toEqual({ deleted: true })
     expect(await getDraft(env, created.id)).toBeNull()
+  })
+
+  it('fences stale publish work after another operation takes an expired lease', async () => {
+    const env = await makeEnv()
+    const created = await saveDraft(env, createRequest('notes/lease-fence', '# Publish'))
+    const started = new Date('2026-01-01T00:00:00.000Z')
+    await acquireDraftPublishLock(env, created.id, created.revision!, 'publish-old', started)
+    await acquireDraftPublishLock(env, created.id, created.revision!, 'publish-new', new Date(started.getTime() + 6 * 60 * 1000))
+
+    await expect(renewDraftPublishLock(env, created.id, created.revision!, 'publish-old', created.generationId, new Date(started.getTime() + 6 * 60 * 1000)))
+      .rejects.toMatchObject({ code: 'DRAFT_BUSY' })
+    expect(await getDraft(env, created.id)).toMatchObject({ id: created.id, generationId: created.generationId })
   })
 
   it('adds revision columns to existing draft tables without dropping records', async () => {

@@ -8,7 +8,7 @@ const { githubFetchMock, githubJsonMock } = vi.hoisted(() => ({
 
 vi.mock('./githubClient', () => ({ githubFetch: githubFetchMock, githubJson: githubJsonMock }))
 
-import { createBatchCommit, GitHubFileConflictError } from './githubGitCommit'
+import { createBatchCommit, findCommitByOperationId, findFileBlobShaInCommit, GitHubFileConflictError } from './githubGitCommit'
 
 const env: WorkerEnv = {
   GITHUB_OWNER: 'owner',
@@ -64,5 +64,39 @@ describe('createBatchCommit', () => {
     const updateCall = githubFetchMock.mock.calls[1] as [WorkerEnv, string, RequestInit]
     expect(updateCall[1]).toContain('/git/refs/heads/main')
     expect(JSON.parse(String(updateCall[2].body))).toMatchObject({ sha: 'commit-2', force: false })
+  })
+
+  it('returns the created Markdown blob SHA separately from the commit SHA', async () => {
+    const result = await createBatchCommit(env, {
+      branch: 'main',
+      message: 'Publish article',
+      files: [{ path: 'source/_posts/post.md', encoding: 'utf-8', content: '# current' }],
+    })
+
+    expect(result).toEqual({
+      commitSha: 'commit-2',
+      fileShas: { 'source/_posts/post.md': 'blob-1' },
+    })
+  })
+})
+
+describe('GitHub commit recovery markers', () => {
+  it('requires complete operation and binding marker lines', async () => {
+    githubJsonMock.mockResolvedValueOnce([
+      { sha: 'substring', commit: { message: 'copied marker Hexo-Blog-Admin-Operation: op-1' } },
+      { sha: 'wrong-binding', commit: { message: 'Hexo-Blog-Admin-Operation: op-1\nHexo-Blog-Admin-Binding: other' } },
+      { sha: 'exact', commit: { message: 'Publish\n\nHexo-Blog-Admin-Operation: op-1\nHexo-Blog-Admin-Binding: bind-1' } },
+    ])
+
+    await expect(findCommitByOperationId(env, 'main', 'op-1', 'bind-1')).resolves.toBe('exact')
+  })
+
+  it('loads the Markdown blob SHA from the recovered commit object', async () => {
+    githubJsonMock.mockResolvedValueOnce({ files: [
+      { filename: 'source/_posts/a.md', sha: 'markdown-blob' },
+      { filename: 'source/_posts/b.md', sha: 'other-blob' },
+    ] })
+
+    await expect(findFileBlobShaInCommit(env, 'commit-1', 'source/_posts/a.md')).resolves.toBe('markdown-blob')
   })
 })

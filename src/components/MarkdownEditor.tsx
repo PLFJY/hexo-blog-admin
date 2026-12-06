@@ -73,11 +73,37 @@ import { serializeEditorDocument } from '../editor/document'
 import { hasMathSyntax } from '../editor/hasMathSyntax'
 import { extractImageFilesFromPasteEvent } from '../lib/clipboardImages'
 import { createMarkdownEditRequestId, type MarkdownEditRequest } from '../lib/markdownEditRequest'
+import { findMarkdownImageReferences } from '../shared/markdownAssets'
+import { readFrontMatterProperties, setFrontMatterProperty, type FrontMatterProperties, type FrontMatterPropertyKey, type FrontMatterPropertyValue } from '../shared/frontMatter'
 import { mapStructuredEditAnchor } from '../lib/structuredEditAnchor'
 import { isSafeMarkdownLinkUrl } from '../lib/markdownSanitizer'
 import { MarkdownStructureDialog, type MarkdownStructureKind, type MarkdownStructureValues } from './MarkdownStructureDialog'
 
 export type { MarkdownEditRequest } from '../lib/markdownEditRequest'
+
+function getFrontMatterPropertyValue(properties: FrontMatterProperties, key: FrontMatterPropertyKey): FrontMatterPropertyValue {
+  if (key === 'tags' || key === 'categories') return properties[key] ?? []
+  if (key === 'published') return properties.published
+  return properties[key] ?? ''
+}
+
+function sameFrontMatterValue(left: FrontMatterPropertyValue, right: FrontMatterPropertyValue) {
+  return Array.isArray(left) || Array.isArray(right)
+    ? JSON.stringify(left) === JSON.stringify(right)
+    : left === right
+}
+
+function smallestTextChange(before: string, after: string) {
+  let from = 0
+  while (from < before.length && from < after.length && before[from] === after[from]) from += 1
+  let beforeEnd = before.length
+  let afterEnd = after.length
+  while (beforeEnd > from && afterEnd > from && before[beforeEnd - 1] === after[afterEnd - 1]) {
+    beforeEnd -= 1
+    afterEnd -= 1
+  }
+  return { from, to: beforeEnd, insert: after.slice(from, afterEnd) }
+}
 
 const useStyles = makeStyles({
   shell: {
@@ -1249,7 +1275,10 @@ export function MarkdownEditor({
     if (lastAppliedEditRequestIdRef.current === editRequest.id) return undefined
     if (editRequest.documentKey !== documentKey) {
       lastAppliedEditRequestIdRef.current = editRequest.id
-      onEditConsumedRef.current?.(editRequest.id)
+      if (editRequest.kind === 'replace-front-matter-properties') {
+        if (onEditRejectedRef.current) onEditRejectedRef.current(editRequest, serializeDocument(editorView))
+        else onEditConsumedRef.current?.(editRequest.id)
+      } else onEditConsumedRef.current?.(editRequest.id)
       acknowledgeAnchoredRequest(editRequest)
       return undefined
     }
@@ -1311,6 +1340,47 @@ export function MarkdownEditor({
           selection,
           annotations: [Transaction.userEvent.of('input'), isolateHistory.of('full')],
         })
+        emitChange(editorView.state.doc.toString(), editorView)
+      }
+    } else if (editRequest.kind === 'replace-image-path') {
+      const markdown = editorView.state.doc.toString()
+      const changes = findMarkdownImageReferences(markdown)
+        .filter((reference) => reference.path === editRequest.oldPath)
+        .map((reference) => ({ from: reference.pathFrom, to: reference.pathTo, insert: editRequest.newPath }))
+      if (changes.length > 0) {
+        editorView.dispatch({ changes, annotations: Transaction.userEvent.of('input') })
+        emitChange(editorView.state.doc.toString(), editorView)
+      }
+    } else if (editRequest.kind === 'replace-front-matter-properties') {
+      const before = editorView.state.doc.toString()
+      let candidate = before
+      let rejected = false
+      for (const edit of editRequest.edits) {
+        const properties = readFrontMatterProperties(candidate)
+        const currentValue = getFrontMatterPropertyValue(properties, edit.key)
+        if (!sameFrontMatterValue(currentValue, edit.expectedValue)
+          || (edit.expectedPublishedInvalid !== undefined && properties.publishedInvalid !== edit.expectedPublishedInvalid)) {
+          rejected = true
+          break
+        }
+        const updated = setFrontMatterProperty(candidate, edit.key, edit.value)
+        if (updated === undefined) {
+          rejected = true
+          break
+        }
+        candidate = updated
+      }
+      if (rejected) {
+        if (onEditRejectedRef.current) onEditRejectedRef.current(editRequest, before)
+        else {
+          onEditConsumedRef.current?.(editRequest.id)
+          setEditRequestNotice(t('editor.structuredEditStale'))
+        }
+        return undefined
+      }
+      if (candidate !== before) {
+        const change = smallestTextChange(before, candidate)
+        editorView.dispatch({ changes: change, annotations: [Transaction.userEvent.of('input'), isolateHistory.of('full')] })
         emitChange(editorView.state.doc.toString(), editorView)
       }
     } else {

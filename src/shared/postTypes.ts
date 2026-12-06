@@ -27,6 +27,7 @@ export type PostAsset = {
   filename: string
   repoPath: string
   markdownPath: string
+  sha?: string
   size?: number
   publicUrl?: string
   postRelativeId?: string
@@ -98,14 +99,19 @@ export type PublishPostRequest = {
   relativeId: string
   markdown: string
   expectedSha?: string
+  assetFingerprint?: string
+  operationBinding?: string
+  operationId?: string
   message?: string
   branch?: string
 }
 
 export type PublishPostResponse = {
   commitSha: string
+  markdownSha?: string
   relativeId: string
   markdown: string
+  cleanupPending?: boolean
 }
 
 export type TogglePostPublishedRequest = {
@@ -115,6 +121,7 @@ export type TogglePostPublishedRequest = {
 
 export type TogglePostPublishedResponse = {
   commitSha: string
+  markdownSha?: string
   relativeId: string
   published: boolean
   markdown: string

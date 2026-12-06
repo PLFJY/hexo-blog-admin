@@ -4,14 +4,17 @@ import { buildPostAssetPaths, buildPostPaths } from '../../features/posts/postPa
 import { hasSharedAssetDir, resolveAssetLayout } from '../services/assets/assetLayout'
 import { isSharedAssetNameTaken, sharedAssetsSafeToDelete } from '../services/assets/assetUsage'
 import { ensureFrontMatterDate, extractFrontMatterTitle, setFrontMatterBoolean } from '../../shared/frontMatter'
-import { removeMarkdownImageReferences } from '../../shared/markdownAssets'
-import { deleteDraftAssetManifest, getDraftAsset, getDraftAssetManifest } from '../services/d1/d1DraftAssets'
+import { removeMarkdownImageReferences, replaceMarkdownImagePathPrefix, replaceMarkdownImagePaths } from '../../shared/markdownAssets'
+import { getDraftAsset, getDraftAssetManifest } from '../services/d1/d1DraftAssets'
 import { getGitHubFile, getGitHubFileBase64 } from '../services/github/githubContent'
-import { createBatchCommit, GitHubFileConflictError } from '../services/github/githubGitCommit'
+import { createBatchCommit, findCommitByOperationId, findFileBlobShaInCommit, GitHubFileConflictError } from '../services/github/githubGitCommit'
 import { getAdminIndex } from '../services/indexer/adminIndex'
 import { getPostAssetIndex, getPostSourceAssets } from '../services/indexer/postAssetIndex'
 import { requireConfig } from '../utils/config'
 import { assertSafeImageFilename, assertSafeRelativeId, assertSafeRepoPath } from '../utils/pathSafety'
+import { acquireSourcePostPublishLock, deleteDraft, DraftConflictError, getDraft, releaseDraftPublishLock, renewDraftPublishLock } from '../services/d1/d1Drafts'
+import { completePublishOperation, getPublishOperation, OperationIdReuseError, registerPublishOperation } from '../services/d1/d1PublishOperations'
+import { createAssetFingerprint, createPublishBinding } from '../../shared/publishBinding'
 import { json } from '../utils/response'
 
 type RenamePostAssetRequest = {
@@ -20,6 +23,7 @@ type RenamePostAssetRequest = {
   filename?: string
   markdown?: string
   expectedSha?: string
+  expectedAssetSha?: string
 }
 
 type DeletePostAssetRequest = {
@@ -28,6 +32,7 @@ type DeletePostAssetRequest = {
   markdownPath?: string
   markdown?: string
   expectedSha?: string
+  expectedAssetSha?: string
 }
 
 type RenamePostRequest = {
@@ -54,6 +59,10 @@ const arrayBufferToBase64 = (buffer: ArrayBuffer) => {
 }
 
 const unique = <T,>(items: T[]) => Array.from(new Set(items))
+const requireBlobSha = (sha: string | undefined, path: string) => {
+  if (!sha) throw new Error(`GitHub did not return a file blob SHA for ${path}`)
+  return sha
+}
 
 export async function handlePostsTree(env: WorkerEnv): Promise<Response> {
   return json(await getAdminIndex(env))
@@ -94,8 +103,6 @@ export async function handlePostAssets(env: WorkerEnv, request: Request): Promis
   return json(response)
 }
 
-const replaceAll = (value: string, from: string, to: string) => value.split(from).join(to)
-
 export async function handleRenamePostAsset(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
   const body = (await request.json()) as RenamePostAssetRequest
@@ -120,8 +127,9 @@ export async function handleRenamePostAsset(env: WorkerEnv, request: Request): P
     (filename !== asset.filename && (await isSharedAssetNameTaken(env, filename)))
   if (duplicate) return json({ error: 'CONFLICT', message: 'Asset filename already exists' }, { status: 409 })
 
-  const image = await getGitHubFileBase64(env, oldRepoPath)
-  const markdown = replaceAll(body.markdown ?? (await getGitHubFile(env, post.path).then((file) => file.content)), asset.markdownPath, paths.markdownPath)
+  const [image, postFile] = await Promise.all([getGitHubFileBase64(env, oldRepoPath), getGitHubFile(env, post.path)])
+  if (body.expectedAssetSha && body.expectedAssetSha !== image.sha) throw new GitHubFileConflictError(`GitHub file changed: ${oldRepoPath}`)
+  const markdown = replaceMarkdownImagePaths(body.markdown ?? postFile.content, asset.markdownPath, paths.markdownPath)
   const commit = await createBatchCommit(env, {
     branch: config.GITHUB_BRANCH,
     message: `Rename asset ${asset.filename} to ${filename}`,
@@ -130,11 +138,16 @@ export async function handleRenamePostAsset(env: WorkerEnv, request: Request): P
       { path: paths.finalRepoPath, encoding: 'base64', content: image.contentBase64 },
     ],
     deletions: [oldRepoPath],
-    expectedFiles: body.expectedSha ? { [post.path]: body.expectedSha } : undefined,
+    expectedFiles: {
+      [post.path]: body.expectedSha ?? requireBlobSha(postFile.sha, post.path),
+      [oldRepoPath]: body.expectedAssetSha ?? requireBlobSha(image.sha, oldRepoPath),
+      ...(paths.finalRepoPath !== oldRepoPath ? { [paths.finalRepoPath]: null } : {}),
+    },
   })
 
   return json({
     commitSha: commit.commitSha,
+    markdownSha: commit.fileShas[post.path],
     markdown,
     asset: {
       filename,
@@ -160,15 +173,22 @@ export async function handleDeletePostAsset(env: WorkerEnv, request: Request): P
   const sourceAssets = await getPostSourceAssets(env, relativeId, index)
   const asset = sourceAssets.find((item) => item.repoPath === repoPath || item.markdownPath === body.markdownPath)
   if (!asset) return json({ error: 'NOT_FOUND', message: 'Asset not found in admin-index' }, { status: 404 })
-  const markdown = removeMarkdownImageReferences(body.markdown ?? (await getGitHubFile(env, post.path).then((file) => file.content)), asset.markdownPath)
+  const [postFile, image] = await Promise.all([getGitHubFile(env, post.path), getGitHubFileBase64(env, repoPath)])
+  if (body.expectedAssetSha && body.expectedAssetSha !== image.sha) {
+    throw new GitHubFileConflictError(`GitHub file changed: ${repoPath}`)
+  }
+  const markdown = removeMarkdownImageReferences(body.markdown ?? postFile.content, asset.markdownPath)
   const commit = await createBatchCommit(env, {
     branch: config.GITHUB_BRANCH,
     message: `Delete asset ${asset.markdownPath}`,
     files: [{ path: post.path, encoding: 'utf-8', content: markdown }],
     deletions: [repoPath],
-    expectedFiles: body.expectedSha ? { [post.path]: body.expectedSha } : undefined,
+    expectedFiles: {
+      [post.path]: body.expectedSha ?? requireBlobSha(postFile.sha, post.path),
+      [repoPath]: body.expectedAssetSha ?? requireBlobSha(image.sha, repoPath),
+    },
   })
-  return json({ commitSha: commit.commitSha, markdown })
+  return json({ commitSha: commit.commitSha, markdownSha: commit.fileShas[post.path], markdown })
 }
 
 export async function handleRenamePost(env: WorkerEnv, request: Request): Promise<Response> {
@@ -179,6 +199,7 @@ export async function handleRenamePost(env: WorkerEnv, request: Request): Promis
   }
   const relativeId = assertSafeRelativeId(body.relativeId)
   const newRelativeId = assertSafeRelativeId(body.newRelativeId)
+  if (relativeId === newRelativeId) return json({ error: 'BAD_REQUEST', message: 'newRelativeId must differ from relativeId' }, { status: 400 })
   const config = requireConfig(env)
   const index = await getAdminIndex(env)
   const post = index.posts.find((item) => item.relativeId === relativeId)
@@ -187,23 +208,25 @@ export async function handleRenamePost(env: WorkerEnv, request: Request): Promis
 
   const oldPaths = buildPostPaths({ postsDir: config.POSTS_DIR, relativeId })
   const newPaths = buildPostPaths({ postsDir: config.POSTS_DIR, relativeId: newRelativeId })
-  const currentMarkdown: string = body.markdown ?? (await getGitHubFile(env, post.path || oldPaths.postPath).then((file) => file.content))
+  const sourcePath = post.path || oldPaths.postPath
+  const sourceFile = await getGitHubFile(env, sourcePath)
+  const currentMarkdown: string = body.markdown ?? sourceFile.content
   // A shared asset dir keeps images independent of the post path, so renaming a
   // post must not move or rewrite them.
   const sharedAssets = hasSharedAssetDir(env)
   const markdown = sharedAssets
     ? currentMarkdown
-    : replaceAll(currentMarkdown, `${oldPaths.postSlug}/`, `${newPaths.postSlug}/`)
-  const assetFiles = sharedAssets
-    ? []
-    : await Promise.all(
+    : replaceMarkdownImagePathPrefix(currentMarkdown, `${oldPaths.postSlug}/`, `${newPaths.postSlug}/`)
+  const sourceAssetFiles = sharedAssets ? [] : await Promise.all(
         sourceAssets.map(async (asset) => {
           const filename = assertSafeImageFilename(asset.filename)
-          const image = await getGitHubFileBase64(env, assertSafeRepoPath(env, asset.repoPath))
+          const sourceAssetPath = assertSafeRepoPath(env, asset.repoPath)
+          const image = await getGitHubFileBase64(env, sourceAssetPath)
           const paths = buildPostAssetPaths({ postsDir: config.POSTS_DIR, relativeId: newRelativeId, filename })
-          return { path: paths.finalRepoPath, encoding: 'base64' as const, content: image.contentBase64 }
+          return { file: { path: paths.finalRepoPath, encoding: 'base64' as const, content: image.contentBase64 }, sourcePath: sourceAssetPath, sourceSha: requireBlobSha(image.sha, sourceAssetPath) }
         }),
       )
+  const assetFiles = sourceAssetFiles.map((asset) => asset.file)
   const commit = await createBatchCommit(env, {
     branch: config.GITHUB_BRANCH,
     message: `Rename post ${relativeId} to ${newRelativeId}`,
@@ -214,12 +237,15 @@ export async function handleRenamePost(env: WorkerEnv, request: Request): Promis
     deletions: sharedAssets
       ? [post.path || oldPaths.postPath]
       : [post.path || oldPaths.postPath, ...sourceAssets.map((asset) => assertSafeRepoPath(env, asset.repoPath))],
-    expectedFiles: body.expectedSha
-      ? { [post.path || oldPaths.postPath]: body.expectedSha, [newPaths.postPath]: null }
-      : undefined,
+    expectedFiles: {
+      [sourcePath]: body.expectedSha ?? requireBlobSha(sourceFile.sha, sourcePath),
+      [newPaths.postPath]: null,
+      ...Object.fromEntries(sourceAssetFiles.map((asset) => [asset.sourcePath, asset.sourceSha])),
+      ...Object.fromEntries(sourceAssetFiles.map((asset) => [asset.file.path, null])),
+    },
   })
 
-  return json({ commitSha: commit.commitSha, relativeId: newRelativeId, markdown })
+  return json({ commitSha: commit.commitSha, markdownSha: commit.fileShas[newPaths.postPath], relativeId: newRelativeId, markdown })
 }
 
 export async function handleDeletePost(env: WorkerEnv, request: Request): Promise<Response> {
@@ -236,13 +262,22 @@ export async function handleDeletePost(env: WorkerEnv, request: Request): Promis
   // Shared dirs allow one image to be used by several posts: only delete what
   // nothing else references.
   const deletable = await sharedAssetsSafeToDelete(env, index, sourceAssets, [relativeId])
-  const deletions = [post.path || paths.postPath, ...deletable.map((asset) => assertSafeRepoPath(env, asset.repoPath))]
+  const postPath = post.path || paths.postPath
+  const currentPost = await getGitHubFile(env, postPath)
+  const deletions = [postPath, ...deletable.map((asset) => assertSafeRepoPath(env, asset.repoPath))]
   const commit = await createBatchCommit(env, {
     branch: config.GITHUB_BRANCH,
     message: `Delete post ${relativeId}`,
     files: [],
     deletions,
-    expectedFiles: body.expectedSha ? { [post.path || paths.postPath]: body.expectedSha } : undefined,
+    expectedFiles: {
+      [postPath]: body.expectedSha ?? requireBlobSha(currentPost.sha, postPath),
+      ...Object.fromEntries(await Promise.all(deletable.map(async (asset) => {
+        const path = assertSafeRepoPath(env, asset.repoPath)
+        const image = await getGitHubFileBase64(env, path)
+        return [path, requireBlobSha(image.sha, path)] as const
+      }))),
+    },
   })
   return json({ commitSha: commit.commitSha, relativeId })
 }
@@ -284,28 +319,41 @@ export async function handleBatchPosts(env: WorkerEnv, request: Request): Promis
         return [post.path || paths.postPath, ...deletableAssets[position].map((asset) => assertSafeRepoPath(env, asset.repoPath))]
       }).flat(),
     )
+    const expectedPosts = Object.fromEntries(await Promise.all(resolvedPosts.map(async (post) => {
+      const path = post.path || buildPostPaths({ postsDir: config.POSTS_DIR, relativeId: post.relativeId }).postPath
+      const current = await getGitHubFile(env, path)
+      return [path, requireBlobSha(current.sha, path)] as const
+    })))
+    const deletablePaths = unique(deletableAssets.flat().map((asset) => assertSafeRepoPath(env, asset.repoPath)))
+    const expectedAssets = Object.fromEntries(await Promise.all(deletablePaths.map(async (path) => {
+      const image = await getGitHubFileBase64(env, path)
+      return [path, requireBlobSha(image.sha, path)] as const
+    })))
     const commit = await createBatchCommit(env, {
       branch: config.GITHUB_BRANCH,
       message: `Delete ${resolvedPosts.length} posts`,
       files: [],
       deletions,
+      expectedFiles: { ...expectedPosts, ...expectedAssets },
     })
     const response: BatchPostsResponse = { commitSha: commit.commitSha, relativeIds, action: body.action }
     return json(response)
   }
 
-  const files = await Promise.all(
+  const filesWithCurrent = await Promise.all(
     resolvedPosts.map(async (post) => {
       const fallbackPath = buildPostPaths({ postsDir: config.POSTS_DIR, relativeId: post.relativeId }).postPath
       const path = post.path || fallbackPath
-      const currentMarkdown = await getGitHubFile(env, path).then((file) => file.content)
-      return { path, encoding: 'utf-8' as const, content: setFrontMatterBoolean(currentMarkdown, 'published', body.published!) }
+      const current = await getGitHubFile(env, path)
+      return { path, sha: requireBlobSha(current.sha, path), encoding: 'utf-8' as const, content: setFrontMatterBoolean(current.content, 'published', body.published!) }
     }),
   )
+  const files = filesWithCurrent.map(({ path, encoding, content }) => ({ path, encoding, content }))
   const commit = await createBatchCommit(env, {
     branch: config.GITHUB_BRANCH,
     message: `${body.published ? 'Publish' : 'Unpublish'} ${resolvedPosts.length} posts`,
     files,
+    expectedFiles: Object.fromEntries(filesWithCurrent.map(({ path, sha }) => [path, sha])),
   })
   const response: BatchPostsResponse = { commitSha: commit.commitSha, relativeIds, action: body.action, published: body.published }
   return json(response)
@@ -317,6 +365,9 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
   if (!body.relativeId || typeof body.markdown !== 'string') {
     return json({ error: 'BAD_REQUEST', message: 'relativeId and markdown are required' }, { status: 400 })
   }
+  if (!body.operationId || !body.assetFingerprint || !body.operationBinding || !body.expectedSha) {
+    return json({ error: 'BAD_REQUEST', message: 'operationId, assetFingerprint, operationBinding, and expectedSha are required' }, { status: 400 })
+  }
   const relativeId = assertSafeRelativeId(body.relativeId)
   const config = requireConfig(env)
   const index = await getAdminIndex(env)
@@ -324,44 +375,157 @@ export async function handlePublishPost(env: WorkerEnv, request: Request): Promi
   if (!post) return json({ error: 'NOT_FOUND', message: 'Post not found' }, { status: 404 })
 
   const postPath = post.path || buildPostPaths({ postsDir: config.POSTS_DIR, relativeId }).postPath
-  const markdown = ensureFrontMatterDate(body.markdown)
-  const draftManifest = await getDraftAssetManifest(env, relativeId, relativeId)
-  const draftAssetFiles = (await Promise.all(
-    draftManifest.assets.map(async (asset) => {
-      const object = await getDraftAsset(env, asset.key)
-      if (!object) return undefined
-      return {
-        path: asset.finalRepoPath,
-        encoding: 'base64' as const,
-        content: arrayBufferToBase64(await object.arrayBuffer()),
-      }
-    }),
-  )).filter((file): file is { path: string; encoding: 'base64'; content: string } => Boolean(file))
+  const submittedMarkdown = body.markdown
+  const markdown = ensureFrontMatterDate(submittedMarkdown)
+  const branch = body.branch || config.GITHUB_BRANCH
+  const generationId = body.expectedSha
+  const operationBinding = await createPublishBinding({
+    operationKind: 'source-post', repository: `${env.GITHUB_OWNER ?? ''}/${env.GITHUB_REPO ?? ''}`,
+    branch, documentId: relativeId, generationId, revision: 0,
+    relativeId, markdown: submittedMarkdown, sourceRevision: body.expectedSha, assetFingerprint: body.assetFingerprint,
+  })
+  if (body.operationBinding !== operationBinding) return json({ error: 'CONFLICT', code: 'PUBLISH_VERSION_MISMATCH', message: 'The source post changed after publish confirmation' }, { status: 409 })
+  const operationId = body.operationId
+  const knownOperation = await getPublishOperation(env, operationId)
+  if (knownOperation && (knownOperation.operationKind !== 'source-post' || knownOperation.documentId !== relativeId
+    || knownOperation.generationId !== generationId || knownOperation.expectedRevision !== 0
+    || knownOperation.relativeId !== relativeId || knownOperation.assetFingerprint !== body.assetFingerprint
+    || knownOperation.binding !== operationBinding)) {
+    return json({ error: 'CONFLICT', code: 'OPERATION_ID_REUSED', message: 'This publish operation ID belongs to a different source version' }, { status: 409 })
+  }
 
-  let commit: { commitSha: string }
+  const recoverCommit = async (): Promise<string | undefined> => knownOperation?.commitSha
+    ?? (knownOperation ? await findCommitByOperationId(env, branch, operationId, operationBinding) : undefined)
+  const priorCommit = await recoverCommit()
+  if (priorCommit) {
+    const priorMarkdownSha = knownOperation?.markdownSha ?? await findFileBlobShaInCommit(env, priorCommit, postPath)
+    if (knownOperation?.status !== 'committed' || (!knownOperation.markdownSha && priorMarkdownSha)) await completePublishOperation(env, operationId, operationBinding, priorCommit, priorMarkdownSha)
+    let cleanupPending = false
+    const current = await getDraft(env, relativeId)
+    if (current) {
+      try {
+        try {
+          await renewDraftPublishLock(env, relativeId, current.revision, operationId, current.generationId)
+        } catch {
+          await acquireSourcePostPublishLock(env, relativeId, operationId)
+        }
+        const manifest = await getDraftAssetManifest(env, relativeId, relativeId)
+        if (await createAssetFingerprint(manifest.assets) !== body.assetFingerprint) {
+          await releaseDraftPublishLock(env, relativeId, current.revision, operationId)
+          return json({ error: 'CONFLICT', code: 'ASSET_REVISION_MISMATCH', message: 'Newer staged images were retained after publishing' }, { status: 409 })
+        }
+        cleanupPending = !(await deleteDraft(env, relativeId, current.revision, operationId, current.generationId)).deleted
+      } catch {
+        cleanupPending = true
+      }
+    }
+    const response: PublishPostResponse = { commitSha: priorCommit, markdownSha: priorMarkdownSha, relativeId, markdown, cleanupPending }
+    return json(response)
+  }
+
+  let lockedDraft: Awaited<ReturnType<typeof acquireSourcePostPublishLock>>
   try {
-    commit = await createBatchCommit(env, {
-      branch: body.branch || config.GITHUB_BRANCH,
+    lockedDraft = await acquireSourcePostPublishLock(env, relativeId, operationId)
+  } catch (error) {
+    if (error instanceof DraftConflictError) return json({ error: 'CONFLICT', code: error.code, message: error.message, latestDraft: error.latestDraft }, { status: 409 })
+    throw error
+  }
+  let commitSha: string | undefined
+  let commitFileSha: string | undefined
+  let commitStarted = false
+  try {
+    const currentFile = await getGitHubFile(env, postPath)
+    if (currentFile.sha !== body.expectedSha) throw new GitHubFileConflictError(`GitHub file changed: ${postPath}`)
+    const draftManifest = await getDraftAssetManifest(env, relativeId, relativeId)
+    const assetFingerprint = await createAssetFingerprint(draftManifest.assets)
+    if (assetFingerprint !== body.assetFingerprint) {
+      await releaseDraftPublishLock(env, relativeId, lockedDraft.revision, operationId)
+      return json({ error: 'CONFLICT', code: 'ASSET_REVISION_MISMATCH', message: 'Staged images changed before publishing' }, { status: 409 })
+    }
+    await registerPublishOperation(env, {
+      operationId, operationKind: 'source-post', documentId: relativeId, generationId,
+      expectedRevision: 0, relativeId, assetFingerprint, binding: operationBinding,
+    })
+    const acceptedCommit = await findCommitByOperationId(env, branch, operationId, operationBinding)
+    if (acceptedCommit) {
+      commitSha = acceptedCommit
+      commitFileSha = await findFileBlobShaInCommit(env, acceptedCommit, postPath)
+    } else {
+      const draftAssetFiles = await Promise.all(draftManifest.assets.map(async (asset) => {
+        const object = await getDraftAsset(env, asset.key)
+        if (!object) throw new Error(`DRAFT_ASSET_MISSING:${asset.filename}`)
+        return { path: assertSafeRepoPath(env, asset.finalRepoPath), encoding: 'base64' as const, content: arrayBufferToBase64(await object.arrayBuffer()) }
+      }))
+      commitStarted = true
+      const commit = await createBatchCommit(env, {
+      branch,
+      operationId,
+      operationBinding,
       message: body.message || `Publish ${extractFrontMatterTitle(markdown) || relativeId}`,
       files: [
         { path: postPath, encoding: 'utf-8', content: markdown },
         ...draftAssetFiles,
       ],
       deletions: [],
-      expectedFiles: body.expectedSha ? { [postPath]: body.expectedSha } : undefined,
-    })
+      expectedFiles: {
+        [postPath]: body.expectedSha,
+        ...Object.fromEntries(draftAssetFiles.map((asset) => [asset.path, null])),
+      },
+      beforeRefUpdate: async () => {
+        await renewDraftPublishLock(env, relativeId, lockedDraft.revision, operationId, lockedDraft.generationId)
+        const latestManifest = await getDraftAssetManifest(env, relativeId, relativeId)
+        if (await createAssetFingerprint(latestManifest.assets) !== assetFingerprint) {
+          throw new DraftConflictError('DRAFT_BUSY', 'Staged images changed before the GitHub commit could be applied', lockedDraft)
+        }
+      },
+      })
+      commitSha = commit.commitSha
+      commitFileSha = commit.fileShas[postPath]
+    }
+    if (commitSha) await completePublishOperation(env, operationId, operationBinding, commitSha, commitFileSha)
   } catch (error) {
+    if (commitStarted) {
+      const recovered = await findCommitByOperationId(env, branch, operationId, operationBinding).catch(() => undefined)
+      if (recovered) {
+        commitSha = recovered
+        commitFileSha = await findFileBlobShaInCommit(env, recovered, postPath)
+        await completePublishOperation(env, operationId, operationBinding, recovered, commitFileSha)
+      }
+    }
+    if (!commitSha) await releaseDraftPublishLock(env, relativeId, lockedDraft.revision, operationId)
+    if (commitSha) {
+      const cleanupPending = await cleanupSourcePublish(env, relativeId, lockedDraft, operationId, body.assetFingerprint)
+      const response: PublishPostResponse = { commitSha, markdownSha: commitFileSha ?? commitSha, relativeId, markdown, cleanupPending }
+      return json(response)
+    }
     if (error instanceof GitHubFileConflictError) return json({ error: 'CONFLICT', code: 'GITHUB_FILE_CHANGED', message: error.message }, { status: 409 })
+    if (error instanceof DraftConflictError) return json({ error: 'CONFLICT', code: error.code, message: error.message }, { status: 409 })
+    if (error instanceof OperationIdReuseError) return json({ error: 'CONFLICT', code: 'OPERATION_ID_REUSED', message: error.message }, { status: 409 })
+    if (error instanceof Error && error.message.startsWith('DRAFT_ASSET_MISSING:')) {
+      return json({ error: 'ASSET_MISSING', message: error.message.slice('DRAFT_ASSET_MISSING:'.length) }, { status: 409 })
+    }
     throw error
   }
-  await deleteDraftAssetManifest(env, relativeId)
-
+  const cleanupPending = await cleanupSourcePublish(env, relativeId, lockedDraft, operationId, body.assetFingerprint)
   const response: PublishPostResponse = {
-    commitSha: commit.commitSha,
+    commitSha: commitSha!,
+    markdownSha: commitFileSha ?? commitSha,
     relativeId,
     markdown,
+    cleanupPending,
   }
   return json(response)
+}
+
+async function cleanupSourcePublish(env: WorkerEnv, relativeId: string, draft: Awaited<ReturnType<typeof acquireSourcePostPublishLock>>, operationId: string, assetFingerprint: string): Promise<boolean> {
+  try {
+    const latest = await getDraftAssetManifest(env, relativeId, relativeId)
+    if (await createAssetFingerprint(latest.assets) !== assetFingerprint) return true
+    const cleanup = await deleteDraft(env, relativeId, draft.revision, operationId, draft.generationId)
+    return !cleanup.deleted
+  } catch {
+    return true
+  }
 }
 
 export async function handleTogglePostPublished(env: WorkerEnv, request: Request): Promise<Response> {
@@ -390,6 +554,7 @@ export async function handleTogglePostPublished(env: WorkerEnv, request: Request
 
   const response: TogglePostPublishedResponse = {
     commitSha: commit.commitSha,
+    markdownSha: commit.fileShas[path],
     relativeId,
     published: body.published,
     markdown,
