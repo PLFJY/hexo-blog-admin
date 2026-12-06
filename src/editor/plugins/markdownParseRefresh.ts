@@ -8,6 +8,8 @@ export const refreshMarkdownBlockDecorations = StateEffect.define<void>()
 export function markdownParseRefreshExtension(): Extension {
   return ViewPlugin.fromClass(class {
     private timer: number | undefined
+    private refreshPending = false
+    private destroyed = false
     private parseAttempts = 0
     private parsedDocument: object | undefined
     private parsedTo = 0
@@ -31,6 +33,7 @@ export function markdownParseRefreshExtension(): Extension {
     }
 
     destroy() {
+      this.destroyed = true
       if (this.timer !== undefined) window.clearTimeout(this.timer)
     }
 
@@ -53,9 +56,15 @@ export function markdownParseRefreshExtension(): Extension {
     }
 
     private refreshDecorations() {
-      this.view.dispatch({
-        effects: refreshMarkdownBlockDecorations.of(undefined),
-        annotations: Transaction.addToHistory.of(false),
+      if (this.refreshPending) return
+      this.refreshPending = true
+      queueMicrotask(() => {
+        this.refreshPending = false
+        if (this.destroyed) return
+        this.view.dispatch({
+          effects: refreshMarkdownBlockDecorations.of(undefined),
+          annotations: Transaction.addToHistory.of(false),
+        })
       })
     }
   })
