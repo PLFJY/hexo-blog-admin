@@ -69,7 +69,11 @@ const useStyles = makeStyles({
     overflow: 'hidden',
     padding: 0,
     paddingBottom: 0,
-    '@media (max-width: 720px)': { paddingBottom: 0 },
+    '@media (max-width: 720px)': {
+      flex: 1,
+      height: 0,
+      paddingBottom: 0,
+    },
   },
   workspacePageContainer: {
     display: 'flex',
