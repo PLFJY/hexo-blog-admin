@@ -5,7 +5,7 @@ import type { BlockParser, MarkdownConfig } from '@lezer/markdown'
 import { MermaidPlugin } from 'draftly/plugins/mermaid'
 import { resolveWidgetRange } from 'draftly/lib'
 import { validateAndRenderMermaid, type MermaidTheme } from '../../lib/mermaidService'
-import { observeWidgetSize } from './widgetMeasure'
+import { containBlockWidget, observeWidgetSize } from './widgetMeasure'
 import { refreshMarkdownBlockDecorations } from './markdownParseRefresh'
 
 const fenceOpening = /^ {0,3}(`{3,}|~{3,})[ \t]*mermaid(?:[ \t].*)?$/i
@@ -90,7 +90,8 @@ class MermaidWidget extends WidgetType {
     element.setAttribute('role', 'img')
     element.setAttribute('aria-label', this.labels.diagramLabel)
     element.textContent = this.labels.renderingLabel
-    const measureCleanup = observeWidgetSize(view, element)
+    const dom = containBlockWidget(element)
+    const measureCleanup = observeWidgetSize(view, dom)
     void validateAndRenderMermaid(this.source, this.theme).then((result) => {
       if (!element.isConnected) return
       if (result.failure) {
@@ -110,11 +111,11 @@ class MermaidWidget extends WidgetType {
       view.focus()
     }
     element.addEventListener('click', onClick)
-    mermaidWidgetCleanups.set(element, () => {
+    mermaidWidgetCleanups.set(dom, () => {
       measureCleanup()
       element.removeEventListener('click', onClick)
     })
-    return element
+    return dom
   }
 
   override ignoreEvent(event: Event) {

@@ -6,7 +6,7 @@ import type { BlockParser, MarkdownConfig } from '@lezer/markdown'
 import { resolveWidgetRange } from 'draftly/lib'
 import { sanitizeMarkdownHtml } from '../../lib/markdownSanitizer'
 import type { ResolvedMarkdownResourceUrl } from '../../lib/markdownResource'
-import { observeWidgetSize, requestWidgetMeasure } from './widgetMeasure'
+import { containBlockWidget, observeWidgetSize, requestWidgetMeasure } from './widgetMeasure'
 import { refreshMarkdownBlockDecorations } from './markdownParseRefresh'
 
 const opening = /^\{%\s*notel\s+([a-z][a-z0-9-]{0,31})\s+([a-z][a-z0-9-]{0,63})\s+(.+?)\s*%\}$/i
@@ -99,8 +99,9 @@ class HexoNotelWidget extends WidgetType {
       view.focus()
     }
     aside.addEventListener('click', onClick)
-    const measureCleanup = observeWidgetSize(view, aside)
-    notelWidgetCleanups.set(aside, () => {
+    const dom = containBlockWidget(aside)
+    const measureCleanup = observeWidgetSize(view, dom)
+    notelWidgetCleanups.set(dom, () => {
       aside.removeEventListener('click', onClick)
       measureCleanup()
     })
@@ -120,7 +121,7 @@ class HexoNotelWidget extends WidgetType {
       console.error('Unable to render Hexo note body', error)
       requestWidgetMeasure(view)
     })
-    return aside
+    return dom
   }
 
   override destroy(element: HTMLElement) {

@@ -1,0 +1,120 @@
+diff --git a/dist/chunk-JFXG4DDN.cjs b/dist/chunk-JFXG4DDN.cjs
+index d282cd1b2f17ad00f7d710fb6b6ed17d36bc082c..66cba5413163a790206aab084cc2dd9f70d8e9cb 100644
+--- a/dist/chunk-JFXG4DDN.cjs
++++ b/dist/chunk-JFXG4DDN.cjs
+@@ -36,16 +36,17 @@ function createVisibleIterator(view, ranges) {
+       tree.iterate({ from: first.from, to: first.to, enter: spec.enter, leave });
+       return;
+     }
+-    const seen = /* @__PURE__ */ new Set();
++    const seen = /* @__PURE__ */ new Map();
+     for (const { from, to } of ranges) {
+       tree.iterate({
+         from,
+         to,
+         enter: (node) => {
+           const key = `${node.from}:${node.to}:${node.name}`;
+-          if (seen.has(key)) return false;
+-          seen.add(key);
+-          return spec.enter(node);
++          if (seen.has(key)) return seen.get(key);
++          const descend = spec.enter(node);
++          seen.set(key, descend);
++          return descend;
+         },
+         leave
+       });
+@@ -123,7 +124,7 @@ var draftlyViewPluginClass = class {
+     for (const plugin of this.plugins) {
+       plugin.onViewUpdate(update);
+     }
+-    if (update.docChanged || update.selectionSet || update.viewportChanged) {
++    if (update.docChanged || update.selectionSet || update.viewportChanged || language.syntaxTree(update.startState) !== language.syntaxTree(update.state)) {
+       this.decorations = buildDecorations(update.view, this.plugins);
+       if (this.onNodesChange) {
+         this.onNodesChange(this.buildNodes(update.view));
+diff --git a/dist/chunk-RQQ623KL.js b/dist/chunk-RQQ623KL.js
+index ada764395a79aa33a84715e60e12702502777022..cb5882b94f8b009eec60e11f19a4a4e077a4afcf 100644
+--- a/dist/chunk-RQQ623KL.js
++++ b/dist/chunk-RQQ623KL.js
+@@ -34,16 +34,17 @@ function createVisibleIterator(view, ranges) {
+       tree.iterate({ from: first.from, to: first.to, enter: spec.enter, leave });
+       return;
+     }
+-    const seen = /* @__PURE__ */ new Set();
++    const seen = /* @__PURE__ */ new Map();
+     for (const { from, to } of ranges) {
+       tree.iterate({
+         from,
+         to,
+         enter: (node) => {
+           const key = `${node.from}:${node.to}:${node.name}`;
+-          if (seen.has(key)) return false;
+-          seen.add(key);
+-          return spec.enter(node);
++          if (seen.has(key)) return seen.get(key);
++          const descend = spec.enter(node);
++          seen.set(key, descend);
++          return descend;
+         },
+         leave
+       });
+@@ -121,7 +122,7 @@ var draftlyViewPluginClass = class {
+     for (const plugin of this.plugins) {
+       plugin.onViewUpdate(update);
+     }
+-    if (update.docChanged || update.selectionSet || update.viewportChanged) {
++    if (update.docChanged || update.selectionSet || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
+       this.decorations = buildDecorations(update.view, this.plugins);
+       if (this.onNodesChange) {
+         this.onNodesChange(this.buildNodes(update.view));
+diff --git a/src/editor/view-plugin.ts b/src/editor/view-plugin.ts
+index 587d3eae36bf7817c196c0358cb389a8339f23a9..b5583be9c229bf55ba77869eb670fc5831f71668 100644
+--- a/src/editor/view-plugin.ts
++++ b/src/editor/view-plugin.ts
+@@ -64,10 +64,9 @@ function resolveVisibleRanges(view: EditorView): readonly { readonly from: numbe
+  * still entered and decorated in full.
+  *
+  * When the viewport is split into several ranges, a node spanning the gap would be
+- * entered once per range and its decorations pushed twice. The `seen` set collapses
+- * that; returning `false` on a repeat also skips the subtree, whose nodes were seen for
+- * the same reason. The set is only allocated when there is more than one range, which is
+- * the uncommon case.
++ * entered once per range and its decorations pushed twice. Cache the callback's
++ * traversal decision, not an unconditional `false`: a shared ancestor (including
++ * Document) can have unseen children in a later visible range.
+  *
+  * @param view - The EditorView instance
+  * @param ranges - Ranges from {@link resolveVisibleRanges}
+@@ -90,16 +89,17 @@ function createVisibleIterator(
+       return;
+     }
+ 
+-    const seen = new Set<string>();
++    const seen = new Map<string, boolean | void>();
+     for (const { from, to } of ranges) {
+       tree.iterate({
+         from,
+         to,
+         enter: (node) => {
+           const key = `${node.from}:${node.to}:${node.name}`;
+-          if (seen.has(key)) return false;
+-          seen.add(key);
+-          return spec.enter(node);
++          if (seen.has(key)) return seen.get(key);
++          const descend = spec.enter(node);
++          seen.set(key, descend);
++          return descend;
+         },
+         leave,
+       });
+@@ -242,7 +242,8 @@ class draftlyViewPluginClass {
+     // - Document changes
+     // - Selection changes (to show/hide syntax markers)
+     // - Viewport changes
+-    if (update.docChanged || update.selectionSet || update.viewportChanged) {
++    // - Background parsing advances without a document or selection change
++    if (update.docChanged || update.selectionSet || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
+       this.decorations = buildDecorations(update.view, this.plugins);
+ 
+       // Call onNodesChange callback

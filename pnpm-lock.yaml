@@ -181,6 +181,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  draftly@3.0.1: 4e894208a28550c502685ecef064e84fda3fa739fc6be79300fec3f7d1639df9
+
 importers:
 
   .:
@@ -223,7 +226,7 @@ importers:
         version: 3.5.1
       draftly:
         specifier: 3.0.1
-        version: 3.0.1(@codemirror/commands@6.11.2)(@codemirror/lang-markdown@6.5.3)(@codemirror/language-data@6.5.2)(@codemirror/language@6.13.1)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2)(katex@0.16.47)
+        version: 3.0.1(patch_hash=4e894208a28550c502685ecef064e84fda3fa739fc6be79300fec3f7d1639df9)(@codemirror/commands@6.11.2)(@codemirror/lang-markdown@6.5.3)(@codemirror/language-data@6.5.2)(@codemirror/language@6.13.1)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2)(katex@0.16.47)
       i18next:
         specifier: ^26.7.2
         version: 26.7.2(typescript@6.0.3)
@@ -6233,7 +6236,7 @@ snapshots:
 
   dotenv@16.3.1: {}
 
-  draftly@3.0.1(@codemirror/commands@6.11.2)(@codemirror/lang-markdown@6.5.3)(@codemirror/language-data@6.5.2)(@codemirror/language@6.13.1)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2)(katex@0.16.47):
+  draftly@3.0.1(patch_hash=4e894208a28550c502685ecef064e84fda3fa739fc6be79300fec3f7d1639df9)(@codemirror/commands@6.11.2)(@codemirror/lang-markdown@6.5.3)(@codemirror/language-data@6.5.2)(@codemirror/language@6.13.1)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2)(katex@0.16.47):
     dependencies:
       '@codemirror/commands': 6.11.2
       '@codemirror/lang-markdown': 6.5.3

@@ -7,10 +7,12 @@ import { DecorationPlugin } from 'draftly/editor'
 import { resolveWidgetRange } from 'draftly/lib'
 import { isMap, parseDocument } from 'yaml'
 import { refreshMarkdownBlockDecorations } from './markdownParseRefresh'
+import { containBlockWidget, observeWidgetSize } from './widgetMeasure'
 
 type Summary = { title: string; date: string; updated: string; tags: string[]; categories: string[]; published?: boolean }
 type FrontMatterLabels = { frontMatter: string; date: string; updated: string; tags: string; categories: string; published: string; unpublished: string }
 type FrontMatterField = { decorations: DecorationSet; ranges: { from: number; to: number }[] }
+const frontMatterWidgetCleanups = new WeakMap<HTMLElement, () => void>()
 
 const defaultLabels: FrontMatterLabels = {
   frontMatter: 'YAML front matter',
@@ -139,14 +141,26 @@ class FrontMatterWidget extends WidgetType {
       published.textContent = this.summary.published ? this.labels.published : this.labels.unpublished
       panel.appendChild(published)
     }
-    panel.addEventListener('click', (event) => {
+    const onClick = (event: MouseEvent) => {
       event.preventDefault()
       event.stopPropagation()
       const range = resolveWidgetRange(view, panel, ['HexoFrontMatter']) ?? { from: this.from, to: this.to }
       view.dispatch({ selection: { anchor: range.from, head: range.to }, scrollIntoView: true })
       view.focus()
+    }
+    panel.addEventListener('click', onClick)
+    const dom = containBlockWidget(panel)
+    const cleanupMeasure = observeWidgetSize(view, dom)
+    frontMatterWidgetCleanups.set(dom, () => {
+      panel.removeEventListener('click', onClick)
+      cleanupMeasure()
     })
-    return panel
+    return dom
+  }
+
+  override destroy(dom: HTMLElement) {
+    frontMatterWidgetCleanups.get(dom)?.()
+    frontMatterWidgetCleanups.delete(dom)
   }
 
   override ignoreEvent(event: Event) {

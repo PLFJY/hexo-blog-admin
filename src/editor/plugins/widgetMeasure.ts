@@ -3,6 +3,18 @@ import type { EditorView } from '@codemirror/view'
 type ViewMeasureState = { frame: number | undefined; observers: number }
 const viewMeasureStates = new WeakMap<EditorView, ViewMeasureState>()
 
+/**
+ * CM measures a block widget's border box, not its outer margins. Keep the
+ * existing visual spacing inside a formatting context so it is measured too.
+ */
+export function containBlockWidget(element: HTMLElement) {
+  const frame = document.createElement('div')
+  frame.className = 'cm-hexo-block-widget'
+  frame.style.display = 'flow-root'
+  frame.appendChild(element)
+  return frame
+}
+
 function getViewMeasureState(view: EditorView) {
   let state = viewMeasureStates.get(view)
   if (!state) {

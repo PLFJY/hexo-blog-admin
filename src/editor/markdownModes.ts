@@ -21,7 +21,7 @@ import { sanitizeMarkdownHtml } from '../lib/markdownSanitizer'
 import { HexoNotelPlugin } from './plugins/hexoNotel'
 import { FrontMatterPlugin } from './plugins/frontMatter'
 import { htmlBlockDecorationField, InlineHTMLPlugin } from './plugins/htmlBlocks'
-import { observeWidgetSize } from './plugins/widgetMeasure'
+import { containBlockWidget, observeWidgetSize } from './plugins/widgetMeasure'
 import { markdownParseRefreshExtension } from './plugins/markdownParseRefresh'
 import { refreshMarkdownBlockDecorations } from './plugins/markdownParseRefresh'
 import { StableTablePlugin } from './plugins/stableTable'
@@ -269,12 +269,14 @@ class ResourceImageWidget extends WidgetType {
       badge.textContent = this.publicAssetLabel
       figure.appendChild(badge)
     }
-    const cleanupMeasure = observeWidgetSize(view, figure)
-    resourceImageCleanups.set(figure, () => {
+    const dom = this.standalone ? containBlockWidget(figure) : figure
+    const cleanupMeasure = observeWidgetSize(view, dom)
+    resourceImageCleanups.set(dom, () => {
       figure.removeEventListener('click', onClick)
+      image.onerror = null
       cleanupMeasure()
     })
-    return figure
+    return dom
   }
 
   override destroy(dom: HTMLElement) {
