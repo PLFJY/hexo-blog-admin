@@ -39,6 +39,7 @@ const useStyles = makeStyles({
   },
   overlayDrawer: {
     height: '100dvh',
+    width: 'min(280px, max(220px, 65vw), 85vw)',
   },
   header: {
     padding: `${tokens.spacingVerticalL} ${tokens.spacingHorizontalL}`,

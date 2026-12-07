@@ -19,7 +19,7 @@ const INLINE_DRAWER_WIDTH = 320;
 
 // Avoid transformed ancestors of native text inputs: iOS Safari can paint selection handles behind them.
 const OverlaySurfaceFade = createPresenceComponent({
-  enter: { keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: motionTokens.durationSlow, easing: motionTokens.curveDecelerateMid },
+  enter: { keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: motionTokens.durationSlow, easing: motionTokens.curveDecelerateMid, fill: 'none' },
   exit: { keyframes: [{ opacity: 1 }, { opacity: 0 }], duration: motionTokens.durationFast, easing: motionTokens.curveAccelerateMid },
 });
 

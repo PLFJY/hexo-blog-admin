@@ -30,7 +30,7 @@ const useStyles = makeStyles({
   tagGroup: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalXS, minWidth: 0, maxWidth: '100%', width: '100%', '& > *': { minWidth: 0, maxWidth: '100%' } },
   tag: { minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' },
   controlButton: { flexShrink: 0, whiteSpace: 'nowrap' },
-  titleInput: { minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', resize: 'vertical', overflow: 'hidden' },
+  titleInput: { minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', resize: 'vertical' },
   actionRow: { position: 'sticky', top: 0, zIndex: 1, paddingBlock: tokens.spacingVerticalS, backgroundColor: tokens.colorNeutralBackground1, display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS, justifyContent: 'flex-end' },
   note: { color: tokens.colorNeutralForeground3 },
 })

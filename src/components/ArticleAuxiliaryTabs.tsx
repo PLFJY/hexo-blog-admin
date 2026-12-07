@@ -44,7 +44,7 @@ export function ArticleAuxiliaryTabs({
         <PanelEntrance replayKey={selected === 'assets' ? 'assets' : 'inactive'}><div className={styles.panelContent}>{assets}</div></PanelEntrance>
       </div>
       <div className={styles.panel} role="tabpanel" id="article-properties-panel" aria-labelledby="article-properties-tab" aria-hidden={selected !== 'properties' || undefined} inert={selected !== 'properties' || undefined} hidden={selected !== 'properties'}>
-        <PanelEntrance replayKey={selected === 'properties' ? 'properties' : 'inactive'}><div className={styles.panelContent}>{properties}</div></PanelEntrance>
+        <div className={styles.panelContent}>{properties}</div>
       </div>
     </div>
   )
