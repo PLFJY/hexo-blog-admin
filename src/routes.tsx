@@ -1,4 +1,5 @@
 import { createBrowserRouter, Navigate } from 'react-router'
+import { PageTransitionOutlet } from './app/PageTransitionOutlet'
 import { AppShell } from './app/AppShell'
 import { AuthGate } from './app/AuthGate'
 import { SetupGate } from './app/SetupGate'
@@ -34,7 +35,7 @@ export const router = createBrowserRouter([
         children: [
           {
             element: <AuthGate />,
-            children: [
+            children: [{ element: <PageTransitionOutlet />, children: [
               { index: true, element: <DashboardPage />, handle: { navigation: 'dashboard' } },
               { path: 'posts', element: <PostsPage />, handle: { navigation: 'posts' } },
               { path: 'posts/edit', element: <SourcePostEditorRoute />, handle: { layout: 'editor-workspace', navigation: 'posts' } },
@@ -52,7 +53,7 @@ export const router = createBrowserRouter([
               { path: 'customize/file/:fileId', element: <CustomizeFileEditorRoute />, handle: { navigation: 'hexo-settings' } },
               { path: 'settings', element: <SettingsPage />, handle: { navigation: 'settings' } },
               { path: '*', element: <NotFoundPage /> },
-            ],
+            ] }],
           },
         ],
       },

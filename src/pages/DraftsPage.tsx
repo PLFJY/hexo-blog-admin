@@ -1,3 +1,5 @@
+import { RefreshMotion } from '../components/RefreshMotion'
+import { useCachedPageState } from '../lib/pageCache'
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   Button,
@@ -155,7 +157,7 @@ export function DraftsPage() {
     ? (location.state as { message: string }).message
     : undefined
   const [savedView] = useState(() => readListViewContext('drafts-list-context', { query: '', sort: 'updated' }).view)
-  const [state, setState] = useState<DraftsState>({ status: 'loading' })
+  const [state, setState] = useCachedPageState<DraftsState>('DraftsPage', { status: 'loading' })
   const viewContext = useMemo(() => state.status === 'ready' ? { query: state.query, sort: state.sort } : null, [state])
   useListViewContext('drafts-list-context', viewContext)
   const [batchConfirmOpen, setBatchConfirmOpen] = useState(false)
@@ -176,7 +178,7 @@ export function DraftsPage() {
         const message = getUserFacingErrorMessage(error)
         return current.status === 'ready' ? { ...current, refreshing: false, message } : { status: 'error', message }
       }))
-  }, [routeMessage, savedView])
+  }, [routeMessage, savedView, setState])
 
   const visibleDrafts = useMemo(() => {
     if (state.status !== 'ready') return []
@@ -253,6 +255,7 @@ export function DraftsPage() {
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
   return (
+    <RefreshMotion revision={state.drafts}>
     <ContentPresence>
     <section className={styles.page}>
       <header className={draftStyles.pageHeader}>
@@ -291,7 +294,7 @@ export function DraftsPage() {
         </div>
         <ul className={draftStyles.draftList}>
           {visibleDrafts.map((draft) => (
-            <li className={draftStyles.draftItem} key={draft.id}>
+            <li className={draftStyles.draftItem} key={draft.id} data-refresh-key={`draft:${draft.id}`} data-refresh-version={draft.updatedAt}>
               <Checkbox className={draftStyles.selectionCheckbox} checked={state.selectedDraftIds.includes(draft.id)} onChange={() => toggleDraftSelection(draft)} aria-label={draft.relativeId || t('dashboard.untitledDraft')} />
               <Button
                 appearance="subtle"
@@ -331,6 +334,7 @@ export function DraftsPage() {
       </Dialog>
     </section>
     </ContentPresence>
+    </RefreshMotion>
   )
 }
 

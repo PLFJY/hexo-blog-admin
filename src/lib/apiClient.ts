@@ -1,4 +1,5 @@
 import { flushEditorSnapshots } from './editorRecovery'
+import { clearPageCache } from './pageCache'
 
 export class ApiError extends Error {
   readonly status: number
@@ -44,6 +45,7 @@ export async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
+    if (response.status === 401) clearPageCache()
     if (response.status === 401 && !path.includes('/auth/status')) {
       const recovery = flushEditorSnapshots()
       window.dispatchEvent(new CustomEvent('hba:auth-expired', { detail: recovery }))
@@ -64,6 +66,9 @@ export async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(message, response.status, payload, Number.isFinite(retryAfterMs) ? retryAfterMs : undefined)
   }
 
+  // Mutations may make snapshots stale, which is intentional: revisiting a page
+  // revalidates them. Only an authentication boundary discards the session cache.
+  if (path === '/auth/login' || path === '/auth/logout' || (path === '/auth/status' && (payload as { authenticated?: boolean } | null)?.authenticated === false)) clearPageCache()
   return payload as T
 }
 

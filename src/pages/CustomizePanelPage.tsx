@@ -1,3 +1,4 @@
+import { readPageCache, writePageCache, reconcileData } from '../lib/pageCache'
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   AlphaSlider,
@@ -29,7 +30,7 @@ import {
   OpenRegular,
   SaveRegular,
 } from '@fluentui/react-icons'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import { UnsavedConfigurationGuard } from '../components/UnsavedConfigurationGuard'
@@ -313,8 +314,14 @@ export function CustomizePanelPage() {
   const localStyles = useStyles()
   const params = useParams()
   const panelId = params.panelId ?? ''
-  const [state, setState] = useState<State>({ status: 'loading' })
+  const [state, setState] = useState<State>(() => readPageCache<State>(`customize-panel:${panelId}`) ?? { status: 'loading' })
   const { t } = useTranslation()
+
+  const accept = useCallback((panel: CustomizePanelResponse) => {
+    const next: State = { status: 'ready', panel, data: panel.data, serverData: panel.data }
+    writePageCache(`customize-panel:${panelId}`, next)
+    setState(current => current.status === 'ready' && JSON.stringify(current.data) !== JSON.stringify(current.serverData) ? current : reconcileData(current, next))
+  }, [panelId])
 
   const load = () => {
     if (!panelId) {
@@ -323,8 +330,8 @@ export function CustomizePanelPage() {
     }
     setState({ status: 'loading' })
     void getJson<CustomizePanelResponse>(`/customize/panel?id=${encodeURIComponent(panelId)}`)
-      .then((panel) => setState({ status: 'ready', panel, data: panel.data, serverData: panel.data }))
-      .catch((error: unknown) => setState({ status: 'error', message: getUserFacingErrorMessage(error) }))
+      .then(accept)
+      .catch((error: unknown) => setState(current => current.status === 'ready' ? { ...current, message: getUserFacingErrorMessage(error) } : { status: 'error', message: getUserFacingErrorMessage(error) }))
   }
 
   useEffect(() => {
@@ -339,15 +346,15 @@ export function CustomizePanelPage() {
     }
     void getJson<CustomizePanelResponse>(`/customize/panel?id=${encodeURIComponent(panelId)}`)
       .then((panel) => {
-        if (active) setState({ status: 'ready', panel, data: panel.data, serverData: panel.data })
+        if (active) accept(panel)
       })
       .catch((error: unknown) => {
-        if (active) setState({ status: 'error', message: getUserFacingErrorMessage(error) })
+        if (active) setState(current => current.status === 'ready' ? { ...current, message: getUserFacingErrorMessage(error) } : { status: 'error', message: getUserFacingErrorMessage(error) })
       })
     return () => {
       active = false
     }
-  }, [panelId])
+  }, [panelId, accept])
 
   if (state.status === 'loading') return <LoadingState />
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
@@ -362,6 +369,7 @@ export function CustomizePanelPage() {
       expectedFileShas: state.panel.fileShas,
     })
       .then((response) => {
+        writePageCache(`customize-panel:${panelId}`, { status: 'ready', panel: { ...state.panel, fileShas: { ...state.panel.fileShas, ...response.fileShas } }, data: submittedData, serverData: submittedData })
         setState((current) => current.status === 'ready' ? {
           ...current,
           panel: { ...current.panel, fileShas: { ...current.panel.fileShas, ...response.fileShas } },

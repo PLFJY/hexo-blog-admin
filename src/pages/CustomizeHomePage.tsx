@@ -1,3 +1,5 @@
+import { RefreshMotion } from '../components/RefreshMotion'
+import { useCachedPageState } from '../lib/pageCache'
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   Badge,
@@ -14,7 +16,7 @@ import {
   DocumentEditRegular,
   OpenRegular,
 } from '@fluentui/react-icons'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
@@ -227,14 +229,14 @@ export function CustomizeHomePage({ scope }: { scope: SettingsScope }) {
   const localStyles = useStyles()
   const navigate = useNavigate()
   const { t } = useTranslation()
-  const [state, setState] = useState<State>({ status: 'loading' })
+  const [state, setState] = useCachedPageState<State>('CustomizeHomePage', { status: 'loading' })
 
-  const load = () => {
+  const load = useCallback(() => {
     const cached = getCachedAdminIndex()
     if (cached) {
-      setState({ status: 'ready', manifest: indexToCustomizeManifest(cached), syncing: true })
+      setState(current => current.status === 'ready' ? { ...current, syncing: true } : { status: 'ready', manifest: indexToCustomizeManifest(cached), syncing: true })
     } else {
-      setState({ status: 'loading' })
+      setState(current => current.status === 'ready' ? { ...current, syncing: true } : { status: 'loading' })
     }
 
     void getJson<PostTreeResponse>('/index')
@@ -246,11 +248,11 @@ export function CustomizeHomePage({ scope }: { scope: SettingsScope }) {
         const message = getUserFacingErrorMessage(error)
         setState((current) => (current.status === 'ready' ? { ...current, syncing: false, message } : { status: 'error', message }))
       })
-  }
+  }, [setState])
 
   useEffect(() => {
     queueMicrotask(load)
-  }, [])
+  }, [load])
 
   const groupedPanels = useMemo(() => {
     if (state.status !== 'ready') return []
@@ -274,6 +276,7 @@ export function CustomizeHomePage({ scope }: { scope: SettingsScope }) {
   const pageDescription = scope === 'hexo' ? t('customize.hexoDescription') : t('customize.themeDescription')
 
   return (
+    <RefreshMotion revision={state.manifest}>
     <ContentPresence>
     <section className={styles.page}>
       <header className={styles.header}>
@@ -327,7 +330,7 @@ export function CustomizeHomePage({ scope }: { scope: SettingsScope }) {
             <Title3>{t(groupLabels[group.group])}</Title3>
             <div className={localStyles.panelGrid}>
               {group.panels.map((panel) => (
-                <section key={panel.id} className={styles.card}>
+                <section key={panel.id} className={styles.card} data-refresh-key={`panel:${panel.id}`} data-refresh-version={JSON.stringify(panel)}>
                   <div className={localStyles.panelCard}>
                     <div className={localStyles.titleBlock}>
                       <Title3>{t(`customize.panels.${panel.id}.title`, { defaultValue: panel.title })}</Title3>
@@ -382,5 +385,6 @@ export function CustomizeHomePage({ scope }: { scope: SettingsScope }) {
       </section>
     </section>
     </ContentPresence>
+    </RefreshMotion>
   )
 }

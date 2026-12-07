@@ -1,7 +1,8 @@
+import { readPageCache, writePageCache, reconcileData } from '../lib/pageCache'
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Body1, Button, Text, Title1 } from '@fluentui/react-components'
 import { SaveRegular } from '@fluentui/react-icons'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import { UnsavedConfigurationGuard } from '../components/UnsavedConfigurationGuard'
@@ -24,8 +25,14 @@ export function CustomizeFileEditorPage() {
   const styles = usePageStyles()
   const params = useParams()
   const fileId = params.fileId ?? ''
-  const [state, setState] = useState<State>({ status: 'loading' })
+  const [state, setState] = useState<State>(() => readPageCache<State>(`customize-file:${fileId}`) ?? { status: 'loading' })
   const { t } = useTranslation()
+
+  const accept = useCallback((file: CustomizeFileResponse) => {
+    const next: State = { status: 'ready', file, content: file.content, serverContent: file.content }
+    writePageCache(`customize-file:${fileId}`, next)
+    setState(current => current.status === 'ready' && JSON.stringify(current.content) !== JSON.stringify(current.serverContent) ? current : reconcileData(current, next))
+  }, [fileId])
 
   const load = () => {
     if (!fileId) {
@@ -34,8 +41,8 @@ export function CustomizeFileEditorPage() {
     }
     setState({ status: 'loading' })
     void getJson<CustomizeFileResponse>(`/customize/file?id=${encodeURIComponent(fileId)}`)
-      .then((file) => setState({ status: 'ready', file, content: file.content, serverContent: file.content }))
-      .catch((error: unknown) => setState({ status: 'error', message: getUserFacingErrorMessage(error) }))
+      .then(accept)
+      .catch((error: unknown) => setState(current => current.status === 'ready' ? { ...current, message: getUserFacingErrorMessage(error) } : { status: 'error', message: getUserFacingErrorMessage(error) }))
   }
 
   useEffect(() => {
@@ -50,15 +57,15 @@ export function CustomizeFileEditorPage() {
     }
     void getJson<CustomizeFileResponse>(`/customize/file?id=${encodeURIComponent(fileId)}`)
       .then((file) => {
-        if (active) setState({ status: 'ready', file, content: file.content, serverContent: file.content })
+        if (active) accept(file)
       })
       .catch((error: unknown) => {
-        if (active) setState({ status: 'error', message: getUserFacingErrorMessage(error) })
+        if (active) setState(current => current.status === 'ready' ? { ...current, message: getUserFacingErrorMessage(error) } : { status: 'error', message: getUserFacingErrorMessage(error) })
       })
     return () => {
       active = false
     }
-  }, [fileId])
+  }, [fileId, accept])
 
   if (state.status === 'loading') return <LoadingState />
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
@@ -72,6 +79,7 @@ export function CustomizeFileEditorPage() {
       expectedSha: state.file.sha ?? null,
     })
       .then((response) => {
+        writePageCache(`customize-file:${fileId}`, { status: 'ready', file: { ...state.file, content: submittedContent, sha: response.sha, exists: true }, content: submittedContent, serverContent: submittedContent })
         setState((current) => current.status === 'ready' ? {
           ...current,
           saving: false,

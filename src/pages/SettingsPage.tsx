@@ -1,7 +1,9 @@
+import { RefreshMotion } from '../components/RefreshMotion'
+import { useCachedPageState } from '../lib/pageCache'
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Body1, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Divider, Field, Input, Switch, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowClockwiseRegular, DeleteRegular, SaveRegular } from '@fluentui/react-icons'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { ErrorState } from '../components/ErrorState'
@@ -82,13 +84,13 @@ export function SettingsPage() {
   const localStyles = useSettingsStyles()
   const { t } = useTranslation()
   const { setAssetPublicUrlDebug, setBackgroundUrl } = useAdminBackground()
-  const [state, setState] = useState<SettingsState>({ status: 'loading' })
+  const [state, setState] = useCachedPageState<SettingsState>('SettingsPage', { status: 'loading' })
   const loadRequestRef = useRef(0)
   const userOperationRef = useRef<UserOperation | undefined>(undefined)
   const userMutationVersionRef = useRef(0)
-  const usersRef = useRef<AuthUser[]>([])
+  const usersRef = useRef<AuthUser[]>(state.status === 'ready' ? state.users : [])
 
-  const load = () => {
+  const load = useCallback(() => {
     const requestId = ++loadRequestRef.current
     const userMutationVersion = userMutationVersionRef.current
     setState((current) => current.status === 'ready'
@@ -120,12 +122,12 @@ export function SettingsPage() {
           ? { ...current, refreshing: false, refreshError: message }
           : { status: 'error', message })
       })
-  }
+  }, [setState])
 
   useEffect(() => {
     queueMicrotask(load)
     return () => { loadRequestRef.current += 1 }
-  }, [])
+  }, [load])
 
   if (state.status === 'loading') return <LoadingState />
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
@@ -188,6 +190,7 @@ export function SettingsPage() {
     })
 
   return (
+    <RefreshMotion revision={[state.users, state.github, state.setup]}>
     <ContentPresence>
     <section className={styles.page}>
       <header className={styles.header}>
@@ -242,6 +245,7 @@ export function SettingsPage() {
       />
     </section>
     </ContentPresence>
+    </RefreshMotion>
   )
 }
 
@@ -398,7 +402,7 @@ function UserManager({ users, currentUsername, operation, error, onCreate, onDel
       {error ? <Text role="alert">{error}</Text> : null}
       <ul className={localStyles.userList}>
         {users.map((user) => (
-          <li key={user.username}>
+          <li key={user.username} data-refresh-key={`user:${user.username}`} data-refresh-version={JSON.stringify(user)}>
             <div className={localStyles.userRow}>
               <Text>{user.username}</Text>
               <Text>{user.username === currentUsername ? t('auth.currentUser') : user.builtIn ? t('auth.builtInAdmin') : user.role}</Text>

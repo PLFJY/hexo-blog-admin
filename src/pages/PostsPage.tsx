@@ -1,3 +1,5 @@
+import { RefreshMotion } from '../components/RefreshMotion'
+import { useCachedPageState } from '../lib/pageCache'
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Checkbox, createPresenceComponent, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, motionTokens, Popover, PopoverSurface, PopoverTrigger, Select, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { DeleteRegular, ChevronDownRegular, FolderRegular, EyeOffRegular, EyeRegular, ArrowClockwiseRegular } from '@fluentui/react-icons'
@@ -321,7 +323,7 @@ function PostCard({
   const { t } = useTranslation()
   const published = isPostPublished(post)
   return (
-    <article className={styles.postCard} data-post-tree-node={`post:${post.relativeId}`}>
+    <article className={styles.postCard} data-post-tree-node={`post:${post.relativeId}`} data-refresh-key={`post:${post.relativeId}`} data-refresh-version={JSON.stringify(post)}>
       <Checkbox className={styles.selectionCheckbox} checked={selected} onChange={onToggleSelect} disabled={batchBusy} aria-label={post.title} />
       <Button className={mergeClasses(styles.titleButton, styles.postOpenButton)} appearance="subtle" disabled={batchBusy || opening || deleting || toggling} onClick={() => onOpen(post)}>
         <span className={styles.postMeta}>
@@ -351,7 +353,7 @@ export function PostsPage() {
   const location = useLocation()
   const [savedView] = useState(() => readListViewContext(listContextKey, defaultView).view)
   const [collapsedFolders, setCollapsedFolders] = useState(savedView.collapsedFolders)
-  const [state, setState] = useState<PostsState>({ status: 'loading' })
+  const [state, setState] = useCachedPageState<PostsState>('PostsPage', { status: 'loading' })
   const viewContext = useMemo(() => state.status === 'ready' ? { query: state.query, filter: state.filter, sort: state.sort, collapsedFolders } : null, [state, collapsedFolders])
   useListViewContext(listContextKey, viewContext)
   const restoredFilters = useMemo(() => ({ query: savedView.query, filter: ['all', 'published', 'unpublished'].includes(savedView.filter) ? savedView.filter as 'all' | 'published' | 'unpublished' : 'all' as const, sort: savedView.sort === 'title' ? 'title' as const : 'published' as const }), [savedView])
@@ -379,10 +381,10 @@ export function PostsPage() {
     const cached = getCachedAdminIndex()
     if (cached) {
       setState((current) => current.status === 'ready'
-        ? { ...current, index: cached, syncing: true }
+        ? { ...current, syncing: true }
         : { status: 'ready', index: cached, selectedRelativeIds: [], ...restoredFilters, message: locationState?.message, syncing: true })
     } else {
-      setState({ status: 'loading' })
+      setState(current => current.status === 'ready' ? { ...current, syncing: true } : { status: 'loading' })
     }
 
     void getJson<PostTreeResponse>('/posts/tree')
@@ -398,7 +400,7 @@ export function PostsPage() {
         const message = getUserFacingErrorMessage(error)
         setState((current) => (current.status === 'ready' ? { ...current, syncing: false, message } : { status: 'error', message }))
       })
-  }, [locationState?.message, restoredFilters])
+  }, [locationState?.message, restoredFilters, setState])
 
   const openPost = (post: PostFile) => {
     if (state.status !== 'ready') return
@@ -538,11 +540,12 @@ export function PostsPage() {
       })
     }
     navigate('/posts', { replace: true, state: null })
-  }, [locationState, navigate])
+  }, [locationState, navigate, setState])
   if (state.status === 'loading') return <LoadingState />
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
   return (
+    <RefreshMotion revision={state.index}>
     <ContentPresence>
     <section className={styles.page}>
       <header className={styles.header}>
@@ -627,6 +630,7 @@ export function PostsPage() {
       </Dialog>
     </section>
     </ContentPresence>
+    </RefreshMotion>
   )
 }
 

@@ -1,3 +1,5 @@
+import { RefreshMotion } from '../components/RefreshMotion'
+import { useCachedPageState } from '../lib/pageCache'
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   Body1,
@@ -58,7 +60,7 @@ export function CachePage() {
   const pageStyles = usePageStyles()
   const styles = useStyles()
   const { t } = useTranslation()
-  const [state, setState] = useState<State>({ status: 'loading' })
+  const [state, setState] = useCachedPageState<State>('CachePage', { status: 'loading' })
   const [confirmOpen, setConfirmOpen] = useState(false)
   const requestSequence = useRef(0)
 
@@ -78,7 +80,7 @@ export function CachePage() {
         const message = getUserFacingErrorMessage(error)
         return current.status === 'ready' ? { ...current, refreshing: false, message } : { status: 'error', message }
       }))
-  }, [])
+  }, [setState])
 
   useEffect(() => { queueMicrotask(load) }, [load])
 
@@ -134,6 +136,7 @@ export function CachePage() {
   const openPreview = (key: string) => window.open(buildApiUrl(`/assets/blob?key=${encodeURIComponent(key)}`), '_blank', 'noopener,noreferrer')
 
   return (
+    <RefreshMotion revision={state.data}>
     <ContentPresence>
     <section className={pageStyles.page}>
       <header className={pageStyles.header}>
@@ -173,7 +176,7 @@ export function CachePage() {
             </div>
             <ul className={styles.assetList}>
               {assets.map((asset) => (
-                <li className={styles.assetItem} key={asset.key}>
+                <li className={styles.assetItem} key={asset.key} data-refresh-key={`asset:${asset.key}`} data-refresh-version={JSON.stringify(asset)}>
                   <Checkbox checked={state.selectedKeys.includes(asset.key)} onChange={() => toggle(asset.key)} disabled={state.deleting} aria-label={t('cache.selectAsset', { filename: asset.filename })} />
                   <span className={styles.assetName}>
                     <Text title={asset.filename} truncate>{asset.filename}</Text>
@@ -203,5 +206,6 @@ export function CachePage() {
       </Dialog>
     </section>
     </ContentPresence>
+    </RefreshMotion>
   )
 }

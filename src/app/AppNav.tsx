@@ -22,6 +22,7 @@ import {
   CodeRegular,
 } from '@fluentui/react-icons'
 import { useTranslation } from 'react-i18next'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useMatches, useNavigate } from 'react-router'
 
 const useStyles = makeStyles({
@@ -36,6 +37,16 @@ const useStyles = makeStyles({
   },
   inlineDrawer: {
     height: '100%',
+  },
+  items: { position: 'relative' },
+  item: { '::after': { display: 'none' } },
+  indicator: {
+    position: 'absolute', insetInlineStart: '3px', top: 0, width: '3px', height: '20px',
+    borderRadius: tokens.borderRadiusCircular, backgroundColor: tokens.colorCompoundBrandForeground1,
+    pointerEvents: 'none', zIndex: 1,
+    transition: `transform ${tokens.durationGentle} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+    '@media (forced-colors: active)': { backgroundColor: 'Highlight' },
   },
   overlayDrawer: {
     height: '100dvh',
@@ -99,8 +110,25 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
   const matches = useMatches()
   const navigate = useNavigate()
   const { t } = useTranslation()
+  const itemsRef = useRef<HTMLDivElement>(null)
+  const [indicatorY, setIndicatorY] = useState<number | null>(null)
   const navigation = [...matches].reverse().map((match) => (match.handle as { navigation?: string } | null)?.navigation)
     .find((value) => navItems.some((item) => item.value === value)) ?? 'dashboard'
+
+  useLayoutEffect(() => {
+    const root = itemsRef.current
+    if (!root) return
+    const update = () => {
+      const selected = root.querySelector<HTMLElement>(`[data-nav-value="${navigation}"]`)
+      if (!selected || !selected.getClientRects().length) return
+      setIndicatorY(selected.offsetTop + (selected.offsetHeight - 20) / 2)
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(root)
+    for (const item of root.querySelectorAll<HTMLElement>('[data-nav-value]')) observer.observe(item)
+    return () => observer.disconnect()
+  }, [navigation, collapsed, open, type])
 
   return (
     <NavDrawer
@@ -125,10 +153,14 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
             aria-label={collapsed ? t('nav.expand') : t('nav.collapse')}
           />
         ) : null}
+        <div ref={itemsRef} className={styles.items}>
+        {indicatorY !== null ? <span aria-hidden="true" className={styles.indicator} style={{ transform: `translateY(${indicatorY}px)` }} /> : null}
         {navItems.map((item) => {
           const navItem = (
             <NavItem
               key={item.value}
+              className={styles.item}
+              data-nav-value={item.value}
               icon={item.icon}
               value={item.value}
               aria-label={t(item.labelKey)}
@@ -149,6 +181,7 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
             ? <Tooltip key={item.value} content={t(item.labelKey)} relationship="label">{navItem}</Tooltip>
             : navItem
         })}
+        </div>
       </NavDrawerBody>
     </NavDrawer>
   )

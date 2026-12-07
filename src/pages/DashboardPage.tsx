@@ -1,7 +1,9 @@
+import { RefreshMotion } from '../components/RefreshMotion'
+import { useCachedPageState } from '../lib/pageCache'
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowClockwiseRegular, DocumentEditRegular, OpenRegular } from '@fluentui/react-icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink, useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
@@ -124,10 +126,10 @@ export function DashboardPage() {
   const localStyles = useStyles()
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const [state, setState] = useState<DashboardState>({ status: 'loading' })
+  const [state, setState] = useCachedPageState<DashboardState>('DashboardPage', { status: 'loading' })
   const loadRequestRef = useRef(0)
 
-  const load = () => {
+  const load = useCallback(() => {
     const requestId = ++loadRequestRef.current
     const cachedPosts = getCachedAdminIndex()
     setState((current) => current.status === 'ready'
@@ -142,7 +144,7 @@ export function DashboardPage() {
       void supportingData.then(([setup, github, drafts]) => {
         if (loadRequestRef.current !== requestId) return
         setState((current) => current.status === 'ready'
-          ? { ...current, setup, github, posts: cachedPosts, drafts, syncing: true, syncMessage: undefined }
+          ? { ...current, setup, github, drafts, syncing: true, syncMessage: undefined }
           : { status: 'ready', setup, github, posts: cachedPosts, drafts, syncing: true })
         void getJson<PostTreeResponse>('/posts/tree').then((index) => {
           if (loadRequestRef.current !== requestId) return
@@ -171,12 +173,12 @@ export function DashboardPage() {
           loadRequestRef.current === requestId && setState({ status: 'error', message: getUserFacingErrorMessage(error) }),
         )
     }
-  }
+  }, [setState])
 
   useEffect(() => {
     queueMicrotask(load)
     return () => { loadRequestRef.current += 1 }
-  }, [])
+  }, [load])
 
   const recentDrafts = useMemo(() => {
     if (state.status !== 'ready') return []
@@ -187,6 +189,7 @@ export function DashboardPage() {
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
   return (
+    <RefreshMotion revision={[state.posts, state.drafts, state.github, state.setup]}>
     <ContentPresence>
     <section className={styles.page}>
       <header className={styles.header}>
@@ -210,7 +213,7 @@ export function DashboardPage() {
         {recentDrafts.length > 0 ? (
           <ul className={localStyles.list}>
             {recentDrafts.map((draft) => (
-              <li className={localStyles.listItem} key={draft.id}>
+              <li className={localStyles.listItem} key={draft.id} data-refresh-key={`draft:${draft.id}`} data-refresh-version={draft.updatedAt}>
                 <NavLink className={localStyles.listItemLink} to={`/drafts/edit?draftId=${encodeURIComponent(draft.id)}`}>
                   <Text weight="semibold">{extractFrontMatterTitle(draft.markdown) || draft.relativeId || t('dashboard.untitledDraft')}</Text>
                   <Text className={localStyles.muted}>{draft.relativeId || '-'}</Text>
@@ -224,19 +227,19 @@ export function DashboardPage() {
         )}
       </section>
       <section className={localStyles.metrics}>
-        <NavLink to="/posts" className={`${localStyles.metricCard} ${localStyles.metricCardLink}`}>
+        <NavLink to="/posts" className={`${localStyles.metricCard} ${localStyles.metricCardLink}`} data-refresh-key="metric:posts" data-refresh-version={`${state.posts.posts.length}:${state.posts.stale}`}>
           <Text className={localStyles.muted}>{t('dashboard.posts')}</Text>
           <Text className={localStyles.metricValue}>{state.posts.posts.length}</Text>
           <StatusBadge status={state.posts.stale ? 'warning' : 'success'}>
             {state.posts.stale ? t('dashboard.indexStale') : t('dashboard.indexFresh')}
           </StatusBadge>
         </NavLink>
-        <NavLink to="/drafts" className={`${localStyles.metricCard} ${localStyles.metricCardLink}`}>
+        <NavLink to="/drafts" className={`${localStyles.metricCard} ${localStyles.metricCardLink}`} data-refresh-key="metric:drafts" data-refresh-version={state.drafts.drafts.length}>
           <Text className={localStyles.muted}>{t('dashboard.drafts')}</Text>
           <Text className={localStyles.metricValue}>{state.drafts.drafts.length}</Text>
           <Text className={localStyles.muted}>{t('dashboard.unsentWork')}</Text>
         </NavLink>
-        <article className={localStyles.metricCard}>
+        <article className={localStyles.metricCard} data-refresh-key="metric:github" data-refresh-version={JSON.stringify(state.github)}>
           <Text className={localStyles.muted}>{t('dashboard.github')}</Text>
           <Text className={localStyles.metricValue}>{isGithubConnected(state.github) ? t('settings.connected') : 'missing' in state.github ? t('setup.incomplete') : t('dashboard.connectionUnknown')}</Text>
           <StatusBadge status={isGithubConnected(state.github) ? 'success' : 'warning'}>
@@ -258,5 +261,6 @@ export function DashboardPage() {
       </section>
     </section>
     </ContentPresence>
+    </RefreshMotion>
   )
 }
