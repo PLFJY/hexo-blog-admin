@@ -80,7 +80,7 @@ const usePostStyles = makeStyles({
       whiteSpace: 'normal',
     },
   },
-  titleButton: { justifyContent: 'flex-start', textAlign: 'left', padding: 0, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere', fontWeight: tokens.fontWeightSemibold },
+  titleButton: { justifyContent: 'flex-start', textAlign: 'left', padding: 0, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' },
   postOpenButton: { justifyContent: 'flex-start', textAlign: 'left', padding: tokens.spacingVerticalXS, minWidth: 0, width: '100%', minHeight: '100%', alignSelf: 'stretch', whiteSpace: 'normal', overflowWrap: 'anywhere' },
   selectionCheckbox: { marginTop: tokens.spacingVerticalXS },
   postActions: {

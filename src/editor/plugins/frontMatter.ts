@@ -63,6 +63,25 @@ const frontMatterParser: BlockParser = {
   },
 }
 
+function readFrontMatterBlocks(state: EditorState) {
+  const blocks: { from: number; to: number; summary: Summary }[] = []
+  syntaxTree(state).iterate({
+    enter: (node) => {
+      if (node.name !== 'HexoFrontMatter') return
+      const raw = state.sliceDoc(node.from, node.to)
+      const lines = raw.split(/\r?\n/).slice(1, -1)
+      const summary = parseSummary(lines.join('\n'))
+      if (summary) blocks.push({ from: node.from, to: node.to, summary })
+    },
+  })
+  return blocks
+}
+
+export function getFrontMatterRange(state: EditorState) {
+  const block = readFrontMatterBlocks(state)[0]
+  return block ? { from: block.from, to: block.to } : undefined
+}
+
 class FrontMatterWidget extends WidgetType {
   readonly summary: Summary
   readonly from: number
@@ -172,16 +191,7 @@ export class FrontMatterPlugin extends DecorationPlugin {
   }
 
   private buildField(state: EditorState): FrontMatterField {
-    const blocks: { from: number; to: number; summary: Summary }[] = []
-    syntaxTree(state).iterate({
-      enter: (node) => {
-        if (node.name !== 'HexoFrontMatter') return
-        const raw = state.sliceDoc(node.from, node.to)
-        const lines = raw.split(/\r?\n/).slice(1, -1)
-        const summary = parseSummary(lines.join('\n'))
-        if (summary) blocks.push({ from: node.from, to: node.to, summary })
-      },
-    })
+    const blocks = readFrontMatterBlocks(state)
     const ranges = blocks.map(({ from, to }) => ({ from, to }))
     const decorations = blocks.flatMap((block) => this.selectionOverlaps([block], state)
       ? []

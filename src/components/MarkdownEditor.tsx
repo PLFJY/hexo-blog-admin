@@ -1,5 +1,5 @@
 import { isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
-import { foldGutter } from '@codemirror/language'
+import { ensureSyntaxTree, foldGutter } from '@codemirror/language'
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction } from '@codemirror/state'
 import { EditorView, highlightActiveLineGutter, keymap, lineNumbers, type ViewUpdate } from '@codemirror/view'
 import CodeMirror from '@uiw/react-codemirror'
@@ -76,6 +76,7 @@ import { createMarkdownEditRequestId, type MarkdownEditRequest } from '../lib/ma
 import { findMarkdownImageReferences } from '../shared/markdownAssets'
 import { readFrontMatterProperties, setFrontMatterProperty, type FrontMatterProperties, type FrontMatterPropertyKey, type FrontMatterPropertyValue } from '../shared/frontMatter'
 import { mapStructuredEditAnchor } from '../lib/structuredEditAnchor'
+import { getFrontMatterRange } from '../editor/plugins/frontMatter'
 import { isSafeMarkdownLinkUrl } from '../lib/markdownSanitizer'
 import { MarkdownStructureDialog, type MarkdownStructureKind, type MarkdownStructureValues } from './MarkdownStructureDialog'
 
@@ -1622,14 +1623,11 @@ export function MarkdownEditor({
         extensions={editorExtensions}
         onChange={handleChange}
         onCreateEditor={(view) => {
-          const document = view.state.doc
-          if (mode === 'live' && document.line(1).text.replace(/^\uFEFF/, '').trim() === '---') {
-            for (let lineNumber = 2; lineNumber <= document.lines; lineNumber += 1) {
-              const line = document.line(lineNumber)
-              if (line.text.trim() !== '---') continue
-              view.dispatch({ selection: { anchor: line.to } })
-              break
-            }
+          if (mode === 'live' && view.state.selection.ranges.length === 1 && view.state.selection.main.empty && view.state.selection.main.head === 0) {
+            const document = view.state.doc
+            ensureSyntaxTree(view.state, Math.min(document.length, document.line(1).to), 50)
+            const frontMatter = getFrontMatterRange(view.state)
+            if (frontMatter) view.dispatch({ selection: { anchor: frontMatter.to } })
           }
           activeEditorSessionRef.current = editorSession
           editorViewRef.current = view

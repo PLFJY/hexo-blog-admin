@@ -1,6 +1,6 @@
 import { Button, Checkbox, Field, Input, Tag, TagGroup, TagPicker, TagPickerControl, TagPickerGroup, TagPickerInput, TagPickerList, TagPickerOption, Text, Textarea, makeStyles, tokens } from '@fluentui/react-components'
 import { ClockRegular } from '@fluentui/react-icons'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { readFrontMatterProperties, setFrontMatterProperty, type FrontMatterPropertyEdit, type FrontMatterPropertyKey } from '../shared/frontMatter'
 
@@ -168,12 +168,33 @@ export function ArticlePropertiesPanel({
   // rather than being compared against the already completed Apply request.
   if (form !== storedForm) setStoredForm(form)
 
-  useLayoutEffect(() => {
+  const resizeTitleInput = useCallback(() => {
     const textarea = titleInputRef.current
-    if (!textarea) return
+    if (!textarea || textarea.clientWidth <= 0) return
+    const previousHeight = textarea.style.height
     textarea.style.height = 'auto'
-    textarea.style.height = `${textarea.scrollHeight}px`
-  }, [form.values.title])
+    const nextHeight = textarea.scrollHeight
+    if (previousHeight && Math.abs(Number.parseFloat(previousHeight) - nextHeight) <= 1) textarea.style.height = previousHeight
+    else textarea.style.height = `${nextHeight}px`
+  }, [])
+
+  useLayoutEffect(() => {
+    resizeTitleInput()
+  }, [form.values.title, resizeTitleInput])
+
+  useEffect(() => {
+    const textarea = titleInputRef.current
+    if (!textarea || typeof ResizeObserver === 'undefined') return undefined
+    let observedWidth = 0
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry?.contentRect.width ?? 0
+      if (width <= 0 || Math.abs(width - observedWidth) < 0.5) return
+      observedWidth = width
+      resizeTitleInput()
+    })
+    observer.observe(textarea)
+    return () => observer.disconnect()
+  }, [resizeTitleInput])
 
   const hasChanges = form.dirty.size > 0 || form.relativeId !== form.relativeIdBaseline
   const conflictingKeys = propertyKeys.filter((key) => form.dirty.has(key)
