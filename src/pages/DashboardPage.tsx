@@ -1,4 +1,4 @@
-import { Body1, Button, Spinner, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
+import { Button, Spinner, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowClockwiseRegular, DocumentEditRegular, OpenRegular } from '@fluentui/react-icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -203,7 +203,6 @@ export function DashboardPage() {
             </div>
           )}
         </div>
-        <Body1>{t('dashboard.description')}</Body1>
         {state.syncMessage ? <Text role="status">{t('dashboard.refreshLimited', { message: state.syncMessage })}</Text> : null}
         <div className={styles.row}>
           <Button appearance="primary" icon={<DocumentEditRegular />} onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>

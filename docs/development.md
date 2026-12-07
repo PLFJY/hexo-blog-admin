@@ -467,8 +467,22 @@ Worker 的 `/api/posts/assets?relativeId=...` 会：
 - 两个新增流程文件共 13 项，在 Chromium、Firefox、WebKit 合计 39 项通过；图片插入的焦点/光标增强断言另在三浏览器通过。输出使用独立的 `node_modules/.cache/phase81-*` 目录。原全量浏览器执行按停止截图要求中断，未宣称全套 e2e 最终通过。
 - 既有自动保存、离线恢复、多设备冲突、认证恢复、Markdown 原文、Mermaid、HTML Block、长文档、布局和发布安全测试继续使用。新增测试见 `e2e/workflow-hierarchy.playwright.ts`、`e2e/workflow-publishing.playwright.ts` 和 `ArticlePropertiesPanel.test.tsx`。本项目的浏览器脚本是 `pnpm test:browser`，没有 `test:e2e`。
 - 前期实际页面覆盖桌面、窄桌面、320/390/430px、中英文、明暗主题；维护者停止截图要求之后，后续修改未重新做视觉验收。真实手机 IME、软键盘、触屏选区、系统剪贴板权限交互及生产发布未验收。
-- 8.3：全站排版与缩放/高对比度验收，深层目录的空间利用、长配置表单保存入口的滚动可达性。
-- 8.4：草稿列表仍有 D1/R2 技术说明、部分错误和成功提示含 commit 信息；集中梳理术语和用户可执行恢复说明。
 - 8.5：统一加载、保存、重试反馈；本轮仅修复已有消息不可达，不建立新的异步控件框架。
 - 8.6：沿用已有 Fluent 行为，后续审查 Motion 和减少动态效果支持。
 - 8.7–8.8：真实设备输入、粘贴/压缩/重命名/删除全链路，复杂 Front Matter 各字段、路径迁移、权限拒绝、配置认证过期和真实发布冲突的完整人工验收。
+
+## Phase 8.3–8.4：布局与文案 Humanization
+
+按维护者要求仅静态审查代码，不做截图检查或浏览器矩阵。
+
+| 位置 | 修改 | 依据 |
+| --- | --- | --- |
+| `pageStyles.ts`、`AppShell.tsx` | 页面允许内容收缩，不再用 `overflowX: hidden` 裁切溢出；静态 Card 移除悬停边框、阴影和 `transition: all`；窄屏 Row 保留自然换行，不一律纵向堆叠 | 共享样式会影响多数管理页面；普通分组不是可点击控件，布局应由内容自然换行 |
+| `PostsPage.tsx` | 目录层级改由缩进和展开按钮表达，移除每层目录的边框卡片与悬停效果 | 多层目录嵌套完整 Card 会挤占正文空间；保留文章行、状态操作和目录行为 |
+| `DashboardPage.tsx`、`DraftsPage.tsx` | 移除重复页面标题/无操作价值的 Dashboard、草稿和文章说明；新建草稿移至草稿页标题行 | 页面标题和功能已表达对象；D1/R2/GitHub 存储实现信息不帮助日常管理 |
+| `CustomizePanelPage.tsx`、`CustomizeFileEditorPage.tsx` | 长表单及原始文件编辑的保存操作和未保存状态在滚动时保持可见；移除文件编辑器重复的“Raw Editor”小标题 | 长表单应可随时找到保存入口，文件名已在页面标题说明当前对象 |
+| `ArticleMarkdownWorkspace.tsx`、编辑器页面、配置面板及 `resources.ts` | Mermaid 语法错误与行号按中英文语言资源显示；修正 Redefine 设置区的硬编码英文标题及循环字段标签；文章索引空状态改为可执行的刷新说明 | 错误位置和操作名称要符合当前语言，并给空状态明确恢复动作 |
+
+保留 Dashboard 的真实文章/草稿数、GitHub 状态和系统配置；保留缓存删除影响、草稿自动保存范围、复杂 YAML 提示及必要的发布风险说明。深层目录的静态布局和长配置表单保存入口已调整，最终视觉表现未用截图验收。Phase 8.5 的异步等待反馈与 8.6 的动效/减少动态效果仍待实施。
+
+工程验证：`pnpm typecheck`、`pnpm lint`、`pnpm build` 均通过；lint 有 15 条既有 Hook 依赖警告，build 保留现有大分包提示。按本轮验证要求未执行截图、Playwright 或浏览器矩阵。

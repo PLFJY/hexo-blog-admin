@@ -1983,7 +1983,7 @@ export function ArticleMarkdownWorkspace({
             {
               index: -1,
               kind: 'syntax',
-              message: error instanceof Error ? `Mermaid 校验失败：${error.message}` : "Mermaid 校验失败",
+              message: error instanceof Error ? t('editor.mermaidValidationFailedDetails', { message: error.message }) : t('editor.mermaidValidationFailed'),
             },
           ]);
         });
@@ -1993,7 +1993,7 @@ export function ArticleMarkdownWorkspace({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [markdown]);
+  }, [markdown, t]);
 
   useEffect(() => {
     if (!onAssetObjectUrlsChangeRef.current) {

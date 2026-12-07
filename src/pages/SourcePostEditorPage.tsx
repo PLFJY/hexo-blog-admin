@@ -669,7 +669,7 @@ export function SourcePostEditorPage() {
           <Text weight="semibold">{t('editor.mermaidStatus')}</Text>
           {[...mermaidErrors, ...mermaidRenderErrors].map((error, index) => (
             <Text key={`${error.kind}-${error.index}-${error.line ?? 'unknown'}-${index}`}>
-              {error.line ? `第 ${error.line} 行：` : ''}{error.message}
+              {error.line ? `${t('editor.lineNumber', { line: error.line })} ` : ''}{error.message}
             </Text>
           ))}
         </section>

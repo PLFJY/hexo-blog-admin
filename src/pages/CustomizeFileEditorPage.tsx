@@ -1,4 +1,4 @@
-import { Body1, Button, Text, Title1, Title3 } from '@fluentui/react-components'
+import { Body1, Button, Text, Title1 } from '@fluentui/react-components'
 import { SaveRegular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -97,9 +97,8 @@ export function CustomizeFileEditorPage() {
         </section>
       ) : null}
       <section className={styles.card}>
-        {state.content !== state.serverContent ? <Text role="status">{t('customize.unsavedChanges')}</Text> : null}
-        <div className={styles.row}>
-          <Title3>{t('customize.rawEditor')}</Title3>
+        <div className={styles.stickyActionRow}>
+          {state.content !== state.serverContent ? <Text role="status">{t('customize.unsavedChanges')}</Text> : null}
           <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={state.saving}>
             {state.saving ? t('actions.saving') : t('actions.save')}
           </Button>

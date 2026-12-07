@@ -389,8 +389,8 @@ export function CustomizePanelPage() {
         </section>
       ) : null}
       <section className={styles.card}>
-        {JSON.stringify(state.data) !== JSON.stringify(state.serverData) ? <Text role="status">{t('customize.unsavedChanges')}</Text> : null}
-        <div className={styles.row}>
+        <div className={styles.stickyActionRow}>
+          {JSON.stringify(state.data) !== JSON.stringify(state.serverData) ? <Text role="status">{t('customize.unsavedChanges')}</Text> : null}
           <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={state.saving}>
             {state.saving ? t('actions.saving') : t('actions.save')}
           </Button>
@@ -661,7 +661,7 @@ function RedefineBasicsEditor({ data, onChange }: { data: RedefineBasicsData; on
   const { t } = useTranslation()
   return (
     <div className={styles.section}>
-      <Title2>Redefine info</Title2>
+      <Title2>{t('customize.sections.info')}</Title2>
       <TwoColumnSection>
         <TextField label={t('customize.fields.themeTitle')} value={data.info.title} onChange={(title) => onChange({ ...data, info: { ...data.info, title } })} />
         <TextField label={t('customize.fields.themeSubtitle')} value={data.info.subtitle} onChange={(subtitle) => onChange({ ...data, info: { ...data.info, subtitle } })} />
@@ -721,7 +721,7 @@ function HomeBannerEditor({ data, onChange }: { data: HomeBannerData; onChange: 
         <NumberField label={t('customize.fields.backingDelay')} value={data.subtitle.backing_delay} onChange={(backingDelay) => onChange({ ...data, subtitle: { ...data.subtitle, backing_delay: backingDelay } })} />
       </TwoColumnSection>
       <div className={styles.row}>
-        <BooleanField label="loop" value={data.subtitle.loop} onChange={(loop) => onChange({ ...data, subtitle: { ...data.subtitle, loop } })} />
+        <BooleanField label={t('customize.fields.loop')} value={data.subtitle.loop} onChange={(loop) => onChange({ ...data, subtitle: { ...data.subtitle, loop } })} />
         <BooleanField label={t('customize.fields.smartBackspace')} value={data.subtitle.smart_backspace} onChange={(smartBackspace) => onChange({ ...data, subtitle: { ...data.subtitle, smart_backspace: smartBackspace } })} />
       </div>
       <Title2>{t('customize.sections.socialLinks')}</Title2>
@@ -748,7 +748,7 @@ function NavigationEditor({ data, onChange }: { data: NavigationData; onChange: 
   const { t } = useTranslation()
   return (
     <div className={styles.section}>
-      <Title2>Navbar</Title2>
+      <Title2>{t('customize.sections.navbar')}</Title2>
       <div className={styles.row}>
         <BooleanField label={t('customize.fields.autoHide')} value={data.navbar.auto_hide} onChange={(autoHide) => onChange({ ...data, navbar: { ...data.navbar, auto_hide: autoHide } })} />
         <BooleanField label={t('customize.fields.enableSearch')} value={data.navbar.search.enable} onChange={(enable) => onChange({ ...data, navbar: { ...data.navbar, search: { ...data.navbar.search, enable } } })} />
@@ -765,7 +765,7 @@ function NavigationEditor({ data, onChange }: { data: NavigationData; onChange: 
         onChange={(links) => onChange({ ...data, navbar: { ...data.navbar, links } })}
       />
 
-      <Title2>Sidebar</Title2>
+      <Title2>{t('customize.sections.sidebar')}</Title2>
       <div className={styles.row}>
         <BooleanField label={t('customize.fields.showOnMobile')} value={data.sidebar.show_on_mobile} onChange={(showOnMobile) => onChange({ ...data, sidebar: { ...data.sidebar, show_on_mobile: showOnMobile } })} />
       </div>

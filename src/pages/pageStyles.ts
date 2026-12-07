@@ -6,8 +6,8 @@ export const usePageStyles = makeStyles({
     gap: tokens.spacingVerticalXL,
     width: '100%',
     maxWidth: '100%',
+    minWidth: 0,
     boxSizing: 'border-box',
-    overflowX: 'hidden',
   },
   editorWorkspacePage: {
     display: 'flex',
@@ -61,18 +61,10 @@ export const usePageStyles = makeStyles({
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground2,
-    transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
     minWidth: 0,
     boxSizing: 'border-box',
     '@media (max-width: 480px)': {
       padding: tokens.spacingVerticalL,
-    },
-    ':hover': {
-      borderTopColor: tokens.colorNeutralStroke1Hover,
-      borderRightColor: tokens.colorNeutralStroke1Hover,
-      borderBottomColor: tokens.colorNeutralStroke1Hover,
-      borderLeftColor: tokens.colorNeutralStroke1Hover,
-      boxShadow: tokens.shadow4,
     },
   },
   codeBlock: {
@@ -92,10 +84,18 @@ export const usePageStyles = makeStyles({
     flexWrap: 'wrap',
     gap: tokens.spacingHorizontalM,
     alignItems: 'center',
-    '@media (max-width: 480px)': {
-      flexDirection: 'column',
-      alignItems: 'stretch',
-    },
+  },
+  stickyActionRow: {
+    position: 'sticky',
+    top: 0,
+    zIndex: 1,
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: tokens.spacingHorizontalM,
+    paddingBlock: tokens.spacingVerticalS,
+    backgroundColor: tokens.colorNeutralBackground2,
   },
   inlineList: {
     display: 'flex',

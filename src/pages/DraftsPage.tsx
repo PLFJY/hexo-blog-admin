@@ -1,5 +1,4 @@
 import {
-  Body1,
   Button,
   Checkbox,
   Dialog,
@@ -14,7 +13,6 @@ import {
   Spinner,
   Text,
   Title1,
-  Title3,
   makeStyles,
   tokens,
 } from '@fluentui/react-components'
@@ -31,6 +29,14 @@ import { extractFrontMatterTitle } from '../shared/frontMatter'
 import { usePageStyles } from './pageStyles'
 
 const useDraftStyles = makeStyles({
+  pageHeader: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: tokens.spacingHorizontalM,
+    minWidth: 0,
+  },
   draftList: {
     display: 'grid',
     gap: tokens.spacingVerticalS,
@@ -225,15 +231,11 @@ export function DraftsPage() {
 
   return (
     <section className={styles.page}>
-      <header className={styles.header}>
+      <header className={draftStyles.pageHeader}>
         <Title1>{t('drafts.title')}</Title1>
-        <Body1>{t('drafts.description')}</Body1>
+        <Button appearance="primary" icon={<DocumentEditRegular />} onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
       </header>
       <section className={styles.card}>
-        <div className={styles.row}>
-          <Title3>{t('drafts.draftList')}</Title3>
-          <Button appearance="primary" icon={<DocumentEditRegular />} onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
-        </div>
         <div className={draftStyles.toolbar}>
           <div className={draftStyles.searchRow}>
             <Field label={t('drafts.search')}>

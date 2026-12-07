@@ -58,7 +58,6 @@ const useStyles = makeStyles({
     padding: tokens.spacingHorizontalXXL,
     '@media (max-width: 720px)': {
       padding: tokens.spacingHorizontalM,
-      overflowX: 'hidden',
       overflowY: 'auto',
       minHeight: 0,
       height: '100%',
