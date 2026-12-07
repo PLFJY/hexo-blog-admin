@@ -54,6 +54,15 @@ const useStyles = makeStyles({
   drawerPanelHost: {
     minWidth: 0,
     minHeight: 0,
+    width: '100%',
+    maxWidth: '100%',
+    boxSizing: 'border-box',
+  },
+  drawerBody: {
+    minWidth: 0,
+    width: '100%',
+    maxWidth: '100%',
+    boxSizing: 'border-box',
   },
   column: {
     minWidth: 0,
@@ -126,6 +135,7 @@ const useStyles = makeStyles({
   },
   statusBar: {
     gridColumn: "1 / -1",
+    gridRow: "5",
     display: "flex",
     justifyContent: "space-between",
     alignItems: "center",
@@ -850,7 +860,11 @@ export function ArticleMarkdownWorkspace({
   const [inlineDrawerHost, setInlineDrawerHost] = useState<HTMLDivElement | null>(null);
   const [overlayDrawerHost, setOverlayDrawerHost] = useState<HTMLDivElement | null>(null);
   const [auxiliaryPortalTarget] = useState<HTMLElement | null>(() =>
-    typeof document === "undefined" ? null : document.createElement("div"),
+    typeof document === "undefined" ? null : (() => {
+      const target = document.createElement("div")
+      Object.assign(target.style, { minWidth: "0", width: "100%", maxWidth: "100%", boxSizing: "border-box" })
+      return target
+    })(),
   );
   const [formattingToolbarHost, setFormattingToolbarHost] = useState<HTMLDivElement | null>(null);
   const useInlineDrawer = workspaceWidth >= 1240;
@@ -2419,7 +2433,7 @@ export function ArticleMarkdownWorkspace({
               {t("editor.auxiliaryPanel")}
             </DrawerHeaderTitle>
           </DrawerHeader>
-          <DrawerBody><div ref={setInlineDrawerHost} className={styles.drawerPanelHost} /></DrawerBody>
+          <DrawerBody className={styles.drawerBody}><div ref={setInlineDrawerHost} className={styles.drawerPanelHost} /></DrawerBody>
         </InlineDrawer>
       ) : null}
     </div>
@@ -2439,7 +2453,7 @@ export function ArticleMarkdownWorkspace({
             {t("editor.auxiliaryPanel")}
           </DrawerHeaderTitle>
         </DrawerHeader>
-        <DrawerBody><div ref={setOverlayDrawerHost} className={styles.drawerPanelHost} /></DrawerBody>
+        <DrawerBody className={styles.drawerBody}><div ref={setOverlayDrawerHost} className={styles.drawerPanelHost} /></DrawerBody>
       </OverlayDrawer>
     ) : null}
     {auxiliaryPanel && auxiliaryPortalTarget ? createPortal(auxiliaryPanelContent, auxiliaryPortalTarget) : null}

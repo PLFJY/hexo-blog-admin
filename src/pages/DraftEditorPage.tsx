@@ -343,6 +343,7 @@ type State =
       drafts: DraftRecord[]
       assets: DraftAsset[]
       sourceAssets: PostAsset[]
+      postIndex: PostTreeResponse
       publicConfig?: PublicConfigResponse
       postRelativeIds: string[]
       editRequests?: MarkdownEditRequest[]
@@ -719,6 +720,7 @@ export function DraftEditorPage() {
             drafts: draftList.drafts,
             assets,
             sourceAssets,
+            postIndex,
             publicConfig,
             postRelativeIds: postIndex.posts.map((post) => post.relativeId),
             assetObjectUrls: {},
@@ -751,6 +753,7 @@ export function DraftEditorPage() {
                     ? {
                         ...current,
                         sourceAssets: current.draft.relativeId === nextDraft.relativeId ? freshSourceAssets : current.sourceAssets,
+                        postIndex: freshIndex,
                         postRelativeIds: freshIndex.posts.map((post) => post.relativeId),
                       }
                     : current,
@@ -1624,9 +1627,9 @@ export function DraftEditorPage() {
               <ArticlePropertiesPanel
                 markdown={state.draft.markdown}
                 relativeId={state.draft.relativeId}
-                tagOptions={getCachedAdminIndex()?.tags ?? [...new Set((getCachedAdminIndex()?.posts ?? []).flatMap((post) => post.tags ?? []))]}
-                categoryOptions={getCachedAdminIndex()?.categories ?? [...new Set((getCachedAdminIndex()?.posts ?? []).flatMap((post) => post.categories ?? []))]}
-                timeZone={getCachedAdminIndex()?.site?.timezone}
+                tagOptions={state.postIndex.tags ?? [...new Set(state.postIndex.posts.flatMap((post) => post.tags ?? []))]}
+                categoryOptions={state.postIndex.categories ?? [...new Set(state.postIndex.posts.flatMap((post) => post.categories ?? []))]}
+                timeZone={state.postIndex.site?.timezone}
                 settledRequestId={state.settledPropertyRequestId}
                 disabled={Boolean(state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight)}
                 onOpenYamlSource={controls.openSourceAtFrontMatter}

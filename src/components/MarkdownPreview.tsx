@@ -21,19 +21,19 @@ const useStyles = makeStyles({
     maxWidth: '100%',
     overflow: 'auto',
     boxSizing: 'border-box',
-    padding: tokens.spacingVerticalXL,
+    padding: 0,
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground1,
     color: tokens.colorNeutralForeground1,
     lineHeight: tokens.lineHeightBase400,
-    '& > :first-child': {
+    '& [data-preview-content] > :first-child': {
       marginTop: 0,
     },
-    '& > :last-child': {
+    '& [data-preview-content] > :last-child': {
       marginBottom: 0,
     },
-    '& > :nth-last-child(2)': {
+    '& [data-preview-content] > :nth-last-child(2)': {
       marginBottom: 0,
     },
     '& h1': {
@@ -250,6 +250,14 @@ const useStyles = makeStyles({
       borderLeftColor: tokens.colorPaletteGreenBorder2,
       backgroundColor: tokens.colorPaletteGreenBackground1,
     },
+  },
+  content: {
+    width: '100%',
+    maxWidth: '800px',
+    marginInline: 'auto',
+    padding: `${tokens.spacingVerticalXL} ${tokens.spacingHorizontalXL}`,
+    boxSizing: 'border-box',
+    '@media (max-width: 600px)': { paddingInline: tokens.spacingHorizontalM },
   },
   rootFill: {
     height: '100%',
@@ -510,6 +518,8 @@ export function MarkdownPreview({
 
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(invalidateAfterImageChange)
     observer?.observe(element)
+    const content = element.querySelector<HTMLElement>('[data-preview-content]')
+    if (content) observer?.observe(content)
     element.addEventListener('error', fallbackPublicImage, true)
 
     const images = Array.from(element.querySelectorAll('img'))
@@ -535,13 +545,14 @@ export function MarkdownPreview({
   return (
     <>
       <div
-      className={mergeClasses(styles.root, fill && styles.rootFill)}
-      data-testid="markdown-preview-scroll"
+        className={mergeClasses(styles.root, fill && styles.rootFill)}
+        data-testid="markdown-preview-scroll"
         ref={rootRef}
         onClick={handleImageClick}
         onKeyDown={handleImageKeyDown}
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      >
+        <article className={styles.content} data-preview-content dangerouslySetInnerHTML={{ __html: html }} />
+      </div>
       <ImagePreviewDialog
         open={Boolean(imagePreview)}
         src={imagePreview?.src}

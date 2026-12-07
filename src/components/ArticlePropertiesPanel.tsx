@@ -1,6 +1,6 @@
-import { Button, Checkbox, Field, Input, Tag, TagGroup, TagPicker, TagPickerControl, TagPickerGroup, TagPickerInput, TagPickerList, TagPickerOption, Text, makeStyles, tokens } from '@fluentui/react-components'
+import { Button, Checkbox, Field, Input, Tag, TagGroup, TagPicker, TagPickerControl, TagPickerGroup, TagPickerInput, TagPickerList, TagPickerOption, Text, Textarea, makeStyles, tokens } from '@fluentui/react-components'
 import { ClockRegular } from '@fluentui/react-icons'
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { readFrontMatterProperties, setFrontMatterProperty, type FrontMatterPropertyEdit, type FrontMatterPropertyKey } from '../shared/frontMatter'
 
@@ -19,14 +19,18 @@ type PropertyState = {
 const propertyKeys: PropertyKey[] = ['title', 'date', 'updated', 'tags', 'categories', 'published']
 
 const useStyles = makeStyles({
-  root: { display: 'grid', gap: tokens.spacingVerticalM, minWidth: 0 },
-  heading: { display: 'grid', gap: tokens.spacingVerticalXXS },
-  fields: { display: 'grid', gap: tokens.spacingVerticalM, minWidth: 0 },
-  tagSection: { display: 'grid', gap: tokens.spacingVerticalXS, minWidth: 0 },
-  tagRow: { display: 'flex', gap: tokens.spacingHorizontalS, alignItems: 'end', minWidth: 0 },
-  tagInput: { flex: 1, minWidth: 0 },
-  tagPicker: { minWidth: 0, width: '100%' },
-  tagGroup: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalXS, minWidth: 0, maxWidth: '100%', width: '100%' },
+  root: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalM, minWidth: 0, width: '100%', maxWidth: '100%' },
+  heading: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalXXS, minWidth: 0 },
+  fields: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalM, minWidth: 0, width: '100%', maxWidth: '100%' },
+  field: { minWidth: 0, width: '100%', maxWidth: '100%' },
+  tagSection: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalXS, minWidth: 0, width: '100%', maxWidth: '100%' },
+  tagRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: tokens.spacingHorizontalS, alignItems: 'center', minWidth: 0, width: '100%', maxWidth: '100%' },
+  tagInput: { minWidth: 0, width: '100%', maxWidth: '100%' },
+  tagPicker: { minWidth: 0, width: '100%', maxWidth: '100%', '& input': { minWidth: 0, width: '100%', maxWidth: '100%' } },
+  tagGroup: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalXS, minWidth: 0, maxWidth: '100%', width: '100%', '& > *': { minWidth: 0, maxWidth: '100%' } },
+  tag: { minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' },
+  controlButton: { flexShrink: 0, whiteSpace: 'nowrap' },
+  titleInput: { minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box', resize: 'vertical', overflow: 'hidden' },
   actionRow: { position: 'sticky', top: 0, zIndex: 1, paddingBlock: tokens.spacingVerticalS, backgroundColor: tokens.colorNeutralBackground1, display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS, justifyContent: 'flex-end' },
   note: { color: tokens.colorNeutralForeground3 },
 })
@@ -159,9 +163,17 @@ export function ArticlePropertiesPanel({
   const [tagEntry, setTagEntry] = useState('')
   const [categoryEntry, setCategoryEntry] = useState('')
   const [message, setMessage] = useState('')
+  const titleInputRef = useRef<HTMLTextAreaElement>(null)
   // Retain the acknowledged baseline so a later Undo is a new document change,
   // rather than being compared against the already completed Apply request.
   if (form !== storedForm) setStoredForm(form)
+
+  useLayoutEffect(() => {
+    const textarea = titleInputRef.current
+    if (!textarea) return
+    textarea.style.height = 'auto'
+    textarea.style.height = `${textarea.scrollHeight}px`
+  }, [form.values.title])
 
   const hasChanges = form.dirty.size > 0 || form.relativeId !== form.relativeIdBaseline
   const conflictingKeys = propertyKeys.filter((key) => form.dirty.has(key)
@@ -217,7 +229,7 @@ export function ArticlePropertiesPanel({
 
   const listField = (key: 'tags' | 'categories', values: string[], label: string, inputValue: string, setInputValue: (value: string) => void, editable: boolean, suggestions: string[]) => (
     <div className={styles.tagSection}>
-      <Field label={label}>
+      <Field className={styles.field} label={label}>
         <TagPicker
           selectedOptions={values}
           disabled={disabled || parsed.status === 'invalid' || !editable}
@@ -226,7 +238,7 @@ export function ArticlePropertiesPanel({
           <TagPickerControl className={styles.tagPicker}>
             <TagPickerGroup>
               <TagGroup className={styles.tagGroup} dismissible onDismiss={(_, data) => removeListItem(key, values.indexOf(String(data.value)))}>
-                {values.map((value, index) => <Tag key={`${value}-${index}`} value={value} shape="rounded">{value}</Tag>)}
+                {values.map((value, index) => <Tag className={styles.tag} key={`${value}-${index}`} value={value} shape="rounded">{value}</Tag>)}
               </TagGroup>
             </TagPickerGroup>
             <TagPickerInput
@@ -264,22 +276,22 @@ export function ArticlePropertiesPanel({
       {parsed.status === 'invalid' ? <Text role="alert">{t('editor.articleProperties.invalidFrontMatter')}</Text> : null}
       <div className={styles.fields}>
         {relativeIdEditable ? (
-        <Field label={t('drafts.relativeIdLabel')}>
-            <Input value={form.relativeId} disabled={disabled} onChange={(_, data) => setForm((current) => ({ ...current, relativeId: data.value }))} />
+        <Field className={styles.field} label={t('drafts.relativeIdLabel')}>
+            <Input className={styles.tagInput} value={form.relativeId} disabled={disabled} onChange={(_, data) => setForm((current) => ({ ...current, relativeId: data.value }))} />
           </Field>
         ) : (
-          <Field label={t('drafts.relativeIdLabel')}>
-            <div className={styles.tagRow}><Input value={relativeId} readOnly /><Button disabled={disabled} onClick={onOpenChangeId}>{t('posts.changeId')}</Button></div>
+          <Field className={styles.field} label={t('drafts.relativeIdLabel')}>
+            <div className={styles.tagRow}><Input className={styles.tagInput} value={relativeId} readOnly /><Button className={styles.controlButton} disabled={disabled} onClick={onOpenChangeId}>{t('editor.articleProperties.changeIdAction')}</Button></div>
           </Field>
         )}
-        <Field label={t('editor.articleProperties.titleField')}>
-          <Input value={form.values.title} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('title', data.value)} />
+        <Field className={styles.field} label={t('editor.articleProperties.titleField')}>
+          <Textarea ref={titleInputRef} className={styles.titleInput} rows={1} value={form.values.title} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('title', data.value)} />
         </Field>
-        <Field label={t('editor.articleProperties.date')}>
-          <div className={styles.tagRow}><Input value={form.values.date} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('date', data.value)} placeholder="2026-12-06 12:30:00 +08:00" /><Button size="small" icon={<ClockRegular />} disabled={disabled || parsed.status === 'invalid'} onClick={() => updateProperty('date', currentHexoDate(timeZone))}>{t('editor.articleProperties.now')}</Button></div>
+        <Field className={styles.field} label={t('editor.articleProperties.date')}>
+          <div className={styles.tagRow}><Input className={styles.tagInput} value={form.values.date} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('date', data.value)} placeholder="2026-12-06 12:30:00 +08:00" /><Button className={styles.controlButton} icon={<ClockRegular />} disabled={disabled || parsed.status === 'invalid'} onClick={() => updateProperty('date', currentHexoDate(timeZone))}>{t('editor.articleProperties.now')}</Button></div>
         </Field>
-        <Field label={t('editor.articleProperties.updated')}>
-          <div className={styles.tagRow}><Input value={form.values.updated} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('updated', data.value)} /><Button size="small" icon={<ClockRegular />} disabled={disabled || parsed.status === 'invalid'} onClick={() => updateProperty('updated', currentHexoDate(timeZone))}>{t('editor.articleProperties.now')}</Button></div>
+        <Field className={styles.field} label={t('editor.articleProperties.updated')}>
+          <div className={styles.tagRow}><Input className={styles.tagInput} value={form.values.updated} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('updated', data.value)} /><Button className={styles.controlButton} icon={<ClockRegular />} disabled={disabled || parsed.status === 'invalid'} onClick={() => updateProperty('updated', currentHexoDate(timeZone))}>{t('editor.articleProperties.now')}</Button></div>
         </Field>
         {listField('tags', form.values.tags, t('editor.articleProperties.tags'), tagEntry, setTagEntry, parsed.tagsEditable, tagOptions)}
         {listField('categories', form.values.categories, t('editor.articleProperties.categories'), categoryEntry, setCategoryEntry, parsed.categoriesEditable, categoryOptions)}

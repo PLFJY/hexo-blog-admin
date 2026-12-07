@@ -1,13 +1,13 @@
-import { Button, makeStyles, tokens } from '@fluentui/react-components'
+import { Tab, TabList, makeStyles, tokens } from '@fluentui/react-components'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 export type ArticleAuxiliaryTab = 'assets' | 'properties'
 
 const useStyles = makeStyles({
-  root: { display: 'grid', gap: tokens.spacingVerticalM, minWidth: 0 },
-  tabs: { display: 'flex', gap: tokens.spacingHorizontalXS, borderBottom: `1px solid ${tokens.colorNeutralStroke2}` },
-  panel: { minWidth: 0 },
+  root: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalM, minWidth: 0, width: '100%', maxWidth: '100%' },
+  tabs: { minWidth: 0, maxWidth: '100%' },
+  panel: { minWidth: 0, width: '100%', maxWidth: '100%' },
 })
 
 export function ArticleAuxiliaryTabs({
@@ -25,10 +25,10 @@ export function ArticleAuxiliaryTabs({
   const { t } = useTranslation()
   return (
     <div className={styles.root}>
-      <div className={styles.tabs} role="tablist" aria-label={t('editor.auxiliaryPanel')}>
-        <Button role="tab" id="article-assets-tab" aria-controls="article-assets-panel" aria-selected={selected === 'assets'} appearance={selected === 'assets' ? 'primary' : 'subtle'} onClick={() => onSelect('assets')}>{t('editor.assetsTab')}</Button>
-        <Button role="tab" id="article-properties-tab" aria-controls="article-properties-panel" aria-selected={selected === 'properties'} appearance={selected === 'properties' ? 'primary' : 'subtle'} onClick={() => onSelect('properties')}>{t('editor.propertiesTab')}</Button>
-      </div>
+      <TabList className={styles.tabs} selectedValue={selected} aria-label={t('editor.auxiliaryPanel')} onTabSelect={(_, data) => onSelect(data.value as ArticleAuxiliaryTab)}>
+        <Tab id="article-assets-tab" value="assets" aria-controls="article-assets-panel">{t('editor.assetsTab')}</Tab>
+        <Tab id="article-properties-tab" value="properties" aria-controls="article-properties-panel">{t('editor.propertiesTab')}</Tab>
+      </TabList>
       <div className={styles.panel} role="tabpanel" id="article-assets-panel" aria-labelledby="article-assets-tab" hidden={selected !== 'assets'}>{assets}</div>
       <div className={styles.panel} role="tabpanel" id="article-properties-panel" aria-labelledby="article-properties-tab" hidden={selected !== 'properties'}>{properties}</div>
     </div>
