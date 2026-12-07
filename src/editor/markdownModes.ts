@@ -1,6 +1,7 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { type EditorState, StateField, type Extension, type Range } from '@codemirror/state'
-import { syntaxTree } from '@codemirror/language'
+import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language'
+import { tags } from '@lezer/highlight'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { draftly, ThemeEnum, type DecorationContext, type DraftlyPlugin } from 'draftly/editor'
 import {
@@ -57,6 +58,24 @@ const defaultEditorLabels: MarkdownEditorLabels = {
   categories: 'Categories',
   published: 'Published',
   unpublished: 'Unpublished',
+}
+
+// CodeMirror's fallback highlighting targets light backgrounds. Source and
+// split modes need an explicit palette that follows the editor theme.
+function markdownSourceHighlight(theme: MarkdownEditorTheme) {
+  const dark = theme === 'dark'
+  return syntaxHighlighting(HighlightStyle.define([
+    { tag: tags.heading, color: dark ? '#8cc8ff' : '#075a9c', fontWeight: 'bold' },
+    { tag: tags.link, color: dark ? '#a9d4ff' : '#075a9c', textDecoration: 'underline' },
+    { tag: [tags.url, tags.contentSeparator], color: dark ? '#80c4ff' : '#005a9e' },
+    { tag: [tags.processingInstruction, tags.meta, tags.list], color: dark ? '#b0b9c1' : '#525e68' },
+    { tag: tags.monospace, color: dark ? '#f1c88c' : '#805000' },
+    { tag: [tags.string, tags.labelName], color: dark ? '#a8d8a8' : '#28632d' },
+    { tag: tags.quote, color: dark ? '#b6c9b1' : '#435f3d' },
+    { tag: tags.emphasis, fontStyle: 'italic' },
+    { tag: tags.strong, fontWeight: 'bold' },
+    { tag: tags.strikethrough, textDecoration: 'line-through' },
+  ]))
 }
 
 type SafeResource = {
@@ -568,6 +587,7 @@ export function createMarkdownModeExtensions(
         base: markdownLanguage,
         extensions: sourceExtensions,
       }),
+      markdownSourceHighlight(theme),
       EditorView.lineWrapping,
     ]
   }
