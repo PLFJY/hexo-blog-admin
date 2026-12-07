@@ -13,8 +13,8 @@ const useStyles = makeStyles({
 
 const PanelEntrance = createMotionComponent({
   keyframes: [
-    { opacity: 0, transform: 'translateY(4px)' },
-    { opacity: 1, transform: 'translateY(0)' },
+    { opacity: 0 },
+    { opacity: 1 },
   ],
   duration: motionTokens.durationNormal,
   easing: motionTokens.curveDecelerateMid,

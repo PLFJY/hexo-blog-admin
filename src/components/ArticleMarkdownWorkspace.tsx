@@ -1,5 +1,5 @@
 import { EditorView } from "@codemirror/view";
-import { Button, DrawerBody, DrawerHeader, DrawerHeaderTitle, InlineDrawer, makeStyles, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, mergeClasses, OverlayDrawer, Tab, TabList, Tooltip, tokens } from "@fluentui/react-components";
+import { Button, createPresenceComponent, DrawerBody, DrawerHeader, DrawerHeaderTitle, InlineDrawer, makeStyles, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, mergeClasses, motionTokens, OverlayDrawer, Tab, TabList, Tooltip, tokens } from "@fluentui/react-components";
 import { DismissRegular, ImageRegular, OptionsRegular } from "@fluentui/react-icons";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -16,6 +16,12 @@ import type { ArticleAuxiliaryTab } from "./ArticleAuxiliaryTabs";
 
 const MarkdownPreview = lazy(() => import("./MarkdownPreview").then((module) => ({ default: module.MarkdownPreview })));
 const INLINE_DRAWER_WIDTH = 320;
+
+// Avoid transformed ancestors of native text inputs: iOS Safari can paint selection handles behind them.
+const OverlaySurfaceFade = createPresenceComponent({
+  enter: { keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: motionTokens.durationSlow, easing: motionTokens.curveDecelerateMid },
+  exit: { keyframes: [{ opacity: 1 }, { opacity: 0 }], duration: motionTokens.durationFast, easing: motionTokens.curveAccelerateMid },
+});
 
 const useStyles = makeStyles({
   root: {
@@ -2442,6 +2448,7 @@ export function ArticleMarkdownWorkspace({
     {auxiliaryPanel && !useInlineDrawer ? (
       <OverlayDrawer
         open={auxiliaryPanelOpen}
+        surfaceMotion={{ children: (_, props) => <OverlaySurfaceFade {...props}>{props.children}</OverlaySurfaceFade> }}
         onOpenChange={(_, data) => setAuxiliaryPanelOpen(data.open)}
         position="end"
         size="medium"

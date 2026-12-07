@@ -1491,7 +1491,7 @@ export function DraftEditorPage() {
     })
   }
   return (
-    <ContentPresence>
+    <ContentPresence fadeOnly>
     <section className={mergeClasses(styles.page, styles.editorWorkspacePage)}>
       {relativeIdValidationMessage ? (
         <section className={styles.pageBanner} role="alert" aria-live="polite">

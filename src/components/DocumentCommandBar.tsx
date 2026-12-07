@@ -62,6 +62,15 @@ const useStyles = makeStyles({
     '& button': { minHeight: '44px' },
   },
   moreButton: { minWidth: '44px', minHeight: '44px' },
+  notice: {
+    minWidth: 0,
+    maxWidth: '100%',
+    boxSizing: 'border-box',
+    gridTemplateColumns: 'auto minmax(0, 1fr) auto',
+    gridTemplateAreas: '"icon body actions" "secondaryActions secondaryActions secondaryActions"',
+    whiteSpace: 'normal',
+  },
+  noticeBody: { minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' },
 })
 
 export type MobileDocumentAction = { id: string; label: string; disabled?: boolean; onSelect: () => void }
@@ -125,8 +134,8 @@ export function DocumentCommandBar({
     </header>
     {notice ? (
       <ContentPresence>
-      <MessageBar role="status">
-        <MessageBarBody>{notice}</MessageBarBody>
+      <MessageBar className={styles.notice} role="status">
+        <MessageBarBody className={styles.noticeBody}>{notice}</MessageBarBody>
         {onDismissNotice ? <MessageBarActions containerAction={
           <Tooltip content={t('actions.close')} relationship="label">
             <Button appearance="subtle" icon={<DismissRegular />} aria-label={t('actions.close')} onClick={onDismissNotice} />

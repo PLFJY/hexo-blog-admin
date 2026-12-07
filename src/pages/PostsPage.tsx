@@ -105,8 +105,15 @@ const usePostStyles = makeStyles({
   },
   bulkCommands: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: tokens.spacingHorizontalS },
   controls: { display: 'grid', gap: tokens.spacingVerticalM },
-  controlRow: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: tokens.spacingHorizontalM, alignItems: 'end' },
-  filterSelect: { minWidth: 0 },
+  controlRow: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))',
+    gap: tokens.spacingHorizontalM,
+    alignItems: 'end',
+    minWidth: 0,
+    '@media (max-width: 600px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
+  },
+  filterSelect: { minWidth: 0, '& > .fui-Input, & > .fui-Select': { minWidth: 0, width: '100%', boxSizing: 'border-box' } },
   dangerPrimaryButton: {
     color: tokens.colorNeutralForegroundOnBrand,
     backgroundColor: tokens.colorPaletteRedBackground3,
@@ -551,7 +558,7 @@ export function PostsPage() {
         <section className={styles.card} aria-busy={state.syncing}>
           <div className={localStyles.controls}>
             <div className={localStyles.controlRow}>
-              <Field label={t('posts.search')}>
+              <Field label={t('posts.search')} className={localStyles.filterSelect}>
                 <Input aria-label={t('posts.search')} value={state.query} onChange={(_, data) => setState((current) => current.status === 'ready' ? { ...current, query: data.value, selectedRelativeIds: [] } : current)} />
               </Field>
               <Field label={t('posts.statusFilter')} className={localStyles.filterSelect}>
