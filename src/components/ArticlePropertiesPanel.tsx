@@ -170,7 +170,28 @@ export function ArticlePropertiesPanel({
   const [tagEntry, setTagEntry] = useState('')
   const [categoryEntry, setCategoryEntry] = useState('')
   const [message, setMessage] = useState('')
+  const pickerScrollTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const titleInputRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => () => clearTimeout(pickerScrollTimer.current), [])
+
+  const keepPickerVisible = (open: boolean) => {
+    clearTimeout(pickerScrollTimer.current)
+    if (!open) return
+    const input = document.activeElement
+    if (!(input instanceof HTMLInputElement)) return
+    pickerScrollTimer.current = setTimeout(() => {
+      if (document.activeElement !== input || !input.isConnected) return
+      const scroller = input.closest<HTMLElement>('.fui-DrawerBody')
+      if (!scroller) return
+      const rect = input.getBoundingClientRect()
+      const bounds = scroller.getBoundingClientRect()
+      const viewport = window.visualViewport
+      const top = Math.max(bounds.top, viewport?.offsetTop ?? 0) + 12
+      const bottom = Math.min(bounds.bottom, viewport ? viewport.offsetTop + viewport.height : window.innerHeight) - 12
+      if (rect.bottom > bottom) scroller.scrollTop += rect.bottom - bottom
+      else if (rect.top < top) scroller.scrollTop -= top - rect.top
+    }, 300)
+  }
   // Retain the acknowledged baseline so a later Undo is a new document change,
   // rather than being compared against the already completed Apply request.
   if (form !== storedForm) setStoredForm(form)
@@ -261,6 +282,7 @@ export function ArticlePropertiesPanel({
         <TagPicker
           selectedOptions={values}
           disabled={disabled || parsed.status === 'invalid' || !editable}
+          onOpenChange={(_, data) => keepPickerVisible(data.open)}
           onOptionSelect={(_, data) => { updateProperty(key, data.selectedOptions); setInputValue('') }}
         >
           <TagPickerControl className={styles.tagPicker}>
