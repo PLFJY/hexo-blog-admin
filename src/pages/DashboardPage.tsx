@@ -1,11 +1,12 @@
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
-import { Button, Spinner, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
+import { Button, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowClockwiseRegular, DocumentEditRegular, OpenRegular } from '@fluentui/react-icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink, useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { PendingIcon } from '../components/PendingIcon'
 import { StatusBadge } from '../components/StatusBadge'
 import { ApiError, getJson } from '../lib/apiClient'
 import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
@@ -16,16 +17,6 @@ import type { PostTreeResponse } from '../shared/postTypes'
 import { usePageStyles } from './pageStyles'
 
 const useStyles = makeStyles({
-  syncingIndicator: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: tokens.spacingHorizontalS,
-    color: tokens.colorBrandForeground1,
-    padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalM}`,
-    borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorBrandBackground2,
-    fontSize: tokens.fontSizeBase200,
-  },
   metrics: {
     display: 'grid',
     gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
@@ -43,7 +34,8 @@ const useStyles = makeStyles({
     minWidth: 0,
   },
   metricCardLink: {
-    transition: 'border-color 0.15s ease, background-color 0.15s ease',
+    transition: `border-color ${tokens.durationFaster} ${tokens.curveEasyEase}, background-color ${tokens.durationFaster} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
     ':hover': {
       borderTopColor: tokens.colorNeutralStroke1Hover,
       borderRightColor: tokens.colorNeutralStroke1Hover,
@@ -76,7 +68,8 @@ const useStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground1,
     color: tokens.colorNeutralForeground1,
     textDecorationLine: 'none',
-    transition: 'all 0.1s cubic-bezier(0.4, 0, 0.2, 1)',
+    transition: `border-color ${tokens.durationUltraFast} ${tokens.curveEasyEase}, background-color ${tokens.durationUltraFast} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
     ':hover': {
       borderTopColor: tokens.colorNeutralStroke1Hover,
       borderRightColor: tokens.colorNeutralStroke1Hover,
@@ -197,21 +190,15 @@ export function DashboardPage() {
       <header className={styles.header}>
         <div style={{ display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalM }}>
           <Title1>{t('dashboard.title')}</Title1>
-          {state.status === 'ready' && state.syncing && (
-            <div className={localStyles.syncingIndicator}>
-              <Spinner size="tiny" />
-              <Text size={200}>{t('dashboard.syncing')}</Text>
-            </div>
-          )}
         </div>
         {state.syncMessage ? <Text role="status">{t('dashboard.refreshLimited', { message: state.syncMessage })}</Text> : null}
         <div className={styles.row}>
           <Button appearance="primary" icon={<DocumentEditRegular />} onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
           <Button as="a" href={state.setup.config.BLOG_PUBLIC_URL} target="_blank" rel="noreferrer" icon={<OpenRegular />} disabled={!state.setup.config.BLOG_PUBLIC_URL}>{t('dashboard.openSite')}</Button>
-          <Button appearance="subtle" icon={<ArrowClockwiseRegular />} onClick={load} disabled={state.syncing}>{t('actions.refresh')}</Button>
+          <Button appearance="subtle" aria-busy={Boolean(state.syncing)} icon={<PendingIcon pending={Boolean(state.syncing)}><ArrowClockwiseRegular /></PendingIcon>} onClick={load} disabled={state.syncing}>{t('actions.refresh')}</Button>
         </div>
       </header>
-      <section className={styles.card}>
+        <section className={styles.card} aria-busy={state.syncing}>
         <div className={styles.row}>
           <Title3>{t('dashboard.recentDrafts')}</Title3>
           <Button as="a" href="/drafts" appearance="subtle">

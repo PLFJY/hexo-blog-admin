@@ -50,6 +50,11 @@ const useStyles = makeStyles({
     overflow: "hidden",
     borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground1,
+    animationName: { from: { opacity: 0 }, to: { opacity: 1 } },
+    animationDuration: tokens.durationFast,
+    animationTimingFunction: tokens.curveDecelerateMid,
+    animationFillMode: 'both',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   },
   drawerPanelHost: {
     minWidth: 0,

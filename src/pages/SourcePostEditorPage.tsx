@@ -17,6 +17,7 @@ import { getEditorDocumentStatus } from '../lib/editorDocumentStatus'
 import { EditorConflictResolverDialog } from '../components/EditorConflictResolverDialog'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { PendingIcon } from '../components/PendingIcon'
 import type { MermaidRenderError } from '../components/MarkdownPreview'
 import { MarkdownAssetPanel } from '../components/MarkdownAssetPanel'
 import type { MarkdownAssetPanelHandle } from '../components/MarkdownAssetPanel'
@@ -219,7 +220,7 @@ export function SourcePostEditorPage() {
   const { status: recoveryStatus } = useEditorSnapshotPersistence(recoverySnapshotRef, recoverySnapshot, showRecoverySaveFailure, activeSnapshotScope)
   const documentStatus = getEditorDocumentStatus({
     hasConflict: Boolean(state.status === 'ready' && state.conflict),
-    busy: state.status === 'ready'
+    busy: state.status === 'ready' && !state.directPublishConfirmOpen
       ? state.savingDraft ? t('actions.saving') : state.publishingDirectly ? t('actions.publishing') : state.committing || state.changingId ? t('actions.submitting') : undefined
       : undefined,
     cloudSaved: state.status === 'ready' && state.markdown === state.baseMarkdown,
@@ -541,27 +542,27 @@ export function SourcePostEditorPage() {
     const markdown = state.markdown
     operationInFlightRef.current = true
     setState((current) => current.status === 'ready'
-      ? { ...current, publishingDirectly: true, directPublishConfirmOpen: false, message: t('posts.directPublishing') }
+      ? { ...current, publishingDirectly: true, message: t('posts.directPublishing') }
       : current)
     try {
       const errors = await validateMermaidMarkdown(markdown)
       if (activeRelativeIdRef.current !== operationRelativeId) return
       if (markdownRef.current !== markdown) {
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-          ? { ...current, publishingDirectly: false, directPublishConfirmOpen: false, message: t('posts.mermaidPublishRetry') }
+          ? { ...current, publishingDirectly: false, message: t('posts.mermaidPublishRetry') }
           : current)
         return
       }
       setMermaidErrors(errors)
       if (errors.length > 0) {
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-          ? { ...current, publishingDirectly: false, directPublishConfirmOpen: false, message: t('posts.mermaidPublishBlocked') }
+          ? { ...current, publishingDirectly: false, message: t('posts.mermaidPublishBlocked') }
           : current)
         return
       }
       if (!state.baseRevision) {
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-          ? { ...current, publishingDirectly: false, directPublishConfirmOpen: false, message: t('posts.sourceRevisionMissing') }
+          ? { ...current, publishingDirectly: false, message: t('posts.sourceRevisionMissing') }
           : current)
         return
       }
@@ -604,12 +605,14 @@ export function SourcePostEditorPage() {
           }, { id: createMarkdownEditRequestId(), documentKey: operationRelativeId, kind: 'replace-document', markdown: response.markdown, expectedMarkdown: markdown, source: 'server-response' })
         : current)
     } catch (error) {
-      if (await loadLatestPostConflict(operationRelativeId, error)) return
+      if (await loadLatestPostConflict(operationRelativeId, error)) {
+        setState((current) => current.status === 'ready' ? { ...current, directPublishConfirmOpen: false } : current)
+        return
+      }
       setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
         ? {
             ...current,
             publishingDirectly: false,
-            directPublishConfirmOpen: false,
             message: getUserFacingErrorMessage(error),
           }
         : current)
@@ -712,22 +715,22 @@ export function SourcePostEditorPage() {
             onBack={() => navigate('/posts')}
             title={state.post.post.title || state.post.post.relativeId}
             status={documentStatus}
-            notice={state.savedDraft ? undefined : state.message}
+            notice={state.savedDraft || state.directPublishConfirmOpen ? undefined : state.message}
             onDismissNotice={() => setState((current) => current.status === 'ready' ? { ...current, message: undefined } : current)}
-            mobilePrimaryAction={<Button appearance="primary" size="small" icon={<SaveRegular />} onClick={saveAsDraft} disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>}
+            mobilePrimaryAction={<Button appearance="primary" size="small" icon={<PendingIcon pending={Boolean(state.savingDraft)}><SaveRegular /></PendingIcon>} onClick={saveAsDraft} disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{t('posts.createDraft')}</Button>}
             mobileMoreActions={[
-              { id: 'publish', label: t('posts.directPublish'), disabled: Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: () => setState((current) => current.status === 'ready' && !current.editRequests?.length ? { ...current, directPublishConfirmOpen: true } : current) },
+              { id: 'publish', label: t('posts.directPublish'), disabled: Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0, onSelect: () => setState((current) => current.status === 'ready' && !current.editRequests?.length ? { ...current, directPublishConfirmOpen: true, message: undefined } : current) },
               { id: 'change-id', label: t('posts.changeId'), disabled: state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight, onSelect: () => setChangeIdOpen(true) },
               { id: 'delete', label: t('posts.deletePost'), disabled: state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight, onSelect: () => setDeleteConfirmationOpen(true) },
             ]}
             actions={<>
-          <Button appearance="primary" icon={<SaveRegular />} onClick={saveAsDraft} disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{state.savingDraft ? t('actions.saving') : t('posts.createDraft')}</Button>
+          <Button appearance="primary" icon={<PendingIcon pending={Boolean(state.savingDraft)}><SaveRegular /></PendingIcon>} onClick={saveAsDraft} disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight}>{t('posts.createDraft')}</Button>
           <Button
-            icon={<RocketRegular />}
-            onClick={() => setState({ ...state, directPublishConfirmOpen: true })}
+            icon={<PendingIcon pending={!state.directPublishConfirmOpen && Boolean(state.publishingDirectly)}><RocketRegular /></PendingIcon>}
+            onClick={() => setState((current) => current.status === 'ready' ? { ...current, directPublishConfirmOpen: true, message: undefined } : current)}
             disabled={Boolean(state.editRequests?.length) || state.committing || state.publishingDirectly || state.changingId || state.savingDraft || state.assetOperationsInFlight || mermaidErrors.length > 0}
           >
-            {state.publishingDirectly ? t('actions.publishing') : t('posts.directPublish')}
+            {t('posts.directPublish')}
           </Button>
           <DeletePostDialog open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen} disabled={state.committing || state.publishingDirectly || state.savingDraft || state.changingId || state.assetOperationsInFlight} onConfirm={deletePost} />
           <ChangeIdDialog
@@ -896,6 +899,7 @@ export function SourcePostEditorPage() {
         submitting={Boolean(state.publishingDirectly)}
         title={state.post.post.title || state.post.post.relativeId}
         targetPath={state.post.post.path}
+        message={state.message}
         onCancel={() => setState({ ...state, directPublishConfirmOpen: false })}
         onConfirm={publishDirectly}
       />
@@ -952,6 +956,7 @@ function DirectPublishDialog({
   submitting,
   title,
   targetPath,
+  message,
   onCancel,
   onConfirm,
 }: {
@@ -959,6 +964,7 @@ function DirectPublishDialog({
   submitting: boolean
   title: string
   targetPath: string
+  message?: string
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -973,11 +979,12 @@ function DirectPublishDialog({
             <Text weight="semibold">{title}</Text>
             <Text block>{targetPath}</Text>
             <Text>{t('posts.directPublishDescription')}</Text>
+            {submitting ? <Text role="status">{t('posts.directPublishing')}</Text> : message ? <Text role="alert">{message}</Text> : null}
           </DialogContent>
           <DialogActions>
             <Button onClick={onCancel} disabled={submitting}>{t('actions.cancel')}</Button>
-            <Button appearance="primary" icon={<RocketRegular />} onClick={onConfirm} disabled={submitting}>
-              {submitting ? t('actions.publishing') : t('posts.confirmDirectPublish')}
+            <Button appearance="primary" icon={<PendingIcon pending={submitting}><RocketRegular /></PendingIcon>} onClick={onConfirm} disabled={submitting}>
+              {t('posts.confirmDirectPublish')}
             </Button>
           </DialogActions>
         </DialogBody>

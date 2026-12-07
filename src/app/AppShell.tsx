@@ -27,7 +27,8 @@ const useStyles = makeStyles({
     flexGrow: 1,
     minHeight: 0,
     height: '100%',
-    transition: 'grid-template-columns 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+    transition: `grid-template-columns ${tokens.durationGentle} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
     '@media (max-width: 720px)': {
       display: 'flex',
       flexDirection: 'column',
@@ -87,9 +88,10 @@ const useStyles = makeStyles({
       from: { opacity: 0 },
       to: { opacity: 1 },
     },
-    animationDuration: '0.4s',
-    animationTimingFunction: 'cubic-bezier(0.4, 0, 0.2, 1)',
+    animationDuration: tokens.durationFast,
+    animationTimingFunction: tokens.curveDecelerateMid,
     animationFillMode: 'both',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   },
 })
 

@@ -11,18 +11,18 @@ import {
   Field,
   Input,
   Select,
-  Spinner,
   Text,
   Title1,
   makeStyles,
   tokens,
 } from '@fluentui/react-components'
-import { DeleteRegular, DocumentEditRegular } from '@fluentui/react-icons'
+import { DeleteRegular, DocumentEditRegular, ArrowClockwiseRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { PendingIcon } from '../components/PendingIcon'
 import { readListViewContext, useListViewContext } from '../lib/listViewContext'
 import { getJson, sendJson } from '../lib/apiClient'
 import type { BatchDraftsResponse, DraftListResponse, DraftRecord } from '../shared/draftTypes'
@@ -54,7 +54,8 @@ const useDraftStyles = makeStyles({
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground1,
-    transition: 'all 0.15s cubic-bezier(0.4, 0, 0.2, 1)',
+    transition: `border-color ${tokens.durationFaster} ${tokens.curveEasyEase}, background-color ${tokens.durationFaster} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
     ':hover': {
       borderTopColor: tokens.colorNeutralStroke1Hover,
       borderRightColor: tokens.colorNeutralStroke1Hover,
@@ -211,7 +212,6 @@ export function DraftsPage() {
   const removeSelectedDrafts = () => {
     if (state.status !== 'ready' || state.selectedDraftIds.length === 0 || state.batchDeleting) return
     const drafts = state.drafts.filter((draft) => state.selectedDraftIds.includes(draft.id))
-    setBatchConfirmOpen(false)
     setState((current) => current.status === 'ready' ? { ...current, batchDeleting: true, message: undefined } : current)
     void sendJson<BatchDraftsResponse>('/drafts/batch', 'POST', {
       drafts: drafts.map((draft) => ({ id: draft.id, expectedRevision: draft.revision, expectedGenerationId: draft.generationId })),
@@ -221,6 +221,7 @@ export function DraftsPage() {
         requestSequence.current += 1
         const deleted = new Set(response.draftIds)
         setState((current) => current.status === 'ready' ? { ...current, drafts: current.drafts.filter((draft) => !deleted.has(draft.id)), selectedDraftIds: [], batchDeleting: false, message: t('drafts.batchDeleteSuccess', { count: response.deleted }) } : current)
+        setBatchConfirmOpen(false)
       })
       .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchDeleting: false, message: getUserFacingErrorMessage(error) } : current))
   }
@@ -251,7 +252,7 @@ export function DraftsPage() {
                   <option value="title">{t('drafts.sortTitle')}</option>
                 </Select>
               </Field>
-              <Button style={{ alignSelf: 'end' }} onClick={load} disabled={state.refreshing || state.batchDeleting} icon={state.refreshing ? <Spinner size="tiny" /> : undefined}>{t('drafts.refresh')}</Button>
+              <Button style={{ alignSelf: 'end' }} onClick={load} disabled={state.refreshing || state.batchDeleting} aria-busy={Boolean(state.refreshing)} icon={<PendingIcon pending={Boolean(state.refreshing)}><ArrowClockwiseRegular /></PendingIcon>}>{t('drafts.refresh')}</Button>
             </div>
           </div>
           {state.message ? <Text role="status">{state.message}</Text> : null}
@@ -259,7 +260,10 @@ export function DraftsPage() {
         <div className={draftStyles.bulkBar}>
           <Checkbox checked={visibleDrafts.length > 0 && visibleDrafts.every((draft) => state.selectedDraftIds.includes(draft.id)) ? true : visibleDrafts.some((draft) => state.selectedDraftIds.includes(draft.id)) ? 'mixed' : false} disabled={visibleDrafts.length === 0 || state.batchDeleting} onChange={selectAllDrafts} label={t('drafts.selectAll')} />
           <Text>{t('drafts.selectedCount', { count: state.selectedDraftIds.length })}</Text>
-          {state.selectedDraftIds.length > 0 ? <Button appearance="secondary" disabled={Boolean(state.batchDeleting)} icon={state.batchDeleting ? <Spinner size="tiny" /> : <DeleteRegular />} onClick={() => setBatchConfirmOpen(true)}>{t('drafts.deleteSelected')}</Button> : null}
+          {state.selectedDraftIds.length > 0 ? <Button appearance="secondary" disabled={Boolean(state.batchDeleting)} icon={<DeleteRegular />} onClick={() => {
+            setState((current) => current.status === 'ready' ? { ...current, message: undefined } : current)
+            setBatchConfirmOpen(true)
+          }}>{t('drafts.deleteSelected')}</Button> : null}
         </div>
         <ul className={draftStyles.draftList}>
           {visibleDrafts.map((draft) => (
@@ -268,7 +272,8 @@ export function DraftsPage() {
               <Button
                 appearance="subtle"
                 className={draftStyles.draftOpenButton}
-                icon={state.openingDraftId === draft.id ? <Spinner size="tiny" /> : <DocumentEditRegular />}
+                icon={<PendingIcon pending={state.openingDraftId === draft.id}><DocumentEditRegular /></PendingIcon>}
+                aria-busy={state.openingDraftId === draft.id}
                 disabled={state.openingDraftId === draft.id || state.batchDeleting}
                 onClick={() => openDraft(draft)}
               >
@@ -292,9 +297,10 @@ export function DraftsPage() {
           <DialogBody>
             <DialogTitle>{t('drafts.confirmBatchDeleteTitle')}</DialogTitle>
             <DialogContent>{t('drafts.confirmBatchDeleteDescription', { count: state.selectedDraftIds.length })}</DialogContent>
+            {state.batchDeleting ? <DialogContent role="status">{t('actions.deleting')}</DialogContent> : state.message ? <DialogContent role="alert">{state.message}</DialogContent> : null}
             <DialogActions className={draftStyles.confirmActions}>
-              <Button onClick={() => setBatchConfirmOpen(false)}>{t('actions.cancel')}</Button>
-              <Button appearance="primary" className={draftStyles.dangerPrimaryButton} icon={<DeleteRegular />} onClick={removeSelectedDrafts}>{t('drafts.deleteSelected')}</Button>
+              <Button disabled={Boolean(state.batchDeleting)} onClick={() => setBatchConfirmOpen(false)}>{t('actions.cancel')}</Button>
+              <Button disabled={Boolean(state.batchDeleting)} aria-busy={Boolean(state.batchDeleting)} appearance="primary" className={draftStyles.dangerPrimaryButton} icon={<PendingIcon pending={Boolean(state.batchDeleting)}><DeleteRegular /></PendingIcon>} onClick={removeSelectedDrafts}>{t('drafts.deleteSelected')}</Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
@@ -310,7 +316,7 @@ function DeleteDraftPopover({ disabled, busy, onConfirm }: { disabled?: boolean;
 
   return (
     <>
-      <Button appearance="subtle" icon={busy ? <Spinner size="tiny" /> : <DeleteRegular />} disabled={disabled} onClick={() => setOpen(true)} aria-label={t('drafts.deleteDraft')} title={t('drafts.deleteDraft')} />
+      <Button appearance="subtle" icon={<PendingIcon pending={Boolean(busy)}><DeleteRegular /></PendingIcon>} aria-busy={Boolean(busy)} disabled={disabled} onClick={() => setOpen(true)} aria-label={t('drafts.deleteDraft')} title={t('drafts.deleteDraft')} />
       <Dialog open={open} modalType="modal" onOpenChange={(_, data) => !disabled && setOpen(data.open)}>
         <DialogSurface>
           <DialogBody>

@@ -78,9 +78,10 @@ const useSetupStyles = makeStyles({
       from: { opacity: 0, transform: 'translateY(8px)' },
       to: { opacity: 1, transform: 'translateY(0)' },
     },
-    animationDuration: '0.22s',
-    animationTimingFunction: 'cubic-bezier(0.4, 0, 0.2, 1)',
+    animationDuration: tokens.durationFast,
+    animationTimingFunction: tokens.curveDecelerateMid,
     animationFillMode: 'both',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   },
   missingList: {
     display: 'grid',
@@ -209,9 +210,10 @@ const useSetupStyles = makeStyles({
         transform: 'scale(1)',
       },
     },
-    animationDuration: '0.36s',
-    animationTimingFunction: 'cubic-bezier(0.4, 0, 0.2, 1)',
+    animationDuration: tokens.durationGentle,
+    animationTimingFunction: tokens.curveEasyEase,
     animationFillMode: 'both',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   },
   shellContent: {
     display: 'grid',
@@ -222,9 +224,10 @@ const useSetupStyles = makeStyles({
       from: { opacity: 1, transform: 'translateY(0)' },
       to: { opacity: 0, transform: 'translateY(-6px)' },
     },
-    animationDuration: '0.18s',
-    animationTimingFunction: 'cubic-bezier(0.4, 0, 0.2, 1)',
+    animationDuration: tokens.durationFaster,
+    animationTimingFunction: tokens.curveAccelerateMid,
     animationFillMode: 'both',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   },
 })
 

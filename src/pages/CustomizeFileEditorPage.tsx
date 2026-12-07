@@ -8,6 +8,7 @@ import { UnsavedConfigurationGuard } from '../components/UnsavedConfigurationGua
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
 import { MarkdownEditor } from '../components/MarkdownEditor'
+import { PendingIcon } from '../components/PendingIcon'
 import { getJson, sendJson } from '../lib/apiClient'
 import type { CustomizeFileResponse, CustomizeSaveResponse } from '../shared/customizeTypes'
 import { usePageStyles } from './pageStyles'
@@ -99,9 +100,9 @@ export function CustomizeFileEditorPage() {
       ) : null}
       <section className={styles.card}>
         <div className={styles.stickyActionRow}>
-          {state.content !== state.serverContent ? <Text role="status">{t('customize.unsavedChanges')}</Text> : null}
-          <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={state.saving}>
-            {state.saving ? t('actions.saving') : t('actions.save')}
+          {state.saving ? <Text role="status">{t('actions.saving')}</Text> : state.content !== state.serverContent ? <Text role="status">{t('customize.unsavedChanges')}</Text> : null}
+          <Button appearance="primary" icon={<PendingIcon pending={Boolean(state.saving)}><SaveRegular /></PendingIcon>} onClick={save} disabled={state.saving}>
+            {t('actions.save')}
           </Button>
         </div>
         <MarkdownEditor value={state.content} onChange={(content) => setState((current) => current.status === 'ready' ? { ...current, content } : current)} />

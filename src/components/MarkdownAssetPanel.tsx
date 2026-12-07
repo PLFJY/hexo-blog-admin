@@ -34,6 +34,7 @@ import type { DraftAsset, DraftAssetListResponse, DraftAssetUploadResponse, Imag
 import type { PostAsset } from '../shared/postTypes'
 import { ImageCompressionDialog } from './ImageCompressionDialog'
 import { ImagePreviewDialog } from './ImagePreviewDialog'
+import { PendingIcon } from './PendingIcon'
 
 const useStyles = makeStyles({
   hiddenInput: { display: 'none' },
@@ -243,6 +244,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   const { assetPublicUrlDebug } = useAdminBackground()
   const [message, setMessage] = useState<{ operationToken: object; kind: 'success' | 'error' | 'info'; text: string } | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [refreshingToken, setRefreshingToken] = useState<object | null>(null)
   const [sourceRenameAsset, setSourceRenameAsset] = useState<ImageWarehouseSourceAsset | null>(null)
   const [tempRenameAsset, setTempRenameAsset] = useState<(DraftAsset & { kind: 'temp' }) | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ImageWarehouseSourceAsset | (DraftAsset & { kind: 'temp' }) | null>(null)
@@ -322,6 +324,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
   ]
   const visibleMessage = message?.operationToken === operationToken ? message : null
   const visibleCompressionDialog = compressionDialog?.operationToken === operationToken ? compressionDialog : null
+  const refreshing = refreshingToken === operationToken
 
   const refresh = useCallback(async (targetDraftId = draftId, expectedToken: object = operationToken, targetRelativeId = relativeId) => {
     if (!targetDraftId) return
@@ -640,7 +643,16 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
           <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ClipboardPasteRegular />} aria-label={t('assets.uploadFromClipboard')} onClick={() => void uploadFromClipboard()} disabled={!relativeId || uploadDisabled || operationsDisabled} />
         </Tooltip>
         <Tooltip content={t('actions.refresh')} relationship="label">
-          <Button className={styles.itemAction} appearance="subtle" size="small" icon={<ArrowClockwiseRegular />} aria-label={t('actions.refresh')} onClick={() => void refresh()} disabled={!draftId} />
+          <Button className={styles.itemAction} appearance="subtle" size="small" aria-busy={refreshing} icon={<PendingIcon pending={refreshing} size={16}><ArrowClockwiseRegular /></PendingIcon>} aria-label={t('actions.refresh')} onClick={() => {
+            const expectedToken = operationToken
+            if (!draftId || refreshing || operationsDisabled) return
+            setRefreshingToken(expectedToken)
+            void refresh(draftId, expectedToken).catch((error: unknown) => {
+              setMessageForOperation(expectedToken, { kind: 'error', text: getUserFacingErrorMessage(error) })
+            }).finally(() => {
+              if (contextRef.current.operationToken === expectedToken) setRefreshingToken(null)
+            })
+          }} disabled={!draftId || refreshing || operationsDisabled} />
         </Tooltip>
       </div>
       <input
@@ -660,7 +672,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
       />
       {visibleMessage ? (
         <div className={mergeClasses(styles.message, visibleMessage.kind === 'success' ? styles.successMessage : visibleMessage.kind === 'error' ? styles.errorMessage : undefined)}>
-          <Text>{visibleMessage.text}</Text>
+          <Text role={visibleMessage.kind === 'error' ? 'alert' : 'status'}>{visibleMessage.text}</Text>
         </div>
       ) : null}
       <SearchBox

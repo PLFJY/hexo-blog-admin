@@ -31,7 +31,7 @@ const useStyles = makeStyles({
     height: '100%',
     display: 'flex',
     flexDirection: 'column',
-    transition: 'width 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+    width: '100%',
     overflowX: 'hidden',
   },
   inlineDrawer: {
@@ -48,9 +48,13 @@ const useStyles = makeStyles({
   },
   collapseButton: {
     margin: tokens.spacingHorizontalS,
-    transition: 'transform 0.2s ease',
+    transition: `transform ${tokens.durationFaster} ${tokens.curveEasyEase}`,
     ':active': {
       transform: 'scale(0.95)',
+    },
+    '@media (prefers-reduced-motion: reduce)': {
+      transition: 'none',
+      ':active': { transform: 'none' },
     },
   },
   visuallyHidden: {
@@ -98,7 +102,6 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
       type={type}
       open={type === 'inline' ? true : open}
       selectedValue={navigation}
-      style={type === 'inline' && collapsed ? { width: '72px' } : undefined}
       onOpenChange={(_, data: { open: boolean }) => onOpenChange?.(data.open)}
     >
       {type === 'overlay' && (

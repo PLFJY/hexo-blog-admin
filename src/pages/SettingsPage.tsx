@@ -1,11 +1,12 @@
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Body1, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Divider, Field, Input, Switch, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
-import { ArrowClockwiseRegular, DeleteRegular } from '@fluentui/react-icons'
+import { ArrowClockwiseRegular, DeleteRegular, SaveRegular } from '@fluentui/react-icons'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { PendingIcon } from '../components/PendingIcon'
 import { PressRevealPasswordInput } from '../components/PressRevealPasswordInput'
 import { StatusBadge } from '../components/StatusBadge'
 import { ApiError, getJson, sendJson } from '../lib/apiClient'
@@ -59,6 +60,8 @@ type SettingsState =
       currentUsername?: string
       userOperation?: UserOperation
       userError?: string
+      refreshing?: boolean
+      refreshError?: string
     }
   | { status: 'error'; message: string }
 
@@ -87,7 +90,9 @@ export function SettingsPage() {
   const load = () => {
     const requestId = ++loadRequestRef.current
     const userMutationVersion = userMutationVersionRef.current
-    setState({ status: 'loading' })
+    setState((current) => current.status === 'ready'
+      ? { ...current, refreshing: true, refreshError: undefined }
+      : { status: 'loading' })
     void Promise.all([
       getJson<SetupStatus>('/setup/status'),
       getJson<GitHubRepoStatus>('/github/repo').catch(githubFallback),
@@ -104,11 +109,15 @@ export function SettingsPage() {
           uiSettings, currentUsername: auth.user?.username,
           ...(userOperationRef.current ? { userOperation: userOperationRef.current } : current.status === 'ready' && current.userOperation ? { userOperation: current.userOperation } : {}),
           ...(current.status === 'ready' && current.userError ? { userError: current.userError } : {}),
+          refreshing: false,
         }))
       })
       .catch((error: unknown) => {
         if (loadRequestRef.current !== requestId) return
-        setState({ status: 'error', message: getUserFacingErrorMessage(error) })
+        const message = getUserFacingErrorMessage(error)
+        setState((current) => current.status === 'ready'
+          ? { ...current, refreshing: false, refreshError: message }
+          : { status: 'error', message })
       })
   }
 
@@ -182,10 +191,11 @@ export function SettingsPage() {
       <header className={styles.header}>
         <Title1>{t('settings.title')}</Title1>
         <Body1>{t('settings.description')}</Body1>
-        <Button className={localStyles.headerAction} appearance="secondary" icon={<ArrowClockwiseRegular />} onClick={load}>
+        <Button className={localStyles.headerAction} appearance="secondary" aria-busy={Boolean(state.refreshing)} disabled={state.refreshing} icon={<PendingIcon pending={Boolean(state.refreshing)}><ArrowClockwiseRegular /></PendingIcon>} onClick={load}>
           {t('actions.refresh')}
         </Button>
       </header>
+      {state.refreshError ? <Text role="alert">{state.refreshError}</Text> : null}
       <section className={styles.card}>
         <Title3>{t('settings.systemStatus')}</Title3>
         <div className={styles.row}>
@@ -271,7 +281,7 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
   const [assetPublicUrlDebug, setAssetPublicUrlDebug] = useState(uiSettings.assetPublicUrlDebug)
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [message, setMessage] = useState('')
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
+  const hasUnsavedChanges = backgroundUrl !== uiSettings.backgroundUrl || assetPublicUrlDebug !== uiSettings.assetPublicUrlDebug
   const currentValuesRef = useRef({ backgroundUrl, assetPublicUrlDebug })
 
   const save = () => {
@@ -287,9 +297,6 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
           currentValuesRef.current = { backgroundUrl: settings.backgroundUrl, assetPublicUrlDebug: settings.assetPublicUrlDebug }
           setBackgroundUrl(settings.backgroundUrl)
           setAssetPublicUrlDebug(settings.assetPublicUrlDebug)
-          setHasUnsavedChanges(false)
-        } else {
-          setHasUnsavedChanges(true)
         }
         setStatus(editedDuringSave ? 'idle' : 'saved')
       })
@@ -307,7 +314,6 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
           const next = { ...currentValuesRef.current, backgroundUrl: data.value }
           currentValuesRef.current = next
           setBackgroundUrl(data.value)
-          setHasUnsavedChanges(next.backgroundUrl !== uiSettings.backgroundUrl || next.assetPublicUrlDebug !== uiSettings.assetPublicUrlDebug)
         }} />
       </Field>
       <Field label={t('settings.assetPublicUrlDebugLabel')}>
@@ -318,13 +324,12 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
             const next = { ...currentValuesRef.current, assetPublicUrlDebug: data.checked }
             currentValuesRef.current = next
             setAssetPublicUrlDebug(data.checked)
-            setHasUnsavedChanges(next.backgroundUrl !== uiSettings.backgroundUrl || next.assetPublicUrlDebug !== uiSettings.assetPublicUrlDebug)
           }}
         />
       </Field>
       <div className={localStyles.formActions}>
-        <Button appearance="primary" onClick={save} disabled={status === 'saving'}>
-          {status === 'saving' ? t('actions.saving') : t('actions.save')}
+        <Button appearance="primary" icon={<PendingIcon pending={status === 'saving'}><SaveRegular /></PendingIcon>} onClick={save} disabled={status === 'saving'}>
+          {t('actions.save')}
         </Button>
         <Button
           appearance="secondary"
@@ -332,7 +337,6 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
             const next = { ...currentValuesRef.current, backgroundUrl: '' }
             currentValuesRef.current = next
             setBackgroundUrl('')
-            setHasUnsavedChanges(next.backgroundUrl !== uiSettings.backgroundUrl || next.assetPublicUrlDebug !== uiSettings.assetPublicUrlDebug)
             setStatus('idle')
             setMessage('')
           }}
@@ -340,7 +344,7 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
           {t('actions.clear')}
         </Button>
         {status === 'saved' && <Text className={localStyles.statusText}>{t('settings.saved')}</Text>}
-        {hasUnsavedChanges ? <Text className={localStyles.statusText}>{t('settings.unsavedChanges')}</Text> : null}
+        {status === 'saving' ? <Text className={localStyles.statusText} role="status">{t('actions.saving')}</Text> : hasUnsavedChanges ? <Text className={localStyles.statusText}>{t('settings.unsavedChanges')}</Text> : null}
         {status === 'error' && <Text className={localStyles.statusText}>{message}</Text>}
       </div>
     </section>
@@ -375,6 +379,8 @@ function UserManager({ users, currentUsername, operation, error, onCreate, onDel
         </Field>
         <Button
           appearance="primary"
+          icon={<PendingIcon pending={operation?.type === 'create'}><SaveRegular /></PendingIcon>}
+          aria-busy={operation?.type === 'create'}
           disabled={Boolean(operation) || !username.trim() || !password}
           onClick={() => {
             void onCreate({ username, password }).then(() => {
@@ -383,7 +389,7 @@ function UserManager({ users, currentUsername, operation, error, onCreate, onDel
             }).catch(() => undefined)
           }}
         >
-          {operation?.type === 'create' ? t('actions.saving') : t('auth.newUser')}
+          {t('auth.newUser')}
         </Button>
       </div>
       {error ? <Text role="alert">{error}</Text> : null}

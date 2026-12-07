@@ -50,7 +50,8 @@ const useStyles = makeStyles({
     borderRadius: tokens.borderRadiusXLarge,
     backgroundColor: tokens.colorNeutralBackground1,
     boxShadow: tokens.shadow64,
-    transition: 'width 0.36s cubic-bezier(0.4, 0, 0.2, 1), max-height 0.36s cubic-bezier(0.4, 0, 0.2, 1)',
+    transition: `width ${tokens.durationGentle} ${tokens.curveEasyEase}, max-height ${tokens.durationGentle} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
     '@media (max-width: 480px)': {
       padding: tokens.spacingVerticalXL,
     },

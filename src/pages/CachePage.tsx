@@ -11,18 +11,18 @@ import {
   DialogTitle,
   Field,
   Input,
-  Spinner,
   Text,
   Title1,
   Title3,
   makeStyles,
   tokens,
 } from '@fluentui/react-components'
-import { DeleteRegular, OpenRegular, SearchRegular } from '@fluentui/react-icons'
+import { ArrowClockwiseRegular, DeleteRegular, OpenRegular, SearchRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { PendingIcon } from '../components/PendingIcon'
 import { buildApiUrl, getJson, sendJson } from '../lib/apiClient'
 import type { AssetCacheListResponse, DeleteAssetCacheResponse } from '../shared/assetTypes'
 import { usePageStyles } from './pageStyles'
@@ -111,7 +111,6 @@ export function CachePage() {
 
   const removeSelected = () => {
     if (selectedKeys.length === 0) return
-    setConfirmOpen(false)
     setState((current) => current.status === 'ready' ? { ...current, deleting: true, message: undefined } : current)
     void sendJson<DeleteAssetCacheResponse>('/assets/cache', 'DELETE', { keys: selectedKeys })
       .then((response) => {
@@ -121,6 +120,7 @@ export function CachePage() {
           selectedKeys: [],
           message: t('cache.deleteSuccess', { count: response.deleted }),
         } : current)
+        setConfirmOpen(false)
         load()
       })
       .catch((error: unknown) => setState((current) => current.status === 'ready' ? {
@@ -144,14 +144,17 @@ export function CachePage() {
             <Field label={t('cache.search')}>
               <Input aria-label={t('cache.search')} contentBefore={<SearchRegular />} value={state.query} onChange={(_, data) => updateQuery(data.value)} />
             </Field>
-            <Button onClick={load} disabled={state.refreshing || state.deleting} icon={state.refreshing ? <Spinner size="tiny" /> : undefined}>{t('cache.refresh')}</Button>
+            <Button onClick={load} disabled={state.refreshing || state.deleting} aria-busy={Boolean(state.refreshing)} icon={<PendingIcon pending={Boolean(state.refreshing)}><ArrowClockwiseRegular /></PendingIcon>}>{t('cache.refresh')}</Button>
           </div>
           <div className={styles.selectedRow}>
             <Checkbox checked={allVisibleSelected} disabled={visibleKeys.length === 0 || state.deleting} onChange={toggleAllVisible} label={t('cache.selectAll')} />
             <Text>{t('cache.selectedCount', { count: state.selectedKeys.length })}</Text>
             {state.selectedKeys.length > 0 ? <Button appearance="subtle" disabled={Boolean(state.deleting)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, selectedKeys: [] } : current)}>{t('cache.clearSelection')}</Button> : null}
-            {state.selectedKeys.length > 0 ? <Button appearance="primary" className={styles.deleteButton} icon={state.deleting ? <Spinner size="tiny" /> : <DeleteRegular />} disabled={Boolean(state.deleting)} onClick={() => setConfirmOpen(true)}>
-              {state.deleting ? t('actions.deleting') : t('cache.deleteSelected', { count: state.selectedKeys.length })}
+            {state.selectedKeys.length > 0 ? <Button appearance="primary" className={styles.deleteButton} icon={<DeleteRegular />} disabled={Boolean(state.deleting)} onClick={() => {
+              setState((current) => current.status === 'ready' ? { ...current, message: undefined } : current)
+              setConfirmOpen(true)
+            }}>
+              {t('cache.deleteSelected', { count: state.selectedKeys.length })}
             </Button> : null}
           </div>
         </div>
@@ -188,9 +191,10 @@ export function CachePage() {
             <DialogTitle>{t('cache.confirmDeleteTitle')}</DialogTitle>
             <DialogContent>{t('cache.confirmDeleteDescription', { count: state.selectedKeys.length })}</DialogContent>
             <DialogContent>{t('cache.confirmDeleteWarning')}</DialogContent>
+            {state.deleting ? <DialogContent role="status">{t('actions.deleting')}</DialogContent> : state.message ? <DialogContent role="alert">{state.message}</DialogContent> : null}
             <DialogActions className={styles.confirmActions}>
-              <Button onClick={() => setConfirmOpen(false)}>{t('actions.cancel')}</Button>
-              <Button appearance="primary" className={styles.deleteButton} icon={<DeleteRegular />} onClick={removeSelected}>{t('actions.delete')}</Button>
+              <Button disabled={Boolean(state.deleting)} onClick={() => setConfirmOpen(false)}>{t('actions.cancel')}</Button>
+              <Button disabled={Boolean(state.deleting)} appearance="primary" className={styles.deleteButton} icon={<PendingIcon pending={Boolean(state.deleting)}><DeleteRegular /></PendingIcon>} onClick={removeSelected}>{t('actions.delete')}</Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>

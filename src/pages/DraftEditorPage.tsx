@@ -16,6 +16,7 @@ import { EditorConflictResolverDialog } from '../components/EditorConflictResolv
 import { createMergeHunks } from '../lib/markdownDiff'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { PendingIcon } from '../components/PendingIcon'
 import type { MermaidRenderError } from '../components/MarkdownPreview'
 import { MarkdownAssetPanel } from '../components/MarkdownAssetPanel'
 import type { MarkdownAssetPanelHandle } from '../components/MarkdownAssetPanel'
@@ -858,7 +859,7 @@ export function DraftEditorPage() {
     ? t('drafts.localCloudDraftNote')
     : getEditorDocumentStatus({
         hasConflict: Boolean(state.conflict),
-        busy: state.saving ? t('actions.saving') : state.committing || state.publishing ? t('actions.submitting') : undefined,
+        busy: publishConfirmationOpen ? undefined : state.saving ? t('actions.saving') : state.committing || state.publishing ? t('actions.submitting') : undefined,
         cloudSaved: Boolean(state.draft.id) && draftContentIsSynced,
         recovery: recoveryStatus,
         labels: {
@@ -1231,7 +1232,6 @@ export function DraftEditorPage() {
   }
 
   const publish = async () => {
-    setPublishConfirmationOpen(false)
     if (blockOperationDuringComposition()) return
     if (state.editRequests?.length || !state.draft.id || !canSaveDraft || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy() || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
     operationInFlightRef.current = true
@@ -1328,13 +1328,17 @@ export function DraftEditorPage() {
         && typeof (sourceReview as { relativeId?: unknown }).relativeId === 'string'
         && typeof (sourceReview as { markdown?: unknown }).markdown === 'string') {
         const review = sourceReview as { relativeId: string; markdown: string; sha?: string }
+        setPublishConfirmationOpen(false)
         setState((current) => current.status === 'ready' && operationIsCurrent()
           ? { ...current, saving: false, publishing: false, legacySourceReview: review, message: t('drafts.legacySourceReviewRequired') }
           : current)
         return
       }
       const latestDraft = latestDraftFromConflict(error)
-      if (latestDraft && operationIsCurrent()) applyDraftCloudConflict(latestDraft)
+      if (latestDraft && operationIsCurrent()) {
+        setPublishConfirmationOpen(false)
+        applyDraftCloudConflict(latestDraft)
+      }
       const unknownResult = !(error instanceof ApiError) || error.status === 408 || error.status === 429 || error.status >= 500
       setState((current) => current.status === 'ready' && operationIsCurrent()
         ? {
@@ -1354,6 +1358,7 @@ export function DraftEditorPage() {
     if (blockOperationDuringComposition() || state.editRequests?.length || !state.draft.id || !canSaveDraft
       || operationInFlightRef.current || assetOperationsInFlightRef.current || assetPanelRef.current?.isOperationBusy()
       || saveInFlightRef.current || state.saving || state.committing || state.publishing || state.deleting) return
+    setState((current) => current.status === 'ready' ? { ...current, message: undefined } : current)
     setPublishConfirmationOpen(true)
   }
 
@@ -1569,11 +1574,11 @@ export function DraftEditorPage() {
               { id: 'delete', label: t('drafts.deleteDraft'), disabled: !state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight, onSelect: () => setDeleteConfirmationOpen(true) },
             ]}
             actions={<>
-          <Button appearance="primary" icon={<SaveRegular />} onClick={save} disabled={!canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight}>
-            {state.saving ? t('actions.saving') : t('drafts.saveDraft')}
+          <Button appearance="primary" icon={<PendingIcon pending={!publishConfirmationOpen && Boolean(state.saving)}><SaveRegular /></PendingIcon>} onClick={save} disabled={!canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight}>
+            {t('drafts.saveDraft')}
           </Button>
-          <Button icon={<RocketRegular />} onClick={requestPublish} disabled={!state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0}>
-            {state.publishing ? t('actions.publishing') : t(state.publishedCleanupPending ? 'drafts.retryPublish' : 'drafts.publishDraft')}
+          <Button icon={<PendingIcon pending={!publishConfirmationOpen && Boolean(state.publishing)}><RocketRegular /></PendingIcon>} onClick={requestPublish} disabled={!state.draft.id || !canSaveDraft || hasPendingEditRequests || state.saving || state.committing || state.publishing || state.deleting || state.assetOperationsInFlight || mermaidErrors.length > 0}>
+            {t(state.publishedCleanupPending ? 'drafts.retryPublish' : 'drafts.publishDraft')}
           </Button>
           <DeleteDraftDialog open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen} disabled={!state.draft.id || state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight} onConfirm={remove} />
           <PublishDraftDialog
@@ -1583,6 +1588,8 @@ export function DraftEditorPage() {
             title={state.draft.title}
             relativeId={state.draft.relativeId}
             targetPath={state.publicConfig ? buildPostPaths({ postsDir: state.publicConfig.POSTS_DIR, relativeId: state.draft.relativeId }).postPath : state.draft.relativeId}
+            submitting={Boolean(state.publishing)}
+            message={state.message}
             onConfirm={publish}
           />
           <ChangeIdNote />
@@ -1809,6 +1816,8 @@ function PublishDraftDialog({
   title,
   relativeId,
   targetPath,
+  submitting,
+  message,
 }: {
   disabled?: boolean
   onConfirm: () => void
@@ -1817,6 +1826,8 @@ function PublishDraftDialog({
   title: string
   relativeId: string
   targetPath: string
+  submitting: boolean
+  message?: string
 }) {
   const localStyles = useStyles()
   const { t } = useTranslation()
@@ -1830,10 +1841,11 @@ function PublishDraftDialog({
             <Text block>{relativeId}</Text>
             <Text block>{targetPath}</Text>
             <Text block>{t('drafts.confirmPublishDescription')}</Text>
+            {submitting ? <Text role="status">{t('actions.publishing')}</Text> : message ? <Text role="alert">{message}</Text> : null}
           </DialogContent>
           <DialogActions>
             <Button appearance="secondary" onClick={() => onOpenChange(false)} disabled={disabled}>{t('actions.cancel')}</Button>
-            <Button appearance="primary" icon={<RocketRegular />} disabled={disabled} onClick={() => { onOpenChange(false); onConfirm() }}>{t('drafts.publishDraft')}</Button>
+            <Button appearance="primary" icon={<PendingIcon pending={submitting}><RocketRegular /></PendingIcon>} disabled={disabled} onClick={onConfirm}>{t('drafts.publishDraft')}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

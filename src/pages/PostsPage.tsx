@@ -1,12 +1,13 @@
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
-import { Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Spinner, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
-import { DeleteRegular, ChevronDownRegular, ChevronRightRegular, FolderRegular, EyeOffRegular, EyeRegular } from '@fluentui/react-icons'
+import { Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
+import { DeleteRegular, ChevronDownRegular, ChevronRightRegular, FolderRegular, EyeOffRegular, EyeRegular, ArrowClockwiseRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { PendingIcon } from '../components/PendingIcon'
 import { readListViewContext, useListViewContext } from '../lib/listViewContext'
 import { getJson, sendJson } from '../lib/apiClient'
 import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
@@ -15,16 +16,6 @@ import { usePageStyles } from './pageStyles'
 
 const usePostStyles = makeStyles({
   treeGrid: { display: 'grid', gap: tokens.spacingVerticalM },
-  syncingIndicator: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: tokens.spacingHorizontalS,
-    color: tokens.colorBrandForeground1,
-    padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalM}`,
-    borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: tokens.colorBrandBackground2,
-    fontSize: tokens.fontSizeBase200,
-  },
   folder: {
     display: 'grid',
     gap: tokens.spacingVerticalS,
@@ -58,7 +49,8 @@ const usePostStyles = makeStyles({
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground1,
-    transition: 'all 0.15s cubic-bezier(0.4, 0, 0.2, 1)',
+    transition: `border-color ${tokens.durationFaster} ${tokens.curveEasyEase}, background-color ${tokens.durationFaster} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
     '@media (max-width: 600px)': {
       gridTemplateColumns: 'auto minmax(0, 1fr)',
       alignItems: 'start',
@@ -431,11 +423,11 @@ export function PostsPage() {
   const batchDeletePosts = () => {
     if (state.status !== 'ready' || state.selectedRelativeIds.length === 0 || state.batchAction) return
     if (state.confirmBatchAction !== 'delete') {
-      setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: 'delete' } : current)
+      setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: 'delete', message: undefined } : current)
       return
     }
     const ids = state.selectedRelativeIds
-    setState((current) => current.status === 'ready' ? { ...current, batchAction: 'delete', confirmBatchAction: undefined, message: undefined } : current)
+    setState((current) => current.status === 'ready' ? { ...current, batchAction: 'delete', message: undefined } : current)
     void sendJson<BatchPostsResponse>('/posts/batch', 'POST', { relativeIds: ids, action: 'delete' })
       .then((response) => {
         requestSequence.current += 1
@@ -445,7 +437,7 @@ export function PostsPage() {
           const posts = current.index.posts.filter((post) => !removed.has(post.relativeId))
           const nextIndex = { ...current.index, posts, tree: refreshTreeSortDates(removePostsFromTree(current.index.tree, removed), new Map(posts.map((post) => [post.relativeId, post]))) }
           setCachedAdminIndex(nextIndex)
-          return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchDeleteSuccess', { count: removed.size, commitSha: response.commitSha }) }
+          return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, confirmBatchAction: undefined, message: t('posts.batchDeleteSuccess', { count: removed.size, commitSha: response.commitSha }) }
         })
       })
       .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchAction: undefined, message: getUserFacingErrorMessage(error) } : current))
@@ -455,11 +447,11 @@ export function PostsPage() {
     if (state.status !== 'ready' || state.selectedRelativeIds.length === 0 || state.batchAction) return
     const action = published ? 'publish' : 'unpublish'
     if (state.confirmBatchAction !== action) {
-      setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: action } : current)
+      setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: action, message: undefined } : current)
       return
     }
     const ids = state.selectedRelativeIds
-    setState((current) => current.status === 'ready' ? { ...current, batchAction: action, confirmBatchAction: undefined, message: undefined } : current)
+    setState((current) => current.status === 'ready' ? { ...current, batchAction: action, message: undefined } : current)
     void sendJson<BatchPostsResponse>('/posts/batch', 'POST', { relativeIds: ids, action: 'published', published })
       .then((response) => {
         requestSequence.current += 1
@@ -468,7 +460,7 @@ export function PostsPage() {
           if (current.status !== 'ready') return current
           const nextIndex = { ...current.index, posts: current.index.posts.map((post) => selected.has(post.relativeId) ? { ...post, published, metadata: { ...post.metadata, published } } : post), tree: patchPostPublishedMany(current.index.tree, selected, published) }
           setCachedAdminIndex(nextIndex)
-          return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchPublishedToggleSuccess', { count: selected.size, status: published ? t('posts.publishedStatus') : t('posts.unpublishedStatus'), commitSha: response.commitSha }) }
+          return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, confirmBatchAction: undefined, message: t('posts.batchPublishedToggleSuccess', { count: selected.size, status: published ? t('posts.publishedStatus') : t('posts.unpublishedStatus'), commitSha: response.commitSha }) }
         })
       })
       .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchAction: undefined, message: getUserFacingErrorMessage(error) } : current))
@@ -510,20 +502,14 @@ export function PostsPage() {
       <header className={styles.header}>
         <div style={{ display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalM }}>
           <Title1>{t('posts.title')}</Title1>
-          {state.status === 'ready' && state.syncing && (
-            <div className={localStyles.syncingIndicator}>
-              <Spinner size="tiny" />
-              <Text size={200}>{t('dashboard.syncing')}</Text>
-            </div>
-          )}
         </div>
-        <Button style={{ justifySelf: 'start' }} onClick={load} disabled={state.syncing || Boolean(state.batchAction)} icon={state.syncing ? <Spinner size="tiny" /> : undefined}>{t('posts.refresh')}</Button>
+        <Button style={{ justifySelf: 'start' }} onClick={load} disabled={state.syncing || Boolean(state.batchAction)} aria-busy={Boolean(state.syncing)} icon={<PendingIcon pending={Boolean(state.syncing)}><ArrowClockwiseRegular /></PendingIcon>}>{t('posts.refresh')}</Button>
       </header>
       {state.message ? <section className={localStyles.folder}><Text role="status">{state.message}</Text></section> : null}
       {state.index.posts.length === 0 ? (
         <EmptyState title={t('posts.emptyTitle')} description={t('posts.emptyDescription')} />
       ) : (
-        <section className={styles.card}>
+        <section className={styles.card} aria-busy={state.syncing}>
           <div className={localStyles.controls}>
             <div className={localStyles.controlRow}>
               <Field label={t('posts.search')}>
@@ -549,9 +535,9 @@ export function PostsPage() {
             <Text>{t('posts.selectedCount', { count: state.selectedRelativeIds.length })}</Text>
             {state.selectedRelativeIds.length > 0 ? <>
               <Button appearance="subtle" disabled={Boolean(state.batchAction)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, selectedRelativeIds: [] } : current)}>{t('posts.clearSelection')}</Button>
-              <Button appearance="secondary" disabled={Boolean(state.batchAction)} icon={state.batchAction === 'delete' ? <Spinner size="tiny" /> : <DeleteRegular />} onClick={batchDeletePosts}>{t('posts.deleteSelected')}</Button>
-              <Button disabled={Boolean(state.batchAction)} icon={state.batchAction === 'publish' ? <Spinner size="tiny" /> : <EyeRegular />} onClick={() => batchTogglePublished(true)}>{t('posts.publishSelected')}</Button>
-              <Button disabled={Boolean(state.batchAction)} icon={state.batchAction === 'unpublish' ? <Spinner size="tiny" /> : <EyeOffRegular />} onClick={() => batchTogglePublished(false)}>{t('posts.unpublishSelected')}</Button>
+              <Button appearance="secondary" disabled={Boolean(state.batchAction)} icon={<DeleteRegular />} onClick={batchDeletePosts}>{t('posts.deleteSelected')}</Button>
+              <Button disabled={Boolean(state.batchAction)} icon={<EyeRegular />} onClick={() => batchTogglePublished(true)}>{t('posts.publishSelected')}</Button>
+              <Button disabled={Boolean(state.batchAction)} icon={<EyeOffRegular />} onClick={() => batchTogglePublished(false)}>{t('posts.unpublishSelected')}</Button>
             </> : null}
           </div>
           <PostTree
@@ -581,9 +567,10 @@ export function PostsPage() {
               : state.confirmBatchAction === 'publish'
                 ? t('posts.confirmBatchPublishDescription', { count: state.selectedRelativeIds.length })
                 : t('posts.confirmBatchUnpublishDescription', { count: state.selectedRelativeIds.length })}</DialogContent>
+            {state.batchAction ? <DialogContent role="status">{state.batchAction === 'delete' ? t('actions.deleting') : state.batchAction === 'publish' ? t('actions.publishing') : t('posts.unpublishing')}</DialogContent> : state.message ? <DialogContent role="alert">{state.message}</DialogContent> : null}
             <DialogActions className={localStyles.confirmActions}>
-              <Button onClick={() => setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: undefined } : current)}>{t('actions.cancel')}</Button>
-              <Button appearance={state.confirmBatchAction === 'delete' ? 'primary' : 'secondary'} className={state.confirmBatchAction === 'delete' ? localStyles.dangerPrimaryButton : undefined} icon={state.confirmBatchAction === 'delete' ? <DeleteRegular /> : <EyeRegular />} onClick={() => state.confirmBatchAction === 'delete' ? batchDeletePosts() : batchTogglePublished(state.confirmBatchAction === 'publish')}>
+              <Button disabled={Boolean(state.batchAction)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, confirmBatchAction: undefined } : current)}>{t('actions.cancel')}</Button>
+              <Button disabled={Boolean(state.batchAction)} aria-busy={Boolean(state.batchAction)} appearance={state.confirmBatchAction === 'delete' ? 'primary' : 'secondary'} className={state.confirmBatchAction === 'delete' ? localStyles.dangerPrimaryButton : undefined} icon={<PendingIcon pending={Boolean(state.batchAction)}>{state.confirmBatchAction === 'delete' ? <DeleteRegular /> : <EyeRegular />}</PendingIcon>} onClick={() => state.confirmBatchAction === 'delete' ? batchDeletePosts() : batchTogglePublished(state.confirmBatchAction === 'publish')}>
                 {state.confirmBatchAction === 'delete' ? t('posts.deleteSelected') : state.confirmBatchAction === 'publish' ? t('posts.publishSelected') : t('posts.unpublishSelected')}
               </Button>
             </DialogActions>
@@ -608,13 +595,14 @@ function TogglePublishedPopover({
   const styles = usePostStyles()
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const icon = busy ? <Spinner size="tiny" /> : published ? <EyeOffRegular /> : <EyeRegular />
+  const icon = <PendingIcon pending={Boolean(busy)}>{published ? <EyeOffRegular /> : <EyeRegular />}</PendingIcon>
   return (
     <Popover open={open} onOpenChange={(_, data) => setOpen(data.open)}>
       <PopoverTrigger disableButtonEnhancement>
         <Button
           appearance="secondary"
           icon={icon}
+          aria-busy={Boolean(busy)}
           disabled={disabled}
         >
           {published ? t('posts.unpublishPost') : t('posts.publishPost')}
@@ -645,7 +633,7 @@ function DeletePostPopover({ disabled, busy, onConfirm }: { disabled?: boolean; 
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button appearance="subtle" icon={busy ? <Spinner size="tiny" /> : <DeleteRegular />} disabled={disabled} aria-label={t('actions.delete')} title={t('actions.delete')} onClick={() => setOpen(true)} />
+      <Button appearance="subtle" icon={<PendingIcon pending={Boolean(busy)}><DeleteRegular /></PendingIcon>} aria-busy={Boolean(busy)} disabled={disabled} aria-label={t('actions.delete')} title={t('actions.delete')} onClick={() => setOpen(true)} />
       <Dialog open={open} modalType="modal" onOpenChange={(_, data) => !disabled && setOpen(data.open)}>
         <DialogSurface>
           <DialogBody>
