@@ -19,7 +19,14 @@ type PropertyState = {
 const propertyKeys: PropertyKey[] = ['title', 'date', 'updated', 'tags', 'categories', 'published']
 
 const useStyles = makeStyles({
-  root: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalM, minWidth: 0, width: '100%', maxWidth: '100%' },
+  root: {
+    display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalM, minWidth: 0, width: '100%', maxWidth: '100%',
+    '@supports (-webkit-touch-callout: none)': {
+      // Keep the native editing surface above the Fluent wrapper's opaque background.
+      // This is local to the form; do not raise it above the drawer or its menus.
+      '& input, & textarea': { position: 'relative', zIndex: 0 },
+    },
+  },
   heading: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalXXS, minWidth: 0 },
   fields: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalM, minWidth: 0, width: '100%', maxWidth: '100%' },
   field: { minWidth: 0, width: '100%', maxWidth: '100%' },

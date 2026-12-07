@@ -70,6 +70,9 @@ const useStyles = makeStyles({
     width: '100%',
     maxWidth: '100%',
     boxSizing: 'border-box',
+    // Fluent gives this scrolling container z-index: 1. Avoid an extra stacking
+    // context between the drawer surface and iOS's native text selection views.
+    zIndex: 'auto',
   },
   column: {
     minWidth: 0,
