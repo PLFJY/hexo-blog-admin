@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Spinner, Text, Title1, makeStyles, tokens } from '@fluentui/react-components'
 import { DeleteRegular, ChevronDownRegular, ChevronRightRegular, FolderRegular, EyeOffRegular, EyeRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -354,7 +355,7 @@ export function PostsPage() {
       })
       .catch((error: unknown) => {
         if (requestId !== requestSequence.current) return
-        const message = error instanceof Error ? error.message : 'Unknown error'
+        const message = getUserFacingErrorMessage(error)
         setState((current) => (current.status === 'ready' ? { ...current, syncing: false, message } : { status: 'error', message }))
       })
   }, [locationState?.message, restoredFilters])
@@ -384,7 +385,7 @@ export function PostsPage() {
           return { ...current, index, selectedRelativeIds: current.selectedRelativeIds.filter((id) => id !== post.relativeId), deletingRelativeId: undefined, message: t('posts.deleteSuccess', { commitSha: response.commitSha }) }
         })
       })
-      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, deletingRelativeId: undefined, message: error instanceof Error ? error.message : 'Unknown error' } : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, deletingRelativeId: undefined, message: getUserFacingErrorMessage(error) } : current))
   }
 
   const togglePostSelection = (post: PostFile) => {
@@ -444,7 +445,7 @@ export function PostsPage() {
           return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchDeleteSuccess', { count: removed.size, commitSha: response.commitSha }) }
         })
       })
-      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchAction: undefined, message: error instanceof Error ? error.message : 'Unknown error' } : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchAction: undefined, message: getUserFacingErrorMessage(error) } : current))
   }
 
   const batchTogglePublished = (published: boolean) => {
@@ -467,7 +468,7 @@ export function PostsPage() {
           return { ...current, index: nextIndex, selectedRelativeIds: [], batchAction: undefined, message: t('posts.batchPublishedToggleSuccess', { count: selected.size, status: published ? t('posts.publishedStatus') : t('posts.unpublishedStatus'), commitSha: response.commitSha }) }
         })
       })
-      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchAction: undefined, message: error instanceof Error ? error.message : 'Unknown error' } : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchAction: undefined, message: getUserFacingErrorMessage(error) } : current))
   }
 
   const togglePostPublished = (post: PostFile, published: boolean) => {
@@ -482,7 +483,7 @@ export function PostsPage() {
           return { ...current, index: nextIndex, togglingRelativeId: undefined, message: t('posts.publishedToggleSuccess', { status: response.published ? t('posts.publishedStatus') : t('posts.unpublishedStatus'), commitSha: response.commitSha }) }
         })
       })
-      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, togglingRelativeId: undefined, message: error instanceof Error ? error.message : 'Unknown error' } : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, togglingRelativeId: undefined, message: getUserFacingErrorMessage(error) } : current))
   }
 
   useEffect(() => {

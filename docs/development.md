@@ -481,7 +481,7 @@ Worker 的 `/api/posts/assets?relativeId=...` 会：
 | `PostsPage.tsx` | 目录层级改由缩进和展开按钮表达，移除每层目录的边框卡片与悬停效果 | 多层目录嵌套完整 Card 会挤占正文空间；保留文章行、状态操作和目录行为 |
 | `DashboardPage.tsx`、`DraftsPage.tsx` | 移除重复页面标题/无操作价值的 Dashboard、草稿和文章说明；新建草稿移至草稿页标题行 | 页面标题和功能已表达对象；D1/R2/GitHub 存储实现信息不帮助日常管理 |
 | `CustomizePanelPage.tsx`、`CustomizeFileEditorPage.tsx` | 长表单及原始文件编辑的保存操作和未保存状态在滚动时保持可见；移除文件编辑器重复的“Raw Editor”小标题 | 长表单应可随时找到保存入口，文件名已在页面标题说明当前对象 |
-| `ArticleMarkdownWorkspace.tsx`、编辑器页面、配置面板及 `resources.ts` | Mermaid 语法错误与行号按中英文语言资源显示；修正 Redefine 设置区的硬编码英文标题及循环字段标签；文章索引空状态改为可执行的刷新说明 | 错误位置和操作名称要符合当前语言，并给空状态明确恢复动作 |
+| `ArticleMarkdownWorkspace.tsx`、编辑器页面、配置面板及 `resources.ts` | Mermaid 语法错误与行号按中英文语言资源显示；未知错误（包括服务端通用 Unknown error）统一显示当前语言的重试提示；修正 Redefine 设置区的硬编码英文标题及循环字段标签；文章索引空状态改为可执行的刷新说明 | 错误位置和操作名称要符合当前语言，并给空状态明确恢复动作 |
 
 保留 Dashboard 的真实文章/草稿数、GitHub 状态和系统配置；保留缓存删除影响、草稿自动保存范围、复杂 YAML 提示及必要的发布风险说明。深层目录的静态布局和长配置表单保存入口已调整，最终视觉表现未用截图验收。Phase 8.5 的异步等待反馈与 8.6 的动效/减少动态效果仍待实施。
 

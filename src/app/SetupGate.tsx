@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { useEffect, useState } from 'react'
 import { Outlet } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
@@ -19,7 +20,7 @@ export function SetupGate() {
     void getJson<SetupStatus>('/setup/status')
       .then((setup) => setState({ status: 'ready', setup }))
       .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : 'Unknown error'
+        const message = getUserFacingErrorMessage(error)
         setState({ status: 'error', message })
       })
   }

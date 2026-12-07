@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Field, Input, Spinner, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { LockClosedRegular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
@@ -109,7 +110,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   useEffect(() => {
     queueMicrotask(() => {
       void refreshSetup().catch((error: unknown) => {
-        setSetupState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
+        setSetupState({ status: 'error', message: getUserFacingErrorMessage(error) })
       })
     })
   }, [])

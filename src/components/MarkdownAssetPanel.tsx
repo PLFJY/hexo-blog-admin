@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   Button,
   Dialog,
@@ -432,7 +433,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
                   compressed = true
                 }
               } catch (error) {
-                setMessageForOperation(expectedToken, { kind: 'error', text: `${t('assets.compressionFailed')}: ${error instanceof Error ? error.message : 'Unknown error'}` })
+                setMessageForOperation(expectedToken, { kind: 'error', text: `${t('assets.compressionFailed')}: ${getUserFacingErrorMessage(error)}` })
                 if (isCurrentOperation(expectedToken)) setCompressionDialog(null)
                 continue
               } finally {
@@ -471,7 +472,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
             : undefined
           const message = error instanceof ApiError && payload?.code === 'DRAFT_EXISTS'
             ? t('assets.existingDraftUploadBlocked')
-            : error instanceof Error ? error.message : 'Unknown error'
+            : getUserFacingErrorMessage(error)
           setMessageForOperation(expectedToken, { kind: 'error', text: message })
         }
       }
@@ -514,7 +515,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
         contextRef.current.onAssetsChange(contextRef.current.assets.filter((item) => item.key !== asset.key))
         setMessageForOperation(expectedKey, { kind: 'success', text: t('assets.deleted') })
       })
-      .catch((error: unknown) => setMessageForOperation(expectedKey, { kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setMessageForOperation(expectedKey, { kind: 'error', text: getUserFacingErrorMessage(error) }))
       .finally(() => {
         if (isCurrentOperation(expectedKey)) setBusyKey(null)
         finishOperation()
@@ -568,7 +569,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
         }),
       })
     } catch (error) {
-      setMessageForOperation(expectedKey, { kind: 'error', text: `${t('assets.compressionFailed')}: ${error instanceof Error ? error.message : 'Unknown error'}` })
+      setMessageForOperation(expectedKey, { kind: 'error', text: `${t('assets.compressionFailed')}: ${getUserFacingErrorMessage(error)}` })
     } finally {
       if (isCurrentOperation(expectedKey)) setBusyKey(null)
       finishOperation()
@@ -590,7 +591,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
         contextRef.current.onMarkdownPathReplace?.(asset.markdownPath, response.asset.markdownPath, asset.filename, response.asset.filename)
         setMessageForOperation(expectedKey, { kind: 'success', text: t('assets.renameSuccess') })
       })
-      .catch((error: unknown) => setMessageForOperation(expectedKey, { kind: 'error', text: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setMessageForOperation(expectedKey, { kind: 'error', text: getUserFacingErrorMessage(error) }))
       .finally(() => {
         if (isCurrentOperation(expectedKey)) setBusyKey(null)
         finishOperation()

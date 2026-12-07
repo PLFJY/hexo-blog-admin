@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   Body1,
   Button,
@@ -73,7 +74,7 @@ export function CachePage() {
       }))
       .catch((error: unknown) => setState((current) => {
         if (requestId !== requestSequence.current) return current
-        const message = error instanceof Error ? error.message : 'Unknown error'
+        const message = getUserFacingErrorMessage(error)
         return current.status === 'ready' ? { ...current, refreshing: false, message } : { status: 'error', message }
       }))
   }, [])
@@ -125,7 +126,7 @@ export function CachePage() {
       .catch((error: unknown) => setState((current) => current.status === 'ready' ? {
         ...current,
         deleting: false,
-        message: error instanceof Error ? error.message : 'Unknown error',
+        message: getUserFacingErrorMessage(error),
       } : current))
   }
 

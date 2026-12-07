@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Body1, Button, Text, Title1 } from '@fluentui/react-components'
 import { SaveRegular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
@@ -32,7 +33,7 @@ export function CustomizeFileEditorPage() {
     setState({ status: 'loading' })
     void getJson<CustomizeFileResponse>(`/customize/file?id=${encodeURIComponent(fileId)}`)
       .then((file) => setState({ status: 'ready', file, content: file.content, serverContent: file.content }))
-      .catch((error: unknown) => setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState({ status: 'error', message: getUserFacingErrorMessage(error) }))
   }
 
   useEffect(() => {
@@ -50,7 +51,7 @@ export function CustomizeFileEditorPage() {
         if (active) setState({ status: 'ready', file, content: file.content, serverContent: file.content })
       })
       .catch((error: unknown) => {
-        if (active) setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
+        if (active) setState({ status: 'error', message: getUserFacingErrorMessage(error) })
       })
     return () => {
       active = false
@@ -77,7 +78,7 @@ export function CustomizeFileEditorPage() {
           message: t('customize.savedWithCommit', { commitSha: response.commitSha }),
         } : current)
       })
-      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, saving: false, message: error instanceof Error ? error.message : 'Unknown error' } : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, saving: false, message: getUserFacingErrorMessage(error) } : current))
   }
 
   return (

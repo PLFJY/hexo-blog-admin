@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Spinner, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowClockwiseRegular, DocumentEditRegular, OpenRegular } from '@fluentui/react-icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -117,7 +118,7 @@ function githubFallback(error: unknown): GitHubRepoStatus | SetupIncompleteError
     const payload = error.payload as Partial<SetupIncompleteError>
     if (payload.error === 'SETUP_INCOMPLETE' && Array.isArray(payload.missing)) return { error: 'SETUP_INCOMPLETE', missing: payload.missing }
   }
-  return { connected: false, error: error instanceof Error ? error.message : 'Unknown error' }
+  return { connected: false, error: getUserFacingErrorMessage(error) }
 }
 
 function isGithubConnected(github: GitHubRepoStatus | SetupIncompleteError) {
@@ -156,14 +157,14 @@ export function DashboardPage() {
         }).catch((error: unknown) => {
           if (loadRequestRef.current !== requestId) return
           setState(current => current.status === 'ready'
-            ? { ...current, syncing: false, syncMessage: error instanceof Error ? error.message : 'Unknown error' }
+            ? { ...current, syncing: false, syncMessage: getUserFacingErrorMessage(error) }
             : current)
         })
       }).catch((error: unknown) => {
         if (loadRequestRef.current !== requestId) return
         setState(current => current.status === 'ready'
-          ? { ...current, syncing: false, syncMessage: error instanceof Error ? error.message : 'Unknown error' }
-          : { status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
+          ? { ...current, syncing: false, syncMessage: getUserFacingErrorMessage(error) }
+          : { status: 'error', message: getUserFacingErrorMessage(error) })
       })
     } else {
       void Promise.all([supportingData, getJson<PostTreeResponse>('/posts/tree')])
@@ -173,7 +174,7 @@ export function DashboardPage() {
           setState({ status: 'ready', setup, github, posts, drafts })
         })
         .catch((error: unknown) =>
-          loadRequestRef.current === requestId && setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' }),
+          loadRequestRef.current === requestId && setState({ status: 'error', message: getUserFacingErrorMessage(error) }),
         )
     }
   }

@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Text, Title2, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowDownloadRegular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
@@ -48,7 +49,7 @@ export function AuthGate() {
     void getJson<{ authenticated: boolean }>('/auth/status')
       .then((result) => setState({ status: 'ready', authenticated: result.authenticated }))
       .catch((error: unknown) =>
-        setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' }),
+        setState({ status: 'error', message: getUserFacingErrorMessage(error) }),
       )
   }
 

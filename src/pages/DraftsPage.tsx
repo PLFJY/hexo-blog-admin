@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   Button,
   Checkbox,
@@ -150,7 +151,7 @@ export function DraftsPage() {
       }))
       .catch((error: unknown) => setState((current) => {
         if (requestId !== requestSequence.current) return current
-        const message = error instanceof Error ? error.message : 'Unknown error'
+        const message = getUserFacingErrorMessage(error)
         return current.status === 'ready' ? { ...current, refreshing: false, message } : { status: 'error', message }
       }))
   }, [routeMessage, savedView])
@@ -185,7 +186,7 @@ export function DraftsPage() {
       .catch((error: unknown) =>
         setState((current) =>
           current.status === 'ready'
-            ? { ...current, deletingDraftId: undefined, message: error instanceof Error ? error.message : 'Unknown error' }
+            ? { ...current, deletingDraftId: undefined, message: getUserFacingErrorMessage(error) }
             : current,
         ),
       )
@@ -219,7 +220,7 @@ export function DraftsPage() {
         const deleted = new Set(response.draftIds)
         setState((current) => current.status === 'ready' ? { ...current, drafts: current.drafts.filter((draft) => !deleted.has(draft.id)), selectedDraftIds: [], batchDeleting: false, message: t('drafts.batchDeleteSuccess', { count: response.deleted }) } : current)
       })
-      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchDeleting: false, message: error instanceof Error ? error.message : 'Unknown error' } : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, batchDeleting: false, message: getUserFacingErrorMessage(error) } : current))
   }
 
   useEffect(() => {

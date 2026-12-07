@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   Badge,
   Body1,
@@ -241,7 +242,7 @@ export function CustomizeHomePage({ scope }: { scope: SettingsScope }) {
         setState({ status: 'ready', manifest: indexToCustomizeManifest(index), syncing: false })
       })
       .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : 'Unknown error'
+        const message = getUserFacingErrorMessage(error)
         setState((current) => (current.status === 'ready' ? { ...current, syncing: false, message } : { status: 'error', message }))
       })
   }

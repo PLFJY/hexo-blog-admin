@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Body1, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Divider, Field, Input, Switch, Text, Title1, Title3, makeStyles, tokens } from '@fluentui/react-components'
 import { ArrowClockwiseRegular, DeleteRegular } from '@fluentui/react-icons'
 import { useEffect, useRef, useState } from 'react'
@@ -69,7 +70,7 @@ const githubFallback = (error: unknown): GitHubRepoStatus | SetupIncompleteError
     }
   }
 
-  return { connected: false, error: error instanceof Error ? error.message : 'Unknown error' }
+  return { connected: false, error: getUserFacingErrorMessage(error) }
 }
 
 export function SettingsPage() {
@@ -107,7 +108,7 @@ export function SettingsPage() {
       })
       .catch((error: unknown) => {
         if (loadRequestRef.current !== requestId) return
-        setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
+        setState({ status: 'error', message: getUserFacingErrorMessage(error) })
       })
   }
 
@@ -137,7 +138,7 @@ export function SettingsPage() {
       return user
     } catch (error) {
       setState((current) => current.status === 'ready'
-        ? { ...current, userError: error instanceof Error ? error.message : 'Unknown error' }
+        ? { ...current, userError: getUserFacingErrorMessage(error) }
         : current)
       throw error
     } finally {
@@ -160,7 +161,7 @@ export function SettingsPage() {
         : current)
     } catch (error) {
       setState((current) => current.status === 'ready'
-        ? { ...current, userError: error instanceof Error ? error.message : 'Unknown error' }
+        ? { ...current, userError: getUserFacingErrorMessage(error) }
         : current)
       throw error
     } finally {
@@ -294,7 +295,7 @@ function AppearanceSettings({ uiSettings, onUpdate }: AppearanceSettingsProps) {
       })
       .catch((error: unknown) => {
         setStatus('error')
-        setMessage(error instanceof Error ? error.message : 'Unknown error')
+        setMessage(getUserFacingErrorMessage(error))
       })
   }
 

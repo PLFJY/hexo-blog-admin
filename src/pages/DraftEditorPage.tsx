@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { DeleteRegular, RocketRegular, SaveRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -759,7 +760,7 @@ export function DraftEditorPage() {
           }
         })
         .catch((error: unknown) => {
-          if (!disposed) setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
+          if (!disposed) setState({ status: 'error', message: getUserFacingErrorMessage(error) })
         })
     })
 
@@ -958,7 +959,7 @@ export function DraftEditorPage() {
           : current)
       })
       .catch((error: unknown) => setState((current) => current.status === 'ready' && editorDocumentKeyRef.current === operationDocumentKey && current.draft.id === operationDraft.id
-        ? { ...current, saving: false, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
+        ? { ...current, saving: false, committing: false, message: getUserFacingErrorMessage(error) }
         : current))
       .finally(() => { operationInFlightRef.current = false })
   }
@@ -1171,7 +1172,7 @@ export function DraftEditorPage() {
       if (sessionIsCurrent() && !(error instanceof RetryableDraftSaveError)) setState((current) => current.status === 'ready' && !current.conflict
         ? error instanceof ApiError && error.status === 404
           ? { ...current, saving: false, cloudDraftDeleted: true, message: t('drafts.cloudDraftDeleted') }
-          : { ...current, saving: false, message: error instanceof Error ? error.message : 'Unknown error' }
+          : { ...current, saving: false, message: getUserFacingErrorMessage(error) }
         : current)
       throw error
     } finally {
@@ -1221,7 +1222,7 @@ export function DraftEditorPage() {
         if (activeDraftIdRef.current === operationDraftId && editorDocumentKeyRef.current === operationDocumentKey) navigate('/drafts')
       })
       .catch((error: unknown) => setState((current) => current.status === 'ready' && current.draft.id === operationDraftId
-        ? { ...current, deleting: false, message: error instanceof Error ? error.message : 'Unknown error' }
+        ? { ...current, deleting: false, message: getUserFacingErrorMessage(error) }
         : current))
       .finally(() => { operationInFlightRef.current = false })
   }
@@ -1338,7 +1339,7 @@ export function DraftEditorPage() {
             saving: false,
             publishing: false,
             publishedCleanupPending: unknownResult ? true : false,
-            message: unknownResult ? t('drafts.publishRetryPending') : error instanceof Error ? error.message : 'Unknown error',
+            message: unknownResult ? t('drafts.publishRetryPending') : getUserFacingErrorMessage(error),
           }
         : current)
     } finally {
@@ -1388,7 +1389,7 @@ export function DraftEditorPage() {
         : value)
     } catch (error) {
       setState((value) => value.status === 'ready' && editorDocumentKeyRef.current === operationDocumentKey
-        ? { ...value, saving: false, committing: false, legacySourceReview: review, message: error instanceof Error ? error.message : 'Unknown error' }
+        ? { ...value, saving: false, committing: false, legacySourceReview: review, message: getUserFacingErrorMessage(error) }
         : value)
     } finally {
       operationInFlightRef.current = false

@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import {
   AlphaSlider,
   Body1,
@@ -321,7 +322,7 @@ export function CustomizePanelPage() {
     setState({ status: 'loading' })
     void getJson<CustomizePanelResponse>(`/customize/panel?id=${encodeURIComponent(panelId)}`)
       .then((panel) => setState({ status: 'ready', panel, data: panel.data, serverData: panel.data }))
-      .catch((error: unknown) => setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' }))
+      .catch((error: unknown) => setState({ status: 'error', message: getUserFacingErrorMessage(error) }))
   }
 
   useEffect(() => {
@@ -339,7 +340,7 @@ export function CustomizePanelPage() {
         if (active) setState({ status: 'ready', panel, data: panel.data, serverData: panel.data })
       })
       .catch((error: unknown) => {
-        if (active) setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
+        if (active) setState({ status: 'error', message: getUserFacingErrorMessage(error) })
       })
     return () => {
       active = false
@@ -367,7 +368,7 @@ export function CustomizePanelPage() {
           message: t('customize.savedWithCommit', { commitSha: response.commitSha }),
         } : current)
       })
-      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, saving: false, message: error instanceof Error ? error.message : 'Unknown error' } : current))
+      .catch((error: unknown) => setState((current) => current.status === 'ready' ? { ...current, saving: false, message: getUserFacingErrorMessage(error) } : current))
   }
 
   return (

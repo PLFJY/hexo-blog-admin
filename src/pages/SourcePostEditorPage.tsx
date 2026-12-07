@@ -1,3 +1,4 @@
+import { getUserFacingErrorMessage } from '../lib/errorMessage'
 import { Body1, Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, FluentProvider, Input, Text, Title1, Title2, makeStyles, mergeClasses, tokens, webDarkTheme, webLightTheme } from '@fluentui/react-components'
 import { ArrowLeftRegular, DeleteRegular, RocketRegular, SaveRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -317,7 +318,7 @@ export function SourcePostEditorPage() {
           if (error instanceof ApiError && error.status === 404) {
             setState({ status: 'missing', relativeId })
           } else {
-            setState({ status: 'error', message: error instanceof Error ? error.message : 'Unknown error' })
+            setState({ status: 'error', message: getUserFacingErrorMessage(error) })
           }
         })
     })
@@ -457,7 +458,7 @@ export function SourcePostEditorPage() {
       .catch(async (error: unknown) => {
         if (await loadLatestPostConflict(operationRelativeId, error)) return
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-          ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
+          ? { ...current, committing: false, message: getUserFacingErrorMessage(error) }
           : current)
       })
       .finally(() => { operationInFlightRef.current = false })
@@ -486,7 +487,7 @@ export function SourcePostEditorPage() {
       .catch(async (error: unknown) => {
         if (await loadLatestPostConflict(operationRelativeId, error)) return
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-          ? { ...current, committing: false, message: error instanceof Error ? error.message : 'Unknown error' }
+          ? { ...current, committing: false, message: getUserFacingErrorMessage(error) }
           : current)
       })
       .finally(() => { operationInFlightRef.current = false })
@@ -521,7 +522,7 @@ export function SourcePostEditorPage() {
       .catch((error: unknown) => {
         saveDraftInFlightRef.current = false
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-          ? { ...current, savingDraft: false, message: error instanceof Error ? error.message : 'Unknown error' }
+          ? { ...current, savingDraft: false, message: getUserFacingErrorMessage(error) }
           : current)
       })
   }
@@ -601,7 +602,7 @@ export function SourcePostEditorPage() {
             ...current,
             publishingDirectly: false,
             directPublishConfirmOpen: false,
-            message: error instanceof Error ? error.message : 'Unknown error',
+            message: getUserFacingErrorMessage(error),
           }
         : current)
     } finally {
@@ -625,7 +626,7 @@ export function SourcePostEditorPage() {
       .catch(async (error: unknown) => {
         if (await loadLatestPostConflict(operationRelativeId, error)) return
         setState((current) => current.status === 'ready' && current.post.post.relativeId === operationRelativeId
-          ? { ...current, message: error instanceof Error ? error.message : 'Unknown error' }
+          ? { ...current, message: getUserFacingErrorMessage(error) }
           : current)
       })
       .finally(() => { operationInFlightRef.current = false })
@@ -752,7 +753,7 @@ export function SourcePostEditorPage() {
               operationInFlightRef.current = false
               if (await loadLatestPostConflict(state.post.post.relativeId, error)) return
               setState((current) => current.status === 'ready' && current.post.post.relativeId === state.post.post.relativeId
-                ? { ...current, changingId: false, message: error instanceof Error ? error.message : 'Unknown error' }
+                ? { ...current, changingId: false, message: getUserFacingErrorMessage(error) }
                 : current)
             }}
           />
