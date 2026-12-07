@@ -1,5 +1,5 @@
-import { createPresenceComponent, makeStyles, mergeClasses, motionTokens, PresenceGroup } from '@fluentui/react-components'
-import { useState, type ReactNode } from 'react'
+import { createPresenceComponent, makeStyles, mergeClasses, motionTokens } from '@fluentui/react-components'
+import { useState } from 'react'
 import { useLocation, useMatches, useOutlet } from 'react-router'
 
 const useStyles = makeStyles({
@@ -24,39 +24,44 @@ const PagePresenceMotion = createPresenceComponent({
   },
 })
 
-function PagePresence({ children, workspace }: { children: ReactNode; workspace: boolean }) {
-  const styles = useStyles()
-  const [interactive, setInteractive] = useState(true)
-  const [entering, setEntering] = useState(false)
-  return (
-    <PagePresenceMotion
-      onMotionStart={(_, { direction }) => {
-        setInteractive(direction === 'enter')
-        setEntering(direction === 'enter')
-      }}
-      onMotionFinish={(_, { direction }) => {
-        if (direction === 'enter') setEntering(false)
-      }}
-    >
-      <div
-        className={mergeClasses(styles.pageLayer, workspace && styles.workspacePageLayer)}
-        data-page-transitioning={entering || undefined}
-        aria-hidden={!interactive || undefined}
-        inert={!interactive || undefined}
-      >
-        {children}
-      </div>
-    </PagePresenceMotion>
-  )
-}
-
 export function PageTransitionOutlet() {
   const styles = useStyles()
   const location = useLocation()
   const matches = useMatches()
   const outlet = useOutlet()
   const workspace = matches.some(match => (match.handle as { layout?: string } | null)?.layout === 'editor-workspace')
-  return <div className={mergeClasses(styles.pageContainer, workspace && styles.workspacePageContainer)}>
-    <PresenceGroup>{outlet ? <PagePresence key={location.pathname} workspace={workspace}>{outlet}</PagePresence> : null}</PresenceGroup>
-  </div>
+  const [displayed, setDisplayed] = useState(() => ({ path: location.pathname, outlet, workspace, appear: false }))
+  const [entering, setEntering] = useState(false)
+  const visible = displayed.path === location.pathname
+
+  // Only one route subtree is rendered. The pending destination is taken from
+  // the latest render when exit completes, so rapid navigation skips stale pages.
+  return (
+    <div className={mergeClasses(styles.pageContainer, displayed.workspace && styles.workspacePageContainer)}>
+    <PagePresenceMotion
+      key={displayed.path}
+      visible={visible}
+      appear={displayed.appear}
+      onMotionStart={(_, { direction }) => {
+        if (direction === 'enter') setEntering(true)
+      }}
+      onMotionFinish={(_, { direction }) => {
+        if (direction === 'enter') setEntering(false)
+        else {
+          setEntering(true)
+          setDisplayed({ path: location.pathname, outlet, workspace, appear: true })
+        }
+      }}
+    >
+      <div
+        className={mergeClasses(styles.pageLayer, displayed.workspace && styles.workspacePageLayer)}
+        data-page-transitioning={visible && entering || undefined}
+        aria-hidden={!visible || undefined}
+        inert={!visible || undefined}
+      >
+        {visible ? outlet : displayed.outlet}
+      </div>
+    </PagePresenceMotion>
+    </div>
+  )
 }
