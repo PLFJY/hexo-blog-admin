@@ -430,7 +430,7 @@ function DeleteUserDialog({ username, disabled, pending, onConfirm }: { username
           <DialogContent>{t('auth.confirmDeleteUserDescription', { username })}</DialogContent>
           <DialogActions className={styles.confirmActions}>
             <Button disabled={pending} onClick={() => setOpen(false)}>{t('actions.cancel')}</Button>
-            <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={pending} onClick={() => {
+            <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<PendingIcon pending={Boolean(pending)}><DeleteRegular /></PendingIcon>} aria-busy={Boolean(pending)} disabled={pending} onClick={() => {
               void onConfirm().then(() => setOpen(false)).catch(() => undefined)
             }}>{pending ? t('actions.deleting') : t('actions.delete')}</Button>
           </DialogActions>

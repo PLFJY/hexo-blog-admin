@@ -1,5 +1,5 @@
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
-import { Button, Field, Input, Spinner, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
+import { Button, Field, Input, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { LockClosedRegular } from '@fluentui/react-icons'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -8,6 +8,7 @@ import { LanguageSwitcher } from '../app/LanguageSwitcher'
 import { ThemeSwitcher } from '../app/ThemeSwitcher'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
+import { PendingIcon } from '../components/PendingIcon'
 import { PressRevealPasswordInput } from '../components/PressRevealPasswordInput'
 import { getJson, sendJson } from '../lib/apiClient'
 import { safeRemoveLocalStorage } from '../lib/storage'
@@ -183,7 +184,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
                 appearance="primary"
                 aria-busy={loggingIn}
                 disabled={loggingIn}
-                icon={loggingIn ? <Spinner size="tiny" /> : <LockClosedRegular />}
+                icon={<PendingIcon pending={loggingIn}><LockClosedRegular /></PendingIcon>}
                 type="submit"
               >
                 {loggingIn ? t('auth.loggingIn') : t('auth.login')}
