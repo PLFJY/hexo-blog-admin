@@ -200,7 +200,7 @@ export function DashboardPage() {
         <div className={styles.row}>
           <Button appearance="primary" icon={<DocumentEditRegular />} onClick={() => navigate('/drafts/edit', { state: { newDraftSession: true } })}>{t('drafts.newDraft')}</Button>
           <Button as="a" href={state.setup.config.BLOG_PUBLIC_URL} target="_blank" rel="noreferrer" icon={<OpenRegular />} disabled={!state.setup.config.BLOG_PUBLIC_URL}>{t('dashboard.openSite')}</Button>
-          <Button appearance="subtle" aria-busy={Boolean(state.syncing)} icon={<PendingIcon pending={Boolean(state.syncing)}><ArrowClockwiseRegular /></PendingIcon>} onClick={load} disabled={state.syncing}>{t('actions.refresh')}</Button>
+          <Button appearance="secondary" aria-busy={Boolean(state.syncing)} icon={<PendingIcon pending={Boolean(state.syncing)}><ArrowClockwiseRegular /></PendingIcon>} onClick={load} disabled={state.syncing}>{t('actions.refresh')}</Button>
         </div>
       </header>
         <section className={styles.card} aria-busy={state.syncing}>
