@@ -116,9 +116,10 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
             aria-label={collapsed ? t('nav.expand') : t('nav.collapse')}
           />
         ) : null}
-        {navItems.map((item) => (
-          <Tooltip key={item.value} content={t(item.labelKey)} relationship="label">
+        {navItems.map((item) => {
+          const navItem = (
             <NavItem
+              key={item.value}
               icon={item.icon}
               value={item.value}
               aria-label={t(item.labelKey)}
@@ -129,8 +130,11 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
             >
               <span className={collapsed && type === 'inline' ? styles.visuallyHidden : undefined}>{t(item.labelKey)}</span>
             </NavItem>
-          </Tooltip>
-        ))}
+          )
+          return type === 'inline' && collapsed
+            ? <Tooltip key={item.value} content={t(item.labelKey)} relationship="label">{navItem}</Tooltip>
+            : navItem
+        })}
       </NavDrawerBody>
     </NavDrawer>
   )

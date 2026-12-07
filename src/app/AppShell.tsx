@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 import { Outlet, useLocation, useMatches } from 'react-router'
 import { AppHeader } from './AppHeader'
 import { AppNav } from './AppNav'
-import { EditorWorkspaceProvider } from './EditorWorkspaceProvider'
 
 const useStyles = makeStyles({
   root: {
@@ -20,6 +19,7 @@ const useStyles = makeStyles({
     backgroundSize: 'cover',
   },
   mobileHidden: {
+    display: 'none',
     '@media (max-width: 720px)': { display: 'none' },
   },
   body: {
@@ -82,12 +82,6 @@ const useStyles = makeStyles({
     flex: 1,
     minHeight: 0,
   },
-  focusHeader: {
-    display: 'none',
-  },
-  focusNav: {
-    display: 'none',
-  },
   pageContainer: {
     animationName: {
       from: { opacity: 0 },
@@ -111,19 +105,14 @@ export function AppShell() {
   useEffect(() => {
     try { window.localStorage.setItem('admin-nav-collapsed', String(navCollapsed)) } catch { /* storage is optional */ }
   }, [navCollapsed])
-  const [focusModeState, setFocusModeState] = useState({ pathname: location.pathname, enabled: false })
-  const focusMode = focusModeState.pathname === location.pathname && focusModeState.enabled
-  const setFocusMode = (enabled: boolean) => setFocusModeState({ pathname: location.pathname, enabled })
-
   return (
-    <EditorWorkspaceProvider value={{ focusMode, setFocusMode }}>
     <div className={styles.root} data-testid="app-shell">
-      <AppHeader className={mergeClasses(focusMode && styles.focusHeader, editorWorkspace && styles.mobileHidden)} onOpenMenu={() => setMobileOpen(true)} />
+      <AppHeader className={editorWorkspace ? styles.mobileHidden : undefined} onOpenMenu={() => setMobileOpen(true)} />
       <AppNav type="overlay" open={mobileOpen && !editorWorkspace} onOpenChange={setMobileOpen} />
-      <div className={mergeClasses(styles.body, editorWorkspace && styles.workspaceBody)} style={{ gridTemplateColumns: focusMode ? 'minmax(0, 1fr)' : navCollapsed ? '72px minmax(0, 1fr)' : '280px minmax(0, 1fr)' }}>
-        <aside className={mergeClasses(styles.desktopNav, focusMode && styles.focusNav)}>
+      <div className={mergeClasses(styles.body, editorWorkspace && styles.workspaceBody)} style={{ gridTemplateColumns: editorWorkspace ? 'minmax(0, 1fr)' : navCollapsed ? '72px minmax(0, 1fr)' : '280px minmax(0, 1fr)' }}>
+        {!editorWorkspace ? <aside className={styles.desktopNav}>
           <AppNav type="inline" collapsed={navCollapsed} onCollapsedChange={setNavCollapsed} />
-        </aside>
+        </aside> : null}
         <main className={mergeClasses(styles.main, editorWorkspace && styles.workspaceMain)}>
           <div key={location.pathname} className={mergeClasses(styles.pageContainer, editorWorkspace && styles.workspacePageContainer)}>
             <Outlet />
@@ -131,6 +120,5 @@ export function AppShell() {
         </main>
       </div>
     </div>
-    </EditorWorkspaceProvider>
   )
 }

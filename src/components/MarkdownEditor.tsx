@@ -1622,6 +1622,14 @@ export function MarkdownEditor({
         extensions={editorExtensions}
         onChange={handleChange}
         onCreateEditor={(view) => {
+          if (mode === 'live' && /^\uFEFF?---\r?\n/.test(editorSeedValue)) {
+            const closing = editorSeedValue.search(/\r?\n---(?:\r?\n|$)/)
+            if (closing >= 0) {
+              const end = closing + editorSeedValue.slice(closing).match(/^\r?\n---/)![0].length
+              const afterDelimiter = end + (editorSeedValue.slice(end).match(/^\r?\n/)?.[0].length ?? 0)
+              view.dispatch({ selection: { anchor: Math.min(afterDelimiter, view.state.doc.length) } })
+            }
+          }
           activeEditorSessionRef.current = editorSession
           editorViewRef.current = view
           setEditorView(view)

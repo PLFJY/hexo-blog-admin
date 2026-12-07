@@ -80,6 +80,8 @@ export type PostTreeResponse = {
   cacheSyncedAt?: string
   posts: PostFile[]
   tree: PostTreeNode[]
+  tags?: string[]
+  categories?: string[]
   assets?: PostAsset[]
 }
 

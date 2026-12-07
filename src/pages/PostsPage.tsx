@@ -1,5 +1,5 @@
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
-import { Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Spinner, Text, Title1, makeStyles, tokens } from '@fluentui/react-components'
+import { Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Spinner, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { DeleteRegular, ChevronDownRegular, ChevronRightRegular, FolderRegular, EyeOffRegular, EyeRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -81,6 +81,7 @@ const usePostStyles = makeStyles({
     },
   },
   titleButton: { justifyContent: 'flex-start', textAlign: 'left', padding: 0, minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere', fontWeight: tokens.fontWeightSemibold },
+  postOpenButton: { justifyContent: 'flex-start', textAlign: 'left', padding: tokens.spacingVerticalXS, minWidth: 0, width: '100%', minHeight: '100%', alignSelf: 'stretch', whiteSpace: 'normal', overflowWrap: 'anywhere' },
   selectionCheckbox: { marginTop: tokens.spacingVerticalXS },
   postActions: {
     display: 'flex',
@@ -285,11 +286,13 @@ function PostCard({
   return (
     <article className={styles.postCard} data-post-tree-node={`post:${post.relativeId}`}>
       <Checkbox className={styles.selectionCheckbox} checked={selected} onChange={onToggleSelect} disabled={batchBusy} aria-label={post.title} />
-      <span className={styles.postMeta}>
-        <Button className={styles.titleButton} appearance="subtle" disabled={batchBusy || opening || deleting || toggling} onClick={() => onOpen(post)}>{post.title}</Button>
-        <Text size={200} truncate>{post.relativeId}</Text>
-        <Text size={200}>{post.metadata?.publishedAt ?? post.publishedAt ?? post.date ?? '-'} · {published ? t('posts.publishedStatus') : t('posts.unpublishedStatus')}</Text>
-      </span>
+      <Button className={mergeClasses(styles.titleButton, styles.postOpenButton)} appearance="subtle" disabled={batchBusy || opening || deleting || toggling} onClick={() => onOpen(post)}>
+        <span className={styles.postMeta}>
+          <Text weight="semibold">{post.title}</Text>
+          <Text size={200}>{post.relativeId}</Text>
+          <Text size={200}>{post.metadata?.publishedAt ?? post.publishedAt ?? post.date ?? '-'} · {published ? t('posts.publishedStatus') : t('posts.unpublishedStatus')}</Text>
+        </span>
+      </Button>
       <span className={styles.postActions}>
         <TogglePublishedPopover
           disabled={batchBusy || opening || deleting || toggling}
@@ -514,7 +517,7 @@ export function PostsPage() {
             </div>
           )}
         </div>
-        <Button onClick={load} disabled={state.syncing || Boolean(state.batchAction)} icon={state.syncing ? <Spinner size="tiny" /> : undefined}>{t('posts.refresh')}</Button>
+        <Button style={{ justifySelf: 'start' }} onClick={load} disabled={state.syncing || Boolean(state.batchAction)} icon={state.syncing ? <Spinner size="tiny" /> : undefined}>{t('posts.refresh')}</Button>
       </header>
       {state.message ? <section className={localStyles.folder}><Text role="status">{state.message}</Text></section> : null}
       {state.index.posts.length === 0 ? (
@@ -542,7 +545,7 @@ export function PostsPage() {
             </div>
           </div>
           <div className={localStyles.bulkBar}>
-            <Checkbox checked={visiblePosts.length > 0 && visiblePosts.every((post) => state.selectedRelativeIds.includes(post.relativeId))} disabled={visiblePosts.length === 0 || Boolean(state.batchAction)} onChange={selectAllPosts} label={t('posts.selectAll')} />
+          <Checkbox checked={visiblePosts.length > 0 && visiblePosts.every((post) => state.selectedRelativeIds.includes(post.relativeId)) ? true : visiblePosts.some((post) => state.selectedRelativeIds.includes(post.relativeId)) ? 'mixed' : false} disabled={visiblePosts.length === 0 || Boolean(state.batchAction)} onChange={selectAllPosts} label={t('posts.selectAll')} />
             <Text>{t('posts.selectedCount', { count: state.selectedRelativeIds.length })}</Text>
             {state.selectedRelativeIds.length > 0 ? <>
               <Button appearance="subtle" disabled={Boolean(state.batchAction)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, selectedRelativeIds: [] } : current)}>{t('posts.clearSelection')}</Button>

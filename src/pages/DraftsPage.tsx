@@ -74,6 +74,8 @@ const useDraftStyles = makeStyles({
     justifyContent: 'flex-start',
     minWidth: 0,
     width: '100%',
+    minHeight: '100%',
+    alignSelf: 'stretch',
     textAlign: 'left',
   },
   selectionCheckbox: { marginTop: tokens.spacingVerticalXS },
@@ -249,13 +251,13 @@ export function DraftsPage() {
                   <option value="title">{t('drafts.sortTitle')}</option>
                 </Select>
               </Field>
-              <Button onClick={load} disabled={state.refreshing || state.batchDeleting} icon={state.refreshing ? <Spinner size="tiny" /> : undefined}>{t('drafts.refresh')}</Button>
+              <Button style={{ alignSelf: 'end' }} onClick={load} disabled={state.refreshing || state.batchDeleting} icon={state.refreshing ? <Spinner size="tiny" /> : undefined}>{t('drafts.refresh')}</Button>
             </div>
           </div>
           {state.message ? <Text role="status">{state.message}</Text> : null}
         </div>
         <div className={draftStyles.bulkBar}>
-          <Checkbox checked={visibleDrafts.length > 0 && visibleDrafts.every((draft) => state.selectedDraftIds.includes(draft.id))} disabled={visibleDrafts.length === 0 || state.batchDeleting} onChange={selectAllDrafts} label={t('drafts.selectAll')} />
+          <Checkbox checked={visibleDrafts.length > 0 && visibleDrafts.every((draft) => state.selectedDraftIds.includes(draft.id)) ? true : visibleDrafts.some((draft) => state.selectedDraftIds.includes(draft.id)) ? 'mixed' : false} disabled={visibleDrafts.length === 0 || state.batchDeleting} onChange={selectAllDrafts} label={t('drafts.selectAll')} />
           <Text>{t('drafts.selectedCount', { count: state.selectedDraftIds.length })}</Text>
           {state.selectedDraftIds.length > 0 ? <Button appearance="secondary" disabled={Boolean(state.batchDeleting)} icon={state.batchDeleting ? <Spinner size="tiny" /> : <DeleteRegular />} onClick={() => setBatchConfirmOpen(true)}>{t('drafts.deleteSelected')}</Button> : null}
         </div>

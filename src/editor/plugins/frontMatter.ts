@@ -37,7 +37,7 @@ function parseSummary(source: string): Summary | undefined {
     updated: displayValue(metadata.updated),
     tags: listValue(metadata.tags),
     categories: listValue(metadata.categories),
-    published: typeof metadata.published === 'boolean' ? metadata.published : undefined,
+    published: typeof metadata.published === 'boolean' ? metadata.published : metadata.published === undefined ? true : undefined,
   }
 }
 
@@ -166,7 +166,9 @@ export class FrontMatterPlugin extends DecorationPlugin {
   buildDecorations() {}
 
   private selectionOverlaps(ranges: FrontMatterField['ranges'], state: EditorState) {
-    return ranges.some((range) => state.selection.ranges.some((selection) => selection.from <= range.to && selection.to >= range.from))
+    return ranges.some((range) => state.selection.ranges.some((selection) => selection.empty
+      ? selection.head >= range.from && selection.head < range.to
+      : selection.from < range.to && selection.to > range.from))
   }
 
   private buildField(state: EditorState): FrontMatterField {

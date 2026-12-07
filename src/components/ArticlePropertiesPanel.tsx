@@ -1,4 +1,5 @@
 import { Button, Checkbox, Field, Input, Tag, TagGroup, TagPicker, TagPickerControl, TagPickerGroup, TagPickerInput, TagPickerList, TagPickerOption, Text, makeStyles, tokens } from '@fluentui/react-components'
+import { ClockRegular } from '@fluentui/react-icons'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { readFrontMatterProperties, setFrontMatterProperty, type FrontMatterPropertyEdit, type FrontMatterPropertyKey } from '../shared/frontMatter'
@@ -44,7 +45,28 @@ function valuesFrom(markdown: string): PropertyValues {
 
 function equalValue(key: PropertyKey, left: PropertyValues[PropertyKey], right: PropertyValues[PropertyKey]) {
   if (key === 'tags' || key === 'categories') return JSON.stringify(left) === JSON.stringify(right)
+  if (key === 'published') return (left ?? true) === (right ?? true)
   return left === right
+}
+
+function currentHexoDate(timeZone?: string) {
+  const now = new Date()
+  let zone = timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  let parts: Intl.DateTimeFormatPart[]
+  let offsetParts: Intl.DateTimeFormatPart[]
+  try {
+    parts = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(now)
+    offsetParts = new Intl.DateTimeFormat('en', { timeZone: zone, timeZoneName: 'longOffset' }).formatToParts(now)
+  } catch {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+    parts = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(now)
+    offsetParts = new Intl.DateTimeFormat('en', { timeZone: zone, timeZoneName: 'longOffset' }).formatToParts(now)
+  }
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? '00'
+  const offsetLabel = offsetParts.find((item) => item.type === 'timeZoneName')?.value ?? 'GMT'
+  const offsetMatch = offsetLabel.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/)
+  const offset = offsetMatch ? `${offsetMatch[1]}${offsetMatch[2].padStart(2, '0')}:${offsetMatch[3] ?? '00'}` : '+00:00'
+  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}:${part('second')} ${offset}`
 }
 
 function synchronizePropertyState(current: PropertyState, markdown: string, relativeId: string, settledRequestId?: string): PropertyState {
@@ -108,6 +130,7 @@ export function ArticlePropertiesPanel({
   settledRequestId,
   tagOptions = [],
   categoryOptions = [],
+  timeZone,
 }: {
   markdown: string
   relativeId: string
@@ -119,6 +142,7 @@ export function ArticlePropertiesPanel({
   settledRequestId?: string
   tagOptions?: string[]
   categoryOptions?: string[]
+  timeZone?: string
 }) {
   const styles = useStyles()
   const { t } = useTranslation()
@@ -230,8 +254,7 @@ export function ArticlePropertiesPanel({
   return (
     <section className={styles.root} aria-labelledby="article-properties-heading">
       <div className={styles.heading}>
-        <Text id="article-properties-heading" weight="semibold">{t('editor.articleProperties.title')}</Text>
-        <Text size={200} className={styles.note}>{t('editor.articleProperties.description')}</Text>
+        <Text id="article-properties-heading" size={200} className={styles.note}>{t('editor.articleProperties.description')}</Text>
       </div>
       <div className={styles.actionRow}>
         <Button appearance="subtle" onClick={onOpenYamlSource}>{t('editor.articleProperties.editYaml')}</Button>
@@ -253,15 +276,15 @@ export function ArticlePropertiesPanel({
           <Input value={form.values.title} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('title', data.value)} />
         </Field>
         <Field label={t('editor.articleProperties.date')}>
-          <Input value={form.values.date} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('date', data.value)} placeholder="2026-12-06 12:30:00 +08:00" />
+          <div className={styles.tagRow}><Input value={form.values.date} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('date', data.value)} placeholder="2026-12-06 12:30:00 +08:00" /><Button size="small" icon={<ClockRegular />} disabled={disabled || parsed.status === 'invalid'} onClick={() => updateProperty('date', currentHexoDate(timeZone))}>{t('editor.articleProperties.now')}</Button></div>
         </Field>
         <Field label={t('editor.articleProperties.updated')}>
-          <Input value={form.values.updated} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('updated', data.value)} />
+          <div className={styles.tagRow}><Input value={form.values.updated} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('updated', data.value)} /><Button size="small" icon={<ClockRegular />} disabled={disabled || parsed.status === 'invalid'} onClick={() => updateProperty('updated', currentHexoDate(timeZone))}>{t('editor.articleProperties.now')}</Button></div>
         </Field>
         {listField('tags', form.values.tags, t('editor.articleProperties.tags'), tagEntry, setTagEntry, parsed.tagsEditable, tagOptions)}
         {listField('categories', form.values.categories, t('editor.articleProperties.categories'), categoryEntry, setCategoryEntry, parsed.categoriesEditable, categoryOptions)}
-        <Field label={t('editor.articleProperties.published')}>
-          <Checkbox checked={form.values.published ?? false} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('published', Boolean(data.checked))} label={form.values.published === undefined && !parsed.publishedInvalid ? t('editor.articleProperties.publishedUnset') : undefined} />
+        <Field>
+          <Checkbox checked={form.values.published ?? true} disabled={disabled || parsed.status === 'invalid'} onChange={(_, data) => updateProperty('published', Boolean(data.checked))} label={t('editor.articleProperties.published')} />
           {parsed.publishedInvalid ? <Text role="alert" size={200}>{t('editor.articleProperties.invalidPublished')}</Text> : null}
         </Field>
       </div>

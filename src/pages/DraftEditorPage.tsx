@@ -1624,6 +1624,9 @@ export function DraftEditorPage() {
               <ArticlePropertiesPanel
                 markdown={state.draft.markdown}
                 relativeId={state.draft.relativeId}
+                tagOptions={getCachedAdminIndex()?.tags ?? [...new Set((getCachedAdminIndex()?.posts ?? []).flatMap((post) => post.tags ?? []))]}
+                categoryOptions={getCachedAdminIndex()?.categories ?? [...new Set((getCachedAdminIndex()?.posts ?? []).flatMap((post) => post.categories ?? []))]}
+                timeZone={getCachedAdminIndex()?.site?.timezone}
                 settledRequestId={state.settledPropertyRequestId}
                 disabled={Boolean(state.saving || state.committing || state.publishing || state.deleting || state.publishedCleanupPending || state.assetOperationsInFlight)}
                 onOpenYamlSource={controls.openSourceAtFrontMatter}

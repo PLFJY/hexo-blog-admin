@@ -22,7 +22,7 @@ import {
   mergeClasses,
   tokens,
 } from '@fluentui/react-components'
-import { ArrowClockwiseRegular, ClipboardPasteRegular, CopyRegular, DeleteRegular, ImageAddRegular, MoreHorizontalRegular, OpenRegular, RenameRegular, ResizeImageRegular } from '@fluentui/react-icons'
+import { ArrowClockwiseRegular, ClipboardPasteRegular, CopyRegular, DeleteRegular, DismissRegular, ImageAddRegular, MoreHorizontalRegular, OpenRegular, RenameRegular, ResizeImageRegular } from '@fluentui/react-icons'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
@@ -760,6 +760,7 @@ export const MarkdownAssetPanel = forwardRef<MarkdownAssetPanelHandle, MarkdownA
       {deleteTarget ? (
         <AssetDeleteDialog
           assetName={deleteTarget.filename}
+          assetKind={deleteTarget.kind}
           open
           busy={operationsDisabled || (deleteTarget.kind === 'temp' && busyKey === deleteTarget.key)}
           onClose={() => setDeleteTarget(null)}
@@ -865,12 +866,14 @@ function TempAssetRenameDialog({
 
 function AssetDeleteDialog({
   assetName,
+  assetKind,
   open,
   busy,
   onClose,
   onConfirm,
 }: {
   assetName: string
+  assetKind: 'temp' | 'source'
   open: boolean
   busy?: boolean
   onClose: () => void
@@ -882,16 +885,16 @@ function AssetDeleteDialog({
     <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
       <DialogSurface>
         <DialogBody>
-          <DialogTitle action={<Button appearance="subtle" aria-label={t('actions.close')} onClick={onClose}>{t('actions.close')}</Button>}>
-            {t('assets.confirmDeleteTitle')}
+          <DialogTitle action={<Tooltip content={t('actions.close')} relationship="label"><Button appearance="subtle" icon={<DismissRegular />} aria-label={t('actions.close')} onClick={onClose} /></Tooltip>}>
+            {t(assetKind === 'source' ? 'assets.confirmDeleteSourceTitle' : 'assets.confirmDeleteTempTitle')}
           </DialogTitle>
           <DialogContent>
-            <Text>{t('assets.confirmDeleteDescription')}</Text>
+            <Text>{t(assetKind === 'source' ? 'assets.confirmDeleteSourceDescription' : 'assets.confirmDeleteTempDescription')}</Text>
             <Text weight="semibold">{assetName}</Text>
             <div className={styles.confirmActions}>
               <Button appearance="secondary" onClick={onClose}>{t('actions.cancel')}</Button>
               <Button appearance="primary" className={styles.dangerPrimaryButton} icon={<DeleteRegular />} disabled={busy} onClick={onConfirm}>
-                {t('actions.delete')}
+                {t(assetKind === 'source' ? 'assets.deleteAndCommit' : 'actions.delete')}
               </Button>
             </div>
           </DialogContent>

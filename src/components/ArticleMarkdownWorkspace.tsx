@@ -1,6 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { Button, DrawerBody, DrawerHeader, DrawerHeaderTitle, InlineDrawer, makeStyles, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, mergeClasses, OverlayDrawer, Tab, TabList, Tooltip, tokens } from "@fluentui/react-components";
-import { DismissRegular } from "@fluentui/react-icons";
+import { DismissRegular, ImageRegular, OptionsRegular } from "@fluentui/react-icons";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -12,7 +12,6 @@ import { buildApiUrl } from "../lib/apiClient";
 import { validateMermaidMarkdown } from "../lib/mermaidValidation";
 import type { ResolvedMarkdownResourceUrl } from "../lib/markdownResource";
 import type { DraftAsset } from "../shared/assetTypes";
-import { useEditorWorkspace } from "../app/EditorWorkspaceContext";
 import type { ArticleAuxiliaryTab } from "./ArticleAuxiliaryTabs";
 
 const MarkdownPreview = lazy(() => import("./MarkdownPreview").then((module) => ({ default: module.MarkdownPreview })));
@@ -82,6 +81,7 @@ const useStyles = makeStyles({
   modeBar: {
     gridColumn: "1 / -1",
     display: "flex",
+    flexWrap: "wrap",
     minWidth: 0,
     alignItems: "center",
     justifyContent: "space-between",
@@ -101,13 +101,12 @@ const useStyles = makeStyles({
   modeMenuButtonCompact: { display: 'inline-flex' },
   modeActions: {
     display: "flex",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: tokens.spacingHorizontalS,
     minWidth: 0,
   },
-  focusModeButton: { '@media (max-width: 720px)': { display: 'none' } },
-  focusModeButtonCompact: { display: 'none' },
-  auxiliaryButton: { flexShrink: 0 },
+  auxiliaryButton: { flexShrink: 0, '@media (max-width: 420px)': { paddingInline: tokens.spacingHorizontalS } },
   splitSeparator: {
     width: "10px",
     minHeight: 0,
@@ -843,7 +842,6 @@ export function ArticleMarkdownWorkspace({
 }: ArticleMarkdownWorkspaceProps) {
   const styles = useStyles();
   const { t } = useTranslation();
-  const workspaceChrome = useEditorWorkspace();
   const [preferredMode, setPreferredMode] = useState<MarkdownEditorMode>("live");
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const [splitRatio, setSplitRatio] = useState(50);
@@ -867,8 +865,6 @@ export function ArticleMarkdownWorkspace({
   const contentAreaRef = useRef<HTMLDivElement | null>(null);
   const splitRatioRef = useRef(50);
   const splitResizingRef = useRef(false);
-  const [localFocusMode, setLocalFocusMode] = useState(false);
-  const focusMode = workspaceChrome?.focusMode ?? localFocusMode;
   const lineCount = markdown.split(/\r\n|\r|\n/).length;
   const [cursorPosition, setCursorPosition] = useState({ line: 1, column: 1 });
 
@@ -2269,19 +2265,11 @@ export function ArticleMarkdownWorkspace({
               </MenuList>
             </MenuPopover>
           </Menu>
-            <Button
-              className={mergeClasses(styles.focusModeButton, workspaceWidth <= 720 && styles.focusModeButtonCompact)}
-            appearance="subtle"
-            size="small"
-            aria-pressed={focusMode}
-            onClick={() => workspaceChrome ? workspaceChrome.setFocusMode(!focusMode) : setLocalFocusMode(!focusMode)}
-          >
-            {t(focusMode ? "editor.exitFocusMode" : "editor.focusMode")}
-          </Button>
           {auxiliaryPanel ? (
             <Button
               className={styles.auxiliaryButton}
-              appearance={auxiliaryPanelOpen && auxiliaryPanelTab === "assets" ? "primary" : "subtle"}
+              appearance={auxiliaryPanelOpen && auxiliaryPanelTab === "assets" ? "primary" : "secondary"}
+              icon={<ImageRegular />}
               size="small"
               aria-expanded={auxiliaryPanelOpen && auxiliaryPanelTab === "assets"}
               aria-pressed={auxiliaryPanelOpen && auxiliaryPanelTab === "assets"}
@@ -2293,7 +2281,8 @@ export function ArticleMarkdownWorkspace({
           {auxiliaryPanel ? (
             <Button
               className={styles.auxiliaryButton}
-              appearance={auxiliaryPanelOpen && auxiliaryPanelTab === "properties" ? "primary" : "subtle"}
+              appearance={auxiliaryPanelOpen && auxiliaryPanelTab === "properties" ? "primary" : "secondary"}
+              icon={<OptionsRegular />}
               size="small"
               aria-expanded={auxiliaryPanelOpen && auxiliaryPanelTab === "properties"}
               aria-pressed={auxiliaryPanelOpen && auxiliaryPanelTab === "properties"}

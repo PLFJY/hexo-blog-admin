@@ -31,6 +31,8 @@ import type { PublicConfigResponse } from '../shared/apiTypes'
 import type { DraftAsset, DraftAssetListResponse } from '../shared/assetTypes'
 import type { DraftRecord } from '../shared/draftTypes'
 import { extractFrontMatterTitle } from '../shared/frontMatter'
+import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
+import type { PostTreeResponse } from '../shared/postTypes'
 import { replaceMarkdownImagePaths } from '../shared/markdownAssets'
 import { createAssetFingerprint, createPublishBinding } from '../shared/publishBinding'
 import type { PostAssetIndexResponse, PostContentResponse, PublishPostResponse } from '../shared/postTypes'
@@ -169,6 +171,7 @@ export function SourcePostEditorPage() {
   const [sessionId, setSessionId] = useState(() => createTemporaryDraftSessionId())
   const [sessionReady, setSessionReady] = useState(false)
   const [state, setState] = useState<State>({ status: 'loading' })
+  const [postIndex, setPostIndex] = useState<PostTreeResponse | null>(() => getCachedAdminIndex())
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false)
   const [changeIdOpen, setChangeIdOpen] = useState(false)
   const recoveryFailureMessage = t('conflict.recoverySaveFailed')
@@ -253,6 +256,11 @@ export function SourcePostEditorPage() {
         setState({ status: 'error', message: 'relativeId is required' })
         return
       }
+      void getJson<PostTreeResponse>('/posts/tree').then((index) => {
+        if (disposed) return
+        setCachedAdminIndex(index)
+        setPostIndex(index)
+      }).catch(() => undefined)
       setState({ status: 'loading' })
       void Promise.all([
         getJson<PostContentResponse>(`/posts/content?relativeId=${encodeURIComponent(relativeId)}`),
@@ -792,6 +800,9 @@ export function SourcePostEditorPage() {
               <ArticlePropertiesPanel
                 markdown={state.markdown}
                 relativeId={state.post.post.relativeId}
+                tagOptions={postIndex?.tags ?? [...new Set((postIndex?.posts ?? []).flatMap((post) => post.tags ?? []))]}
+                categoryOptions={postIndex?.categories ?? [...new Set((postIndex?.posts ?? []).flatMap((post) => post.categories ?? []))]}
+                timeZone={postIndex?.site?.timezone}
                 settledRequestId={state.settledPropertyRequestId}
                 relativeIdEditable={false}
                 disabled={Boolean(state.savingDraft || state.committing || state.publishingDirectly || state.changingId || state.assetOperationsInFlight)}

@@ -234,6 +234,21 @@ describe('Draftly editor extensions', () => {
     expect(view.state.doc.toString()).toBe('---\ntitle: [broken\n---\n\nBody')
   })
 
+  it('shows a default published state and keeps the Front Matter widget visible outside YAML', () => {
+    const source = '---\ntitle: Example\n---\n\nBody'
+    const plugins = createDraftlyPlugins((src) => src)
+    view = new EditorView({
+      state: EditorState.create({ doc: source, extensions: [liveMarkdown(plugins)] }),
+      parent: document.body,
+    })
+    expect(view.dom.querySelector('.cm-hexo-frontmatter')).toBeNull()
+    view.dispatch({ selection: { anchor: source.length } })
+    expect(view.dom.querySelector('.cm-hexo-frontmatter__tag')?.textContent).toBe('Published')
+    view.dispatch({ selection: { anchor: source.indexOf('title:') } })
+    expect(view.dom.querySelector('.cm-hexo-frontmatter')).toBeNull()
+    expect(view.state.doc.toString()).toBe(source)
+  })
+
   it('renders nested link labels and reference links and images from syntax nodes', () => {
     const source = '[**Nested** label](https://example.com/a/(b).md "title")\n\n[Reference][post]\n\n![Diagram][image]\n\n[post]: https://example.com/post/ "post"\n[image]: https://example.com/image.png'
     const plugins = createDraftlyPlugins((src) => ({ url: src, resolved: true }))
