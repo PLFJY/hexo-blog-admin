@@ -21,6 +21,7 @@ import { ArrowClockwiseRegular, DeleteRegular, OpenRegular, SearchRegular } from
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { PendingIcon } from '../components/PendingIcon'
 import { buildApiUrl, getJson, sendJson } from '../lib/apiClient'
@@ -133,6 +134,7 @@ export function CachePage() {
   const openPreview = (key: string) => window.open(buildApiUrl(`/assets/blob?key=${encodeURIComponent(key)}`), '_blank', 'noopener,noreferrer')
 
   return (
+    <ContentPresence>
     <section className={pageStyles.page}>
       <header className={pageStyles.header}>
         <Title1>{t('cache.title')}</Title1>
@@ -200,5 +202,6 @@ export function CachePage() {
         </DialogSurface>
       </Dialog>
     </section>
+    </ContentPresence>
   )
 }

@@ -10,6 +10,8 @@ import {
   DialogTitle,
   Field,
   Input,
+  createPresenceComponent,
+  motionTokens,
   Select,
   Text,
   Title1,
@@ -21,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { PendingIcon } from '../components/PendingIcon'
 import { readListViewContext, useListViewContext } from '../lib/listViewContext'
@@ -90,6 +93,7 @@ const useDraftStyles = makeStyles({
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground3,
   },
+  bulkCommands: { display: 'flex', alignItems: 'center' },
   toolbar: { display: 'grid', gap: tokens.spacingVerticalM },
   searchRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: tokens.spacingHorizontalM, alignItems: 'end', '@media (max-width: 560px)': { gridTemplateColumns: 'minmax(0, 1fr)' } },
   select: { minWidth: '150px' },
@@ -118,6 +122,21 @@ const useDraftStyles = makeStyles({
     display: 'flex',
     justifyContent: 'flex-end',
     gap: tokens.spacingHorizontalS,
+  },
+})
+
+const BatchCommandPresence = createPresenceComponent({
+  enter: {
+    keyframes: [{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'translateY(0)' }],
+    duration: motionTokens.durationNormal,
+    easing: motionTokens.curveDecelerateMid,
+    fill: 'none',
+  },
+  exit: {
+    keyframes: [{ opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: 'translateY(-4px)' }],
+    duration: motionTokens.durationFast,
+    easing: motionTokens.curveAccelerateMid,
+    fill: 'none',
   },
 })
 
@@ -234,6 +253,7 @@ export function DraftsPage() {
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
   return (
+    <ContentPresence>
     <section className={styles.page}>
       <header className={draftStyles.pageHeader}>
         <Title1>{t('drafts.title')}</Title1>
@@ -260,10 +280,14 @@ export function DraftsPage() {
         <div className={draftStyles.bulkBar}>
           <Checkbox checked={visibleDrafts.length > 0 && visibleDrafts.every((draft) => state.selectedDraftIds.includes(draft.id)) ? true : visibleDrafts.some((draft) => state.selectedDraftIds.includes(draft.id)) ? 'mixed' : false} disabled={visibleDrafts.length === 0 || state.batchDeleting} onChange={selectAllDrafts} label={t('drafts.selectAll')} />
           <Text>{t('drafts.selectedCount', { count: state.selectedDraftIds.length })}</Text>
-          {state.selectedDraftIds.length > 0 ? <Button appearance="secondary" disabled={Boolean(state.batchDeleting)} icon={<DeleteRegular />} onClick={() => {
-            setState((current) => current.status === 'ready' ? { ...current, message: undefined } : current)
-            setBatchConfirmOpen(true)
-          }}>{t('drafts.deleteSelected')}</Button> : null}
+          <BatchCommandPresence visible={state.selectedDraftIds.length > 0} unmountOnExit>
+            <div className={draftStyles.bulkCommands} aria-hidden={state.selectedDraftIds.length === 0 || undefined} inert={state.selectedDraftIds.length === 0 || undefined}>
+              <Button appearance="secondary" disabled={Boolean(state.batchDeleting)} icon={<DeleteRegular />} onClick={() => {
+                setState((current) => current.status === 'ready' ? { ...current, message: undefined } : current)
+                setBatchConfirmOpen(true)
+              }}>{t('drafts.deleteSelected')}</Button>
+            </div>
+          </BatchCommandPresence>
         </div>
         <ul className={draftStyles.draftList}>
           {visibleDrafts.map((draft) => (
@@ -306,6 +330,7 @@ export function DraftsPage() {
         </DialogSurface>
       </Dialog>
     </section>
+    </ContentPresence>
   )
 }
 

@@ -15,6 +15,7 @@ import { getEditorDocumentStatus } from '../lib/editorDocumentStatus'
 import { EditorConflictResolverDialog } from '../components/EditorConflictResolverDialog'
 import { createMergeHunks } from '../lib/markdownDiff'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { PendingIcon } from '../components/PendingIcon'
 import type { MermaidRenderError } from '../components/MarkdownPreview'
@@ -1490,6 +1491,7 @@ export function DraftEditorPage() {
     })
   }
   return (
+    <ContentPresence>
     <section className={mergeClasses(styles.page, styles.editorWorkspacePage)}>
       {relativeIdValidationMessage ? (
         <section className={styles.pageBanner} role="alert" aria-live="polite">
@@ -1731,6 +1733,7 @@ export function DraftEditorPage() {
         readOnly={Boolean(state.publishing || state.committing || state.deleting || state.publishedCleanupPending)}
       />
     </section>
+    </ContentPresence>
   )
 }
 

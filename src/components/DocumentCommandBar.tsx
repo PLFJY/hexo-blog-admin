@@ -1,4 +1,5 @@
 import { Button, Menu, MenuButton, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, MessageBarActions, Text, Tooltip, makeStyles, tokens } from '@fluentui/react-components'
+import { ContentPresence } from './ContentPresence'
 import { ArrowLeftRegular, DismissRegular, MoreHorizontalRegular } from '@fluentui/react-icons'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -123,6 +124,7 @@ export function DocumentCommandBar({
       ) : null}
     </header>
     {notice ? (
+      <ContentPresence>
       <MessageBar role="status">
         <MessageBarBody>{notice}</MessageBarBody>
         {onDismissNotice ? <MessageBarActions containerAction={
@@ -131,6 +133,7 @@ export function DocumentCommandBar({
           </Tooltip>
         } /> : null}
       </MessageBar>
+      </ContentPresence>
     ) : null}
     </>
   )

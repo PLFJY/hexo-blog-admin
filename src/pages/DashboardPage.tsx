@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink, useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { PendingIcon } from '../components/PendingIcon'
 import { StatusBadge } from '../components/StatusBadge'
@@ -186,6 +187,7 @@ export function DashboardPage() {
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
   return (
+    <ContentPresence>
     <section className={styles.page}>
       <header className={styles.header}>
         <div style={{ display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalM }}>
@@ -255,5 +257,6 @@ export function DashboardPage() {
         <Text>{t('dashboard.indexGeneratedAt')}: {state.posts.generatedAt ?? '-'}</Text>
       </section>
     </section>
+    </ContentPresence>
   )
 }

@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import { UnsavedConfigurationGuard } from '../components/UnsavedConfigurationGuard'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { MarkdownEditor } from '../components/MarkdownEditor'
 import { PendingIcon } from '../components/PendingIcon'
@@ -83,6 +84,7 @@ export function CustomizeFileEditorPage() {
   }
 
   return (
+    <ContentPresence>
     <section className={styles.page}>
       <UnsavedConfigurationGuard dirty={state.content !== state.serverContent} saving={Boolean(state.saving)} />
       <header className={styles.header}>
@@ -108,5 +110,6 @@ export function CustomizeFileEditorPage() {
         <MarkdownEditor value={state.content} onChange={(content) => setState((current) => current.status === 'ready' ? { ...current, content } : current)} />
       </section>
     </section>
+    </ContentPresence>
   )
 }

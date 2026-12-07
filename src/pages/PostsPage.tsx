@@ -1,11 +1,12 @@
 import { getUserFacingErrorMessage } from '../lib/errorMessage'
-import { Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Popover, PopoverSurface, PopoverTrigger, Select, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
-import { DeleteRegular, ChevronDownRegular, ChevronRightRegular, FolderRegular, EyeOffRegular, EyeRegular, ArrowClockwiseRegular } from '@fluentui/react-icons'
+import { Button, Checkbox, createPresenceComponent, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, motionTokens, Popover, PopoverSurface, PopoverTrigger, Select, Text, Title1, makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
+import { DeleteRegular, ChevronDownRegular, FolderRegular, EyeOffRegular, EyeRegular, ArrowClockwiseRegular } from '@fluentui/react-icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import { EmptyState } from '../components/EmptyState'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { PendingIcon } from '../components/PendingIcon'
 import { readListViewContext, useListViewContext } from '../lib/listViewContext'
@@ -22,6 +23,12 @@ const usePostStyles = makeStyles({
     minWidth: 0,
   },
   folderToggle: { minWidth: 0, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'left' },
+  folderChevron: {
+    display: 'inline-flex',
+    transition: `transform ${tokens.durationFast} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+  },
+  folderChevronCollapsed: { transform: 'rotate(-90deg)' },
   folderHeader: {
     display: 'flex',
     gap: tokens.spacingHorizontalS,
@@ -96,6 +103,7 @@ const usePostStyles = makeStyles({
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorNeutralBackground3,
   },
+  bulkCommands: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: tokens.spacingHorizontalS },
   controls: { display: 'grid', gap: tokens.spacingVerticalM },
   controlRow: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: tokens.spacingHorizontalM, alignItems: 'end' },
   filterSelect: { minWidth: 0 },
@@ -126,6 +134,34 @@ const usePostStyles = makeStyles({
   },
   popoverSurface: { display: 'grid', gap: tokens.spacingVerticalM, width: 'min(320px, calc(100vw - 32px))' },
   confirmActions: { display: 'flex', justifyContent: 'flex-end', gap: tokens.spacingHorizontalS },
+})
+
+const FolderChildrenPresence = createPresenceComponent({
+  enter: {
+    keyframes: [{ opacity: 0 }, { opacity: 1 }],
+    duration: motionTokens.durationNormal,
+    easing: motionTokens.curveDecelerateMid,
+  },
+  exit: {
+    keyframes: [{ opacity: 1 }, { opacity: 0 }],
+    duration: motionTokens.durationFast,
+    easing: motionTokens.curveAccelerateMid,
+  },
+})
+
+const BatchCommandPresence = createPresenceComponent({
+  enter: {
+    keyframes: [{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'translateY(0)' }],
+    duration: motionTokens.durationNormal,
+    easing: motionTokens.curveDecelerateMid,
+    fill: 'none',
+  },
+  exit: {
+    keyframes: [{ opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: 'translateY(-4px)' }],
+    duration: motionTokens.durationFast,
+    easing: motionTokens.curveAccelerateMid,
+    fill: 'none',
+  },
 })
 
 type PostsState =
@@ -219,12 +255,14 @@ function PostTree({ collapsedFolders, onToggleFolder, nodes, postsById, onOpen, 
         node.type === 'folder' ? (
           <section className={localStyles.folder} key={node.id} data-post-tree-node={`folder:${node.id}`}>
             <div className={localStyles.folderHeader}>
-              <Button className={localStyles.folderToggle} appearance="subtle" icon={collapsedFolders.has(node.id) ? <ChevronRightRegular /> : <ChevronDownRegular />} aria-expanded={!collapsedFolders.has(node.id)} onClick={() => onToggleFolder(node.id)}><FolderRegular /> {node.name}</Button>
+              <Button className={localStyles.folderToggle} appearance="subtle" icon={<span className={mergeClasses(localStyles.folderChevron, collapsedFolders.has(node.id) && localStyles.folderChevronCollapsed)}><ChevronDownRegular /></span>} aria-expanded={!collapsedFolders.has(node.id)} onClick={() => onToggleFolder(node.id)}><FolderRegular /> {node.name}</Button>
               {node.sortPublishedAt ? <Text size={200}>{node.sortPublishedAt}</Text> : null}
             </div>
-            {!collapsedFolders.has(node.id) ? <div className={localStyles.childGrid}>
+            <FolderChildrenPresence visible={!collapsedFolders.has(node.id)} unmountOnExit>
+              <div className={localStyles.childGrid} aria-hidden={collapsedFolders.has(node.id) || undefined} inert={collapsedFolders.has(node.id) || undefined}>
               <PostTree collapsedFolders={collapsedFolders} onToggleFolder={onToggleFolder} nodes={node.children ?? []} postsById={postsById} onOpen={onOpen} onDelete={onDelete} onTogglePublished={onTogglePublished} selectedRelativeIds={selectedRelativeIds} onToggleSelect={onToggleSelect} batchBusy={batchBusy} openingRelativeId={openingRelativeId} deletingRelativeId={deletingRelativeId} togglingRelativeId={togglingRelativeId} />
-            </div> : null}
+              </div>
+            </FolderChildrenPresence>
           </section>
         ) : (() => {
           const post = (node.postRef ? postsById.get(node.postRef) : undefined) ?? node.post
@@ -498,6 +536,7 @@ export function PostsPage() {
   if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
 
   return (
+    <ContentPresence>
     <section className={styles.page}>
       <header className={styles.header}>
         <div style={{ display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalM }}>
@@ -533,12 +572,14 @@ export function PostsPage() {
           <div className={localStyles.bulkBar}>
           <Checkbox checked={visiblePosts.length > 0 && visiblePosts.every((post) => state.selectedRelativeIds.includes(post.relativeId)) ? true : visiblePosts.some((post) => state.selectedRelativeIds.includes(post.relativeId)) ? 'mixed' : false} disabled={visiblePosts.length === 0 || Boolean(state.batchAction)} onChange={selectAllPosts} label={t('posts.selectAll')} />
             <Text>{t('posts.selectedCount', { count: state.selectedRelativeIds.length })}</Text>
-            {state.selectedRelativeIds.length > 0 ? <>
-              <Button appearance="subtle" disabled={Boolean(state.batchAction)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, selectedRelativeIds: [] } : current)}>{t('posts.clearSelection')}</Button>
-              <Button appearance="secondary" disabled={Boolean(state.batchAction)} icon={<DeleteRegular />} onClick={batchDeletePosts}>{t('posts.deleteSelected')}</Button>
-              <Button disabled={Boolean(state.batchAction)} icon={<EyeRegular />} onClick={() => batchTogglePublished(true)}>{t('posts.publishSelected')}</Button>
-              <Button disabled={Boolean(state.batchAction)} icon={<EyeOffRegular />} onClick={() => batchTogglePublished(false)}>{t('posts.unpublishSelected')}</Button>
-            </> : null}
+            <BatchCommandPresence visible={state.selectedRelativeIds.length > 0} unmountOnExit>
+              <div className={localStyles.bulkCommands} aria-hidden={state.selectedRelativeIds.length === 0 || undefined} inert={state.selectedRelativeIds.length === 0 || undefined}>
+                <Button appearance="subtle" disabled={Boolean(state.batchAction)} onClick={() => setState((current) => current.status === 'ready' ? { ...current, selectedRelativeIds: [] } : current)}>{t('posts.clearSelection')}</Button>
+                <Button appearance="secondary" disabled={Boolean(state.batchAction)} icon={<DeleteRegular />} onClick={batchDeletePosts}>{t('posts.deleteSelected')}</Button>
+                <Button disabled={Boolean(state.batchAction)} icon={<EyeRegular />} onClick={() => batchTogglePublished(true)}>{t('posts.publishSelected')}</Button>
+                <Button disabled={Boolean(state.batchAction)} icon={<EyeOffRegular />} onClick={() => batchTogglePublished(false)}>{t('posts.unpublishSelected')}</Button>
+              </div>
+            </BatchCommandPresence>
           </div>
           <PostTree
             collapsedFolders={new Set(collapsedFolders)}
@@ -578,6 +619,7 @@ export function PostsPage() {
         </DialogSurface>
       </Dialog>
     </section>
+    </ContentPresence>
   )
 }
 

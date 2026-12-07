@@ -16,6 +16,7 @@ import { appendMarkdownEditRequest, consumeMarkdownEditRequest, createMarkdownEd
 import { getEditorDocumentStatus } from '../lib/editorDocumentStatus'
 import { EditorConflictResolverDialog } from '../components/EditorConflictResolverDialog'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { PendingIcon } from '../components/PendingIcon'
 import type { MermaidRenderError } from '../components/MarkdownPreview'
@@ -675,6 +676,7 @@ export function SourcePostEditorPage() {
     setState(appendMarkdownEditRequest({ ...state, post, markdown, conflict: undefined, message: recoveryStored ? message : recoveryFailureMessage, baseMarkdown, baseRevision }, { id: createMarkdownEditRequestId(), documentKey: post.post.relativeId, kind: 'replace-document', markdown, expectedMarkdown, source: 'conflict-resolution-local' }))
   }
   return (
+    <ContentPresence>
     <section className={mergeClasses(styles.page, styles.editorWorkspacePage)}>
       {mermaidErrors.length + mermaidRenderErrors.length > 0 ? (
         <section className={styles.pageBanner} role="alert" aria-live="polite">
@@ -904,6 +906,7 @@ export function SourcePostEditorPage() {
         onConfirm={publishDirectly}
       />
     </section>
+    </ContentPresence>
   )
 }
 

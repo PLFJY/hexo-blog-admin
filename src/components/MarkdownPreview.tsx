@@ -1,6 +1,7 @@
 import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ContentPresence } from './ContentPresence'
 import 'katex/dist/katex.min.css'
 import { useAppTheme } from '../app/themeContext'
 import { extractFrontMatterTitle, stripFrontMatter } from '../shared/frontMatter'
@@ -544,15 +545,17 @@ export function MarkdownPreview({
 
   return (
     <>
-      <div
-        className={mergeClasses(styles.root, fill && styles.rootFill)}
-        data-testid="markdown-preview-scroll"
-        ref={rootRef}
-        onClick={handleImageClick}
-        onKeyDown={handleImageKeyDown}
-      >
-        <article className={styles.content} data-preview-content dangerouslySetInnerHTML={{ __html: html }} />
-      </div>
+      <ContentPresence>
+        <div
+          className={mergeClasses(styles.root, fill && styles.rootFill)}
+          data-testid="markdown-preview-scroll"
+          ref={rootRef}
+          onClick={handleImageClick}
+          onKeyDown={handleImageKeyDown}
+        >
+          <article className={styles.content} data-preview-content dangerouslySetInnerHTML={{ __html: html }} />
+        </div>
+      </ContentPresence>
       <ImagePreviewDialog
         open={Boolean(imagePreview)}
         src={imagePreview?.src}

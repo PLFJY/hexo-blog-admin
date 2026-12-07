@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAdminBackground } from '../app/AdminBackgroundContext'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { PendingIcon } from '../components/PendingIcon'
 import { PressRevealPasswordInput } from '../components/PressRevealPasswordInput'
@@ -187,6 +188,7 @@ export function SettingsPage() {
     })
 
   return (
+    <ContentPresence>
     <section className={styles.page}>
       <header className={styles.header}>
         <Title1>{t('settings.title')}</Title1>
@@ -239,6 +241,7 @@ export function SettingsPage() {
         onDelete={deleteUser}
       />
     </section>
+    </ContentPresence>
   )
 }
 

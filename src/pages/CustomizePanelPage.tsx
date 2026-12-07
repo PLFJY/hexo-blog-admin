@@ -34,6 +34,7 @@ import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router'
 import { UnsavedConfigurationGuard } from '../components/UnsavedConfigurationGuard'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { MarkdownEditor } from '../components/MarkdownEditor'
 import { PendingIcon } from '../components/PendingIcon'
@@ -373,6 +374,7 @@ export function CustomizePanelPage() {
   }
 
   return (
+    <ContentPresence>
     <section className={styles.page}>
       <UnsavedConfigurationGuard dirty={JSON.stringify(state.data) !== JSON.stringify(state.serverData)} saving={Boolean(state.saving)} />
       <header className={styles.header}>
@@ -400,6 +402,7 @@ export function CustomizePanelPage() {
         <PanelEditor panelId={state.panel.panel.id} data={state.data} onChange={updateData} />
       </section>
     </section>
+    </ContentPresence>
   )
 }
 

@@ -1,6 +1,6 @@
-import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components'
-import { useEffect, useState } from 'react'
-import { Outlet, useLocation, useMatches } from 'react-router'
+import { createPresenceComponent, makeStyles, mergeClasses, motionTokens, PresenceGroup, tokens } from '@fluentui/react-components'
+import { useEffect, useState, type ReactNode } from 'react'
+import { useLocation, useMatches, useOutlet } from 'react-router'
 import { AppHeader } from './AppHeader'
 import { AppNav } from './AppNav'
 
@@ -78,27 +78,77 @@ const useStyles = makeStyles({
     },
   },
   workspacePageContainer: {
-    display: 'flex',
-    flexDirection: 'column',
+    display: 'grid',
+    gridTemplateRows: 'minmax(0, 1fr)',
     flex: 1,
     minHeight: 0,
+    height: '100%',
   },
   pageContainer: {
-    animationName: {
-      from: { opacity: 0 },
-      to: { opacity: 1 },
-    },
-    animationDuration: tokens.durationFast,
-    animationTimingFunction: tokens.curveDecelerateMid,
-    animationFillMode: 'both',
-    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr)',
+    minWidth: 0,
+    minHeight: '100%',
+    flex: 1,
+  },
+  workspacePageLayer: {
+    height: '100%',
+    minHeight: 0,
+    display: 'flex',
+    flexDirection: 'column',
+  },
+  pageLayer: {
+    gridArea: '1 / 1',
+    minWidth: 0,
   },
 })
+
+const PagePresenceMotion = createPresenceComponent({
+  enter: {
+    keyframes: [{ opacity: 0 }, { opacity: 1 }],
+    duration: motionTokens.durationGentle,
+    easing: motionTokens.curveDecelerateMid,
+    fill: 'both',
+  },
+  exit: {
+    keyframes: [{ opacity: 1 }, { opacity: 0 }],
+    duration: motionTokens.durationFast,
+    easing: motionTokens.curveAccelerateMid,
+    fill: 'both',
+  },
+})
+
+function PagePresence({ children, workspace }: { children: ReactNode; workspace: boolean }) {
+  const styles = useStyles()
+  const [interactive, setInteractive] = useState(true)
+  const [entering, setEntering] = useState(false)
+  return (
+    <PagePresenceMotion
+      onMotionStart={(_, { direction }) => {
+        setInteractive(direction === 'enter')
+        setEntering(direction === 'enter')
+      }}
+      onMotionFinish={(_, { direction }) => {
+        if (direction === 'enter') setEntering(false)
+      }}
+    >
+      <div
+        className={mergeClasses(styles.pageLayer, workspace && styles.workspacePageLayer)}
+        data-page-transitioning={entering || undefined}
+        aria-hidden={!interactive || undefined}
+        inert={!interactive || undefined}
+      >
+        {children}
+      </div>
+    </PagePresenceMotion>
+  )
+}
 
 export function AppShell() {
   const styles = useStyles()
   const location = useLocation()
   const matches = useMatches()
+  const outlet = useOutlet()
   const editorWorkspace = matches.some((match) => (match.handle as { layout?: string } | null)?.layout === 'editor-workspace')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [navCollapsed, setNavCollapsed] = useState(() => {
@@ -116,8 +166,10 @@ export function AppShell() {
           <AppNav type="inline" collapsed={navCollapsed} onCollapsedChange={setNavCollapsed} />
         </aside> : null}
         <main className={mergeClasses(styles.main, editorWorkspace && styles.workspaceMain)}>
-          <div key={location.pathname} className={mergeClasses(styles.pageContainer, editorWorkspace && styles.workspacePageContainer)}>
-            <Outlet />
+          <div className={mergeClasses(styles.pageContainer, editorWorkspace && styles.workspacePageContainer)}>
+            <PresenceGroup>
+              {outlet ? <PagePresence key={location.pathname} workspace={editorWorkspace}>{outlet}</PagePresence> : null}
+            </PresenceGroup>
           </div>
         </main>
       </div>

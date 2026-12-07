@@ -57,16 +57,21 @@ const useStyles = makeStyles({
       ':active': { transform: 'none' },
     },
   },
-  visuallyHidden: {
-    position: 'absolute',
-    width: '1px',
-    height: '1px',
-    padding: 0,
-    margin: '-1px',
+  navLabel: {
+    display: 'inline-block',
+    maxWidth: '200px',
     overflow: 'hidden',
-    clip: 'rect(0, 0, 0, 0)',
     whiteSpace: 'nowrap',
-    border: 0,
+    verticalAlign: 'middle',
+    opacity: 1,
+    transition: `max-width ${tokens.durationGentle} ${tokens.curveEasyEase}, opacity ${tokens.durationFast} ${tokens.curveDecelerateMid} ${tokens.durationUltraFast}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+  },
+  navLabelCollapsed: {
+    maxWidth: 0,
+    opacity: 0,
+    transition: `max-width ${tokens.durationGentle} ${tokens.curveEasyEase}, opacity ${tokens.durationFast} ${tokens.curveAccelerateMid}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
   },
 })
 
@@ -131,7 +136,12 @@ export function AppNav({ type, open, onOpenChange, collapsed, onCollapsedChange 
                 onOpenChange?.(false)
               }}
             >
-              <span className={collapsed && type === 'inline' ? styles.visuallyHidden : undefined}>{t(item.labelKey)}</span>
+              <span
+                aria-hidden={collapsed && type === 'inline' || undefined}
+                className={mergeClasses(styles.navLabel, collapsed && type === 'inline' && styles.navLabelCollapsed)}
+              >
+                {t(item.labelKey)}
+              </span>
             </NavItem>
           )
           return type === 'inline' && collapsed

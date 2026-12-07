@@ -31,6 +31,8 @@ const useStyles = makeStyles({
     maxWidth: "100%",
     boxSizing: "border-box",
     overflow: "hidden",
+    transition: `grid-template-columns ${tokens.durationGentle} ${tokens.curveEasyEase}`,
+    '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
   },
   commandBar: { gridColumn: "1 / -1", minWidth: 0 },
   contentArea: {
@@ -48,13 +50,7 @@ const useStyles = makeStyles({
     minWidth: 0,
     minHeight: 0,
     overflow: "hidden",
-    borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground1,
-    animationName: { from: { opacity: 0 }, to: { opacity: 1 } },
-    animationDuration: tokens.durationFast,
-    animationTimingFunction: tokens.curveDecelerateMid,
-    animationFillMode: 'both',
-    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
   },
   drawerPanelHost: {
     minWidth: 0,
@@ -2242,7 +2238,7 @@ export function ArticleMarkdownWorkspace({
       ref={workspaceRootRef}
       data-testid="article-markdown-workspace"
       className={mergeClasses(styles.root, !isSplitMode && styles.singleColumnRoot, workspaceWidth <= 720 && styles.compactWorkspace)}
-      style={{ gridTemplateColumns: inlineDrawerOpen ? `minmax(0, 1fr) ${INLINE_DRAWER_WIDTH}px` : "minmax(0, 1fr)" }}
+      style={{ gridTemplateColumns: useInlineDrawer ? `minmax(0, 1fr) ${inlineDrawerOpen ? INLINE_DRAWER_WIDTH : 0}px` : "minmax(0, 1fr)" }}
     >
       <div className={styles.commandBar}>{commandBar}</div>
       <div className={styles.modeBar}>
@@ -2420,11 +2416,12 @@ export function ArticleMarkdownWorkspace({
         <span className={styles.statusLowPriority}>{t("editor.status.lines", { count: lineCount })}</span>
         <span>{t("editor.status.position", cursorPosition)}</span>
       </footer>
-      {auxiliaryPanel && inlineDrawerOpen ? (
+      {auxiliaryPanel && useInlineDrawer ? (
         <InlineDrawer
           className={styles.inlineDrawer}
           data-testid="article-inline-drawer"
           open={auxiliaryPanelOpen}
+          inert={!auxiliaryPanelOpen || undefined}
           position="end"
           size="small"
           separator
@@ -2442,12 +2439,13 @@ export function ArticleMarkdownWorkspace({
         </InlineDrawer>
       ) : null}
     </div>
-    {auxiliaryPanel && auxiliaryPanelOpen && !useInlineDrawer ? (
+    {auxiliaryPanel && !useInlineDrawer ? (
       <OverlayDrawer
         open={auxiliaryPanelOpen}
         onOpenChange={(_, data) => setAuxiliaryPanelOpen(data.open)}
         position="end"
         size="medium"
+        unmountOnClose
       >
         <DrawerHeader>
           <DrawerHeaderTitle action={(

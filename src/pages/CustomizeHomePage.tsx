@@ -18,6 +18,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { ErrorState } from '../components/ErrorState'
+import { ContentPresence } from '../components/ContentPresence'
 import { LoadingState } from '../components/LoadingState'
 import { getJson } from '../lib/apiClient'
 import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
@@ -273,6 +274,7 @@ export function CustomizeHomePage({ scope }: { scope: SettingsScope }) {
   const pageDescription = scope === 'hexo' ? t('customize.hexoDescription') : t('customize.themeDescription')
 
   return (
+    <ContentPresence>
     <section className={styles.page}>
       <header className={styles.header}>
         <Title1>{pageTitle}</Title1>
@@ -379,5 +381,6 @@ export function CustomizeHomePage({ scope }: { scope: SettingsScope }) {
         ) : null}
       </section>
     </section>
+    </ContentPresence>
   )
 }
