@@ -64,6 +64,19 @@ describe('front matter helpers', () => {
     expect(setFrontMatterProperty(block, 'tags', ['one', 'three'])).toBe('---\ntags:\n  - one\n  - "three"\ncustom: value\n---\nBody')
   })
 
+  it('allows the first tag and category in empty YAML fields and preserves comments', () => {
+    for (const newline of ['\n', '\r\n']) {
+      const source = ['---', 'title: Example', 'tags: # note', 'categories: null', '---', '', 'Body'].join(newline)
+      expect(readFrontMatterProperties(source)).toMatchObject({ tagsEditable: true, categoriesEditable: true })
+      const tagged = setFrontMatterProperty(source, 'tags', ['中文标签'])!
+      expect(tagged).toContain('tags: [中文标签] # note')
+      const updated = setFrontMatterProperty(tagged, 'categories', ['first'])!
+      expect(readFrontMatterProperties(updated)).toMatchObject({ tags: ['中文标签'], categories: ['first'] })
+      expect(updated.endsWith(`${newline}${newline}Body`)).toBe(true)
+    }
+    expect(readFrontMatterProperties(setFrontMatterProperty('---\ntitle: Example\n---\nBody', 'tags', ['first'])!).tags).toEqual(['first'])
+  })
+
   it('keeps a user-entered timestamp and timezone exactly as typed', () => {
     const source = '---\ndate: 2026-10-05 10:20:30 +08:00\n---\nBody'
     const edited = setFrontMatterProperty(source, 'date', '2026-10-05 10:21:45 +08:00')!

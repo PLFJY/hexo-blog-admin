@@ -84,6 +84,7 @@ function readFlatStringList(document: ReturnType<typeof parseDocument>, key: str
   const node = document.get(key, true)
   if (!node) return { value: undefined, editable: true }
   if (isScalar(node)) {
+    if (node.value === null) return { value: undefined, editable: true }
     if (typeof node.value !== 'string') return { value: undefined, editable: false }
     return { value: [node.value], editable: true }
   }
@@ -185,8 +186,6 @@ function removeTopLevelValue(markdown: string, parsed: NonNullable<ReturnType<ty
 
 function serializeStringList(values: string[], previous: unknown, markdown: string, rangeStart: number, rangeEnd: number): string | undefined {
   if (!isSeq(previous)) {
-    if (values.length === 0) return '[]'
-    if (values.length === 1) return serializeString(values[0]!, previous)
     return `[${values.map((value) => serializeString(value, undefined)).join(', ')}]`
   }
   const existingText = markdown.slice(rangeStart, rangeEnd)
@@ -248,6 +247,9 @@ export function setFrontMatterProperty(
     serialized = serializeString(value, previous)
   }
 
+  if (isScalar(previous) && previous.value === null && previous.range && previous.range[0] === previous.range[1]) {
+    return validatePropertyEdit(replaceTopLevelValue(markdown, key, serialized) ?? '', key, value)
+  }
   if (previous && typeof previous === 'object' && 'range' in previous && previous.range) {
     const [from, to] = previous.range as [number, number, number?]
     return validatePropertyEdit(`${markdown.slice(0, parsed.range.start + from)}${serialized}${markdown.slice(parsed.range.start + to)}`, key, value)
@@ -269,7 +271,7 @@ function replaceTopLevelValue(markdown: string, key: string, value: string) {
   const pair = parsed.contents.items.find((item) => isScalar(item.key) && item.key.value === key)
   if (!pair) return undefined
   const node = pair.value
-  if (node && typeof node === 'object' && 'range' in node && node.range) {
+  if (node && typeof node === 'object' && 'range' in node && node.range && !(isScalar(node) && node.value === null && node.range[0] === node.range[1])) {
     const [from, to] = node.range as [number, number, number?]
     return `${markdown.slice(0, parsed.range.start + from)}${value}${markdown.slice(parsed.range.start + to)}`
   }
@@ -280,9 +282,10 @@ function replaceTopLevelValue(markdown: string, key: string, value: string) {
   const tail = markdown.slice(keyEnd, end)
   const colon = tail.indexOf(':')
   if (colon < 0) return undefined
-  const comment = tail.slice(colon + 1).match(/(\s+#.*)$/)?.[1] ?? ''
+  const carriageReturn = tail.endsWith('\r') ? '\r' : ''
+  const comment = tail.slice(colon + 1).replace(/\r$/, '').match(/([ \t]+#.*)$/)?.[1] ?? ''
   const replaceFrom = keyEnd + colon + 1
-  return `${markdown.slice(0, replaceFrom)} ${value}${comment}${markdown.slice(replaceFrom + tail.slice(colon + 1).length)}`
+  return `${markdown.slice(0, replaceFrom)} ${value}${comment}${carriageReturn}${markdown.slice(replaceFrom + tail.slice(colon + 1).length)}`
 }
 
 function addTopLevelValue(markdown: string, key: string, value: string) {

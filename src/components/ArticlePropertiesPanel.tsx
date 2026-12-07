@@ -24,7 +24,7 @@ const useStyles = makeStyles({
     '@supports (-webkit-touch-callout: none)': {
       // Keep the native editing surface above the Fluent wrapper's opaque background.
       // This is local to the form; do not raise it above the drawer or its menus.
-      '& input, & textarea': { position: 'relative', zIndex: 0 },
+      '& input:not([type="checkbox"]):not([type="radio"]), & textarea': { position: 'relative', zIndex: 0 },
     },
   },
   heading: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: tokens.spacingVerticalXXS, minWidth: 0 },
