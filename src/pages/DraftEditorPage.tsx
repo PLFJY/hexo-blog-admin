@@ -121,6 +121,39 @@ const useStyles = makeStyles({
     gap: tokens.spacingVerticalM,
     maxWidth: '280px',
   },
+  publishSurface: {
+    width: 'min(520px, calc(100vw - 32px))',
+    maxWidth: 'min(520px, calc(100vw - 32px))',
+  },
+  publishContent: {
+    display: 'grid',
+    gap: tokens.spacingVerticalL,
+    minWidth: 0,
+  },
+  publishDetails: {
+    display: 'grid',
+    gap: tokens.spacingVerticalS,
+    margin: 0,
+    padding: `${tokens.spacingVerticalM} 0`,
+    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    minWidth: 0,
+  },
+  publishTitle: { overflowWrap: 'anywhere' },
+  publishDetail: {
+    display: 'grid',
+    gridTemplateColumns: 'max-content minmax(0, 1fr)',
+    gap: tokens.spacingHorizontalM,
+    alignItems: 'baseline',
+    minWidth: 0,
+    '& dt': { color: tokens.colorNeutralForeground3 },
+    '& dd': { margin: 0, color: tokens.colorNeutralForeground2, overflowWrap: 'anywhere' },
+  },
+  publishActions: {
+    '& button': { whiteSpace: 'nowrap', width: 'auto', minWidth: '96px' },
+    '@media (max-width: 360px)': { '& button': { minWidth: 0 } },
+  },
+  publishError: { color: tokens.colorStatusDangerForeground1, overflowWrap: 'anywhere' },
   confirmActions: {
     display: 'flex',
     justifyContent: 'flex-end',
@@ -1836,19 +1869,23 @@ function PublishDraftDialog({
   const { t } = useTranslation()
   return (
     <Dialog open={open} modalType="modal" onOpenChange={(_, data) => !disabled && onOpenChange(data.open)}>
-      <DialogSurface className={localStyles.confirmSurface}>
+      <DialogSurface className={localStyles.publishSurface}>
         <DialogBody>
           <DialogTitle>{t('drafts.confirmPublishTitle')}</DialogTitle>
-          <DialogContent>
-            <Text weight="semibold">{title.trim() || relativeId}</Text>
-            <Text block>{relativeId}</Text>
-            <Text block>{targetPath}</Text>
-            <Text block>{t('drafts.confirmPublishDescription')}</Text>
-            {submitting ? <Text role="status">{t('actions.publishing')}</Text> : message ? <Text role="alert">{message}</Text> : null}
+          <DialogContent className={localStyles.publishContent}>
+            <Text>{t('drafts.confirmPublishDescription')}</Text>
+            <div className={localStyles.publishDetails}>
+              <Text block weight="semibold" className={localStyles.publishTitle}>{title.trim() || relativeId}</Text>
+              <dl style={{ display: 'grid', gap: tokens.spacingVerticalS, margin: 0, minWidth: 0 }}>
+                <div className={localStyles.publishDetail}><dt>{t('drafts.publishPostId')}</dt><dd>{relativeId}</dd></div>
+                <div className={localStyles.publishDetail}><dt>{t('drafts.publishTargetPath')}</dt><dd>{targetPath}</dd></div>
+              </dl>
+            </div>
+            {message && !submitting ? <Text className={localStyles.publishError} role="alert">{message}</Text> : null}
           </DialogContent>
-          <DialogActions>
+          <DialogActions className={localStyles.publishActions}>
             <Button appearance="secondary" onClick={() => onOpenChange(false)} disabled={disabled}>{t('actions.cancel')}</Button>
-            <Button appearance="primary" icon={<PendingIcon pending={submitting}><RocketRegular /></PendingIcon>} disabled={disabled} onClick={onConfirm}>{t('drafts.publishDraft')}</Button>
+            <Button appearance="primary" icon={<PendingIcon pending={submitting}><RocketRegular /></PendingIcon>} disabled={disabled} onClick={onConfirm}><span role={submitting ? 'status' : undefined}>{t(submitting ? 'actions.publishing' : 'drafts.publishDraft')}</span></Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
