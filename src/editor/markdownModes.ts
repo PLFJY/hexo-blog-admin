@@ -624,6 +624,11 @@ export function createFluentEditorTheme(theme: MarkdownEditorTheme): Extension {
         borderRight: '1px solid var(--colorNeutralStroke2)',
       },
       '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--colorNeutralBackground2)' },
+      // Hidden fence markers still have document line numbers. Keep those lines
+      // tall enough for the gutter even when their text is replaced in preview.
+      '.cm-draftly-code-block-line-start, .cm-draftly-code-block-line-end': {
+        minHeight: '1.5em',
+      },
       '&.cm-draftly': {
         '--draftly-font-sans': 'var(--fontFamilyBase)',
         '--draftly-font-mono': 'var(--fontFamilyMonospace)',
