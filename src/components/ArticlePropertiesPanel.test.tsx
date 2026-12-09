@@ -27,12 +27,12 @@ async function render(title: string, settledRequestId?: string) {
   })))
 }
 
-function titleInput() { return container.querySelectorAll('input')[1] as HTMLInputElement }
+function titleInput() { return container.querySelector('textarea') as HTMLTextAreaElement }
 function applyButton() { return [...container.querySelectorAll('button')].find(button => button.textContent === 'editor.articleProperties.apply')! }
 
 async function editTitle(value: string) {
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput(), value)
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(titleInput(), value)
     titleInput().dispatchEvent(new Event('input', { bubbles: true }))
   })
 }

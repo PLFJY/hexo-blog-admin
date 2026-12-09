@@ -110,7 +110,14 @@ function synchronizePropertyState(current: PropertyState, markdown: string, rela
   if (pendingApply && pendingApply.requestId === settledRequestId) {
     current = { ...current, pendingApply: undefined }
   }
-  if (current.markdown === markdown && current.relativeIdBaseline === relativeId) return current
+  // Keep an unapplied local ID edit, but treat the latest ID from the parent as
+  // the acknowledged baseline. Without this, an Apply that changes both the ID
+  // and a front matter field would keep comparing a stale baseline against the
+  // freshly updated prop and re-render forever (React error #301).
+  const keepLocalRelativeId = current.relativeId !== current.relativeIdBaseline
+    && current.relativeId !== relativeId
+  const nextRelativeId = keepLocalRelativeId ? current.relativeId : relativeId
+  if (current.markdown === markdown && current.relativeId === nextRelativeId && current.relativeIdBaseline === relativeId) return current
   const values = { ...current.values }
   const baseline = { ...current.baseline }
   for (const key of propertyKeys) {
@@ -119,14 +126,13 @@ function synchronizePropertyState(current: PropertyState, markdown: string, rela
       baseline[key] = nextValues[key] as never
     }
   }
-  const relativeIdChangedLocally = current.relativeId !== current.relativeIdBaseline
   return {
     ...current,
     markdown,
     values,
     baseline,
-    relativeId: relativeIdChangedLocally ? current.relativeId : relativeId,
-    relativeIdBaseline: relativeIdChangedLocally ? current.relativeIdBaseline : relativeId,
+    relativeId: nextRelativeId,
+    relativeIdBaseline: relativeId,
   }
 }
 
