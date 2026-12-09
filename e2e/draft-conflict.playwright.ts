@@ -86,12 +86,14 @@ test('separate browser sessions preserve stale local edits until a revision conf
     await pageA.locator('.cm-content').click()
     await pageA.keyboard.press('ControlOrMeta+End')
     await pageA.keyboard.type('Device A edit')
+    await pageA.keyboard.press('ControlOrMeta+s')
     await expect.poll(() => revision).toBe(2)
     expect(saveAttempts.a[0]?.expectedRevision).toBe(1)
 
     await pageB.locator('.cm-content').click()
     await pageB.keyboard.press('ControlOrMeta+End')
     await pageB.keyboard.type('Device B edit')
+    await pageB.keyboard.press('ControlOrMeta+s')
     const conflict = pageB.getByRole('dialog')
     await expect(conflict).toBeVisible({ timeout: 8_000 })
     await expect(pageB.locator('.cm-content')).toContainText('Device B edit')
@@ -109,6 +111,8 @@ test('separate browser sessions preserve stale local edits until a revision conf
 
     await conflict.getByRole('button', { name: 'Keep both', exact: true }).click()
     await conflict.getByRole('button', { name: 'Apply merged result' }).click()
+    await expect(pageB.locator('.cm-content')).toContainText('Device A edit')
+    await pageB.getByRole('button', { name: 'Save to cloud drafts' }).click()
     await expect.poll(() => revision, { timeout: 8_000 }).toBe(3)
     expect(saveAttempts.b[1]?.expectedRevision).toBe(2)
     expect(cloudMarkdown).toContain('Device A edit')

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { installEditorApiMocks } from './helpers/editorApiMocks'
 import { ensureFrontMatterDate } from '../src/shared/frontMatter'
 
-test('existing draft auto-save sends the latest Markdown with its cloud revision', async ({ page }) => {
+test('editing stays local until the save shortcut writes the latest Markdown to cloud drafts', async ({ page }) => {
   const initialMarkdown = '# Auto-save\n\n'
   await installEditorApiMocks(page, initialMarkdown)
   let markdown = initialMarkdown
@@ -62,13 +62,21 @@ test('existing draft auto-save sends the latest Markdown with its cloud revision
   await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.type('latest local text')
 
+  await expect(page.getByText('Not written to cloud; auto-saved on this device')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => Object.entries(localStorage)
+    .some(([key, value]) => key.startsWith('editor-snapshot:') && value.includes('latest local text')))).toBe(true)
+  await page.waitForTimeout(2_500)
+  expect(saves).toHaveLength(0)
+
+  await page.keyboard.press('ControlOrMeta+s')
   await expect.poll(() => saves.length, { timeout: 8_000 }).toBe(1)
   expect(saves[0]?.expectedRevision).toBe(7)
   expect(saves[0]?.markdown).toContain('latest local text')
   expect(revision).toBe(8)
+  await expect(page.getByText('Current content matches the cloud version')).toBeVisible()
 })
 
-test('cloud auto-save resumes with the current revision after an offline write fails', async ({ page }) => {
+test('a save shortcut while offline retries with the current revision after the connection returns', async ({ page }) => {
   const initialMarkdown = '# Offline recovery\n\n'
   await installEditorApiMocks(page, initialMarkdown)
   let markdown = initialMarkdown
@@ -112,16 +120,17 @@ test('cloud auto-save resumes with the current revision after an offline write f
   await page.goto('/drafts/edit?draftId=fixture-draft')
   const editor = page.locator('.cm-content')
   await expect(editor).toBeVisible()
-  await page.context().setOffline(true)
   await editor.click()
   await page.keyboard.press('ControlOrMeta+End')
+  await page.context().setOffline(true)
   await page.keyboard.type(' queued while offline')
+  await page.keyboard.press('ControlOrMeta+s')
   await failedRequest
   await expect(editor).toContainText('queued while offline')
 
   offline = false
   await page.context().setOffline(false)
-  await expect.poll(() => savedMarkdown.length, { timeout: 8_000 }).toBe(1)
+  await expect.poll(() => savedMarkdown.length, { timeout: 15_000 }).toBe(1)
   expect(savedMarkdown[0]).toContain('queued while offline')
   expect(revision).toBe(3)
 })
@@ -154,9 +163,10 @@ test('a deleted cloud draft stays local until the user recovers it as a new draf
   await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.type('local content after cloud deletion')
 
-  await expect(page.getByRole('alert')).toContainText('The cloud draft was deleted')
   await expect(editor).toContainText('local content after cloud deletion')
-  await page.waitForTimeout(1_500)
+  expect(saves).toBe(0)
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(page.getByRole('alert')).toContainText('The cloud draft was deleted')
   expect(saves).toBe(1)
 
   await page.getByRole('button', { name: 'Save as a new draft' }).click()
@@ -222,7 +232,7 @@ test('a closed tab recovery snapshot is discoverable in a fresh tab', async ({ c
   await editor.click()
   await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.type('recovered after tab close')
-  await expect(page.getByText('Cloud is not synced; a local recovery copy is saved')).toBeVisible()
+  await expect(page.getByText('Not written to cloud; auto-saved on this device')).toBeVisible()
   expect(saves).toBe(0)
   await page.close()
 
@@ -230,7 +240,7 @@ test('a closed tab recovery snapshot is discoverable in a fresh tab', async ({ c
   await installDraftRoutes(reopened)
   await reopened.goto('/drafts/edit?draftId=fixture-draft')
   await expect(reopened.locator('.cm-content')).toContainText('recovered after tab close')
-  await expect(reopened.getByText('Cloud is not synced; a local recovery copy is saved')).toBeVisible()
+  await expect(reopened.getByText('Not written to cloud; auto-saved on this device')).toBeVisible()
   expect(saves).toBe(0)
   await reopened.close()
 })
@@ -287,7 +297,7 @@ test('a lost first-save response adopts the draft created by that request', asyn
   expect(createdDraft?.revision).toBe(1)
 })
 
-test('server normalization during a save preserves newer edits and pauses auto-save for conflict review', async ({ page }) => {
+test('server normalization during a save preserves newer edits and pauses further saves for conflict review', async ({ page }) => {
   const initialMarkdown = '# Normalized draft\n\n'
   await installEditorApiMocks(page, initialMarkdown)
   let cloudMarkdown = initialMarkdown
@@ -330,6 +340,7 @@ test('server normalization during a save preserves newer edits and pauses auto-s
   await editor.click()
   await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.type('first edit')
+  await page.keyboard.press('ControlOrMeta+s')
   await requestStarted
   await page.keyboard.type(' typed while saving')
   releaseResponse()
@@ -359,7 +370,7 @@ test('editing a formal article only creates a local recovery copy and never writ
   await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.type(' formal article local edit')
 
-  await expect(page.getByText('Cloud is not synced; a local recovery copy is saved')).toBeVisible()
+  await expect(page.getByText('Not written to cloud; auto-saved on this device')).toBeVisible()
   await page.waitForTimeout(2_500)
   await expect(editor).toContainText('formal article local edit')
   expect(writes).toEqual([])

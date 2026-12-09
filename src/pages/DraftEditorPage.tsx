@@ -27,7 +27,6 @@ import { getCachedAdminIndex, setCachedAdminIndex } from '../lib/indexCache'
 import { ApiError, getJson, sendJson } from '../lib/apiClient'
 import { resolveMarkdownResourceUrl } from '../lib/markdownResource'
 import { useEditorSnapshotPersistence } from '../lib/useEditorSnapshotPersistence'
-import { readDraftCloudAutoSaveEnabled, subscribeDraftCloudAutoSavePreference } from '../lib/draftAutoSavePreference'
 import { createTemporaryDraftSessionId, watchTemporaryDraftSession } from '../lib/draftSessionIdentity'
 import { DraftSaveCoordinator, type DraftSaveTask } from '../lib/draftSaveCoordinator'
 import { validateMermaidMarkdown } from '../lib/mermaidValidation'
@@ -423,7 +422,6 @@ export function DraftEditorPage() {
   const startNewDraft = Boolean((location.state as { newDraftSession?: unknown } | null)?.newDraftSession)
   const [temporaryDraftSessionId, setTemporaryDraftSessionId] = useState(() => createTemporaryDraftSessionId(startNewDraft))
   const [temporarySessionReady, setTemporarySessionReady] = useState(false)
-  const [cloudAutoSaveEnabled, setCloudAutoSaveEnabled] = useState(readDraftCloudAutoSaveEnabled)
   const allowLegacySnapshotRecoveryRef = useRef(!startNewDraft)
   const draftId = params.get('draftId') ?? ''
   const activeDraftIdRef = useRef(draftId)
@@ -449,8 +447,6 @@ export function DraftEditorPage() {
   const editorDocumentKeyRef = useRef('')
   const saveInFlightRef = useRef(false)
   const localVersionRef = useRef(0)
-  const isComposingRef = useRef(false)
-  const [isComposing, setIsComposing] = useState(false)
   const confirmedDraftBySessionRef = useRef(new Map<string, DraftRecord>())
   const pendingPublishOperationsRef = useRef(new Map<string, PendingDraftPublish>())
   const saveTaskRef = useRef<(task: DraftCloudSaveTask) => Promise<DraftRecord>>(async () => {
@@ -472,8 +468,6 @@ export function DraftEditorPage() {
   const editorComposingRef = useRef(false)
   const onCompositionStateChange = useCallback((composing: boolean) => {
     editorComposingRef.current = composing
-    isComposingRef.current = composing
-    setIsComposing(composing)
   }, [])
   const blockOperationDuringComposition = useCallback(() => {
     if (!editorComposingRef.current) return false
@@ -513,102 +507,6 @@ export function DraftEditorPage() {
     ? draftSnapshotScope(state.draft.id, temporaryDraftSessionId)
     : draftSnapshotScope(draftId, temporaryDraftSessionId)
   const { status: recoveryStatus } = useEditorSnapshotPersistence(recoverySnapshotRef, recoverySnapshot, showRecoverySaveFailure, activeSnapshotScope)
-  const cloudSaveDraft = state.status === 'ready' ? state.draft : undefined
-  const cloudSaveBaseMarkdown = state.status === 'ready' ? state.baseMarkdown : undefined
-  const cloudSaveBaseMetadata = state.status === 'ready' ? state.baseDraftMetadata : undefined
-  const cloudSaveHasConflict = state.status === 'ready' && Boolean(state.conflict)
-  const cloudSaveCommitting = state.status === 'ready' && Boolean(state.committing)
-  const cloudSavePublishing = state.status === 'ready' && Boolean(state.publishing)
-  const cloudSaveDeleting = state.status === 'ready' && Boolean(state.deleting)
-  const cloudSaveCleanupPending = state.status === 'ready' && Boolean(state.publishedCleanupPending)
-  const cloudSaveDraftDeleted = state.status === 'ready' && Boolean(state.cloudDraftDeleted)
-  const cloudSaveAssetOperation = state.status === 'ready' && Boolean(state.assetOperationsInFlight)
-  const cloudSaveHasRequests = state.status === 'ready' && Boolean(state.editRequests?.length)
-
-  useEffect(() => subscribeDraftCloudAutoSavePreference(setCloudAutoSaveEnabled), [])
-
-  useEffect(() => {
-    const sessionKey = editorDocumentKeyRef.current || draftDocumentKey(cloudSaveDraft?.id ?? draftId, temporaryDraftSessionId)
-    if (!cloudSaveDraft || !cloudSaveBaseMarkdown || !cloudSaveBaseMetadata) {
-      saveCoordinatorRef.current?.cancelSession(sessionKey)
-      return
-    }
-    if (cloudSavePublishing) return
-    const dirty = cloudSaveDraft.markdown !== cloudSaveBaseMarkdown
-      || !sameDraftMetadata(draftSnapshotMetadata(cloudSaveDraft), cloudSaveBaseMetadata)
-    const eligible = cloudAutoSaveEnabled
-      && Boolean(cloudSaveDraft.id)
-      && cloudSaveDraft.revision > 0
-      && cloudSaveDraft.relativeId === cloudSaveBaseMetadata.relativeId
-      && dirty
-      && !cloudSaveHasConflict
-      && !cloudSaveCommitting
-      && !cloudSaveDeleting
-      && !cloudSaveCleanupPending
-      && !cloudSaveDraftDeleted
-      && !cloudSaveAssetOperation
-      && !cloudSaveHasRequests
-      && !isComposing
-    if (!eligible) {
-      saveCoordinatorRef.current?.cancelSession(sessionKey)
-      return
-    }
-    saveCoordinatorRef.current?.schedule(makeDraftCloudSaveTask(
-      cloudSaveDraft,
-      cloudSaveDraft.markdown,
-      sessionKey,
-      temporaryDraftSessionId,
-      localVersionRef.current,
-      false,
-      cloudSaveBaseMetadata.relativeId,
-    ))
-  }, [
-    isComposing,
-    cloudAutoSaveEnabled,
-    cloudSaveDraft,
-    cloudSaveBaseMarkdown,
-    cloudSaveBaseMetadata,
-    cloudSaveHasConflict,
-    cloudSaveCommitting,
-    cloudSavePublishing,
-    cloudSaveDeleting,
-    cloudSaveCleanupPending,
-    cloudSaveDraftDeleted,
-    cloudSaveAssetOperation,
-    cloudSaveHasRequests,
-    draftId,
-    temporaryDraftSessionId,
-  ])
-
-  useEffect(() => {
-    const flushPendingCloudSaves = () => {
-      const current = stateRef.current
-      if (cloudAutoSaveEnabled && current.status === 'ready') {
-        const dirty = current.draft.markdown !== current.baseMarkdown
-          || !sameDraftMetadata(draftSnapshotMetadata(current.draft), current.baseDraftMetadata)
-        if (current.draft.id && current.draft.revision > 0
-          && current.draft.relativeId === current.baseDraftMetadata.relativeId
-          && dirty && !current.conflict && !current.committing && !current.publishing && !current.deleting
-          && !current.publishedCleanupPending && !current.cloudDraftDeleted && !current.assetOperationsInFlight && !current.editRequests?.length
-          && !editorComposingRef.current) {
-          const sessionKey = editorDocumentKeyRef.current || draftDocumentKey(current.draft.id, temporaryDraftSessionId)
-          saveCoordinatorRef.current?.schedule(makeDraftCloudSaveTask(
-            current.draft,
-            current.draft.markdown,
-            sessionKey,
-            temporaryDraftSessionId,
-            localVersionRef.current,
-            false,
-            current.baseDraftMetadata.relativeId,
-          ))
-        }
-      }
-      void saveCoordinatorRef.current?.flushAll().catch(() => undefined)
-    }
-    window.addEventListener('online', flushPendingCloudSaves)
-    return () => window.removeEventListener('online', flushPendingCloudSaves)
-  }, [cloudAutoSaveEnabled, temporaryDraftSessionId])
-
   useEffect(() => {
     setTemporarySessionReady(false)
     return watchTemporaryDraftSession(temporaryDraftSessionId, (duplicate) => {

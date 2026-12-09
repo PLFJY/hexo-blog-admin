@@ -203,7 +203,7 @@ Posts、Drafts 和 Cache 列表的搜索、筛选、排序与批量选择以当�
 - 重命名暂存图片会同步 D1 metadata，并回调编辑器替换 Markdown 路径。
 - 源站图片重命名/删除会调用 Worker 提交 GitHub commit，并验证源图片与 Markdown 的 Blob SHA。
 - 两类文章编辑页共用辅助 Drawer 的“图片资源”和“文章属性”Tab；切换 Tab 会保留两个面板的业务状态。
-- 文章属性编辑支持 `title`、`date`、`updated`、`tags`、`categories`、`published` 和草稿 / 派生草稿的 `relativeId`。属性变更作为版本化 CodeMirror edit request 应用，Undo/Redo、恢复快照和云端自动保存继续使用 Markdown 原文。
+- 文章属性编辑支持 `title`、`date`、`updated`、`tags`、`categories`、`published` 和草稿 / 派生草稿的 `relativeId`。属性变更作为版本化 CodeMirror edit request 应用，Undo/Redo、本地恢复快照和手动云端保存继续使用 Markdown 原文。
 - Front Matter 更新仅改动目标 YAML 字段并保留其他字段、注释、换行和常见引号风格。日期未修改时保留原始时区与精度；无效 YAML、嵌套分类或无法安全编辑的值需要回到源码处理，不会自动 flatten 或规范化。
 
 ### 编辑快照与冲突处理
@@ -229,11 +229,11 @@ Posts、Drafts 和 Cache 列表的搜索、筛选、排序与批量选择以当�
 - `migrations/0003_add_draft_revision.sql` 为已有 D1 增量增加 revision 与操作租约列；`0004_add_draft_placeholder_marker.sql` 标记图片上传创建的占位行；`0005` 增加 `source_revision` / `generation_id`；`0006` 增加 `publish_operations`。`ensureD1Schema` 按列检查并创建缺失表，不重建或清空旧草稿。
 - 创建请求对相同内容重试保持幂等；不同内容占用同一 ID / 路径时返回冲突。图片上传建立的空占位草稿由 `is_placeholder` 标记，只允许在仍为空且版本未变化时被新文章接管；已有空草稿不会仅因含有图片而被当作占位行。
 - 同一标签页的编辑恢复快照按 `draftId + sessionId` 隔离，记录本地内容和云端基线 revision。恢复快照一直保留到云端明确确认同一版本，冲突期间继续跟踪用户当前的本地内容。
-- 草稿云端自动保存默认开启，仅适用于已存在且具有服务端 revision 的草稿；新草稿仍通过明确的手动保存建立。自动保存使用 2 秒静默等待和 12 秒最长等待，离线时保留本地快照，联网后重试；服务器 `Retry-After` 优先于有上限的指数退避。手动保存与自动保存共用 `DraftSaveCoordinator`。
-- 自动保存偏好位于设置页并保存在当前浏览器，通过 storage 事件同步到其他标签页。关闭自动保存不会关闭本地恢复快照。
+- 编辑内容自动保存到当前浏览器的恢复快照（450ms 静默等待、2s 最长等待，页面隐藏或关闭时立即落盘），不会自动写入云端草稿箱。
+- 云端草稿只在用户点击“保存到云端草稿箱”或按 Ctrl/Cmd+S 时写入。保存请求由 `DraftSaveCoordinator` 串行化并在可重试错误上退避重试；服务器 `Retry-After` 优先于有上限的指数退避。发布前执行的也是这一次显式保存。
 - 保存响应不确定时，客户端会读取云端确认结果：首建草稿按文章 ID 回查，内容一致才认定成功；已存在草稿按 revision 回查。若云端返回内容与提交版本不同且用户期间已有新编辑，会进入冲突处理，不覆盖较新的本地文档。
 - 首次创建时 Worker 会补充 Front Matter 日期；丢失创建响应后的回查只接受与提交正文相同、且差异仅为服务端补入日期的版本。
-- 自动保存遇到 404 会暂停云端写入并保留编辑会话。页面提示用户云端草稿已不存在；只有用户明确选择“另存为新草稿”后，才会为保留的 Markdown 分配一个未占用的新文章 ID。
+- 手动保存遇到 404 会暂停云端写入并保留编辑会话。页面提示用户云端草稿已不存在；只有用户明确选择“另存为新草稿”后，才会为保留的 Markdown 分配一个未占用的新文章 ID。
 - 草稿改名在取得 revision 租约后移动草稿和图片 manifest；数据库条件失败时不会清理旧记录。图片上传、改名和删除也受发布租约约束。
 - 发布请求绑定 `expectedRevision` 和 `generation_id`，Worker 取得 D1 发布租约后只发布该实例版本。operation ID 还会校验仓库、分支、源版本、Markdown 和图片 manifest 指纹；GitHub marker 仅用于辅助恢复，持久化结果记录不依赖最近提交数量。已提交但 D1 / R2 清理失败会保留可重试状态，清理仅删除已确认发布版本的资源。缺少任一待发布暂存图片时发布会失败，不会静默忽略。
 - 正式文章直接发布也会对暂存图片 manifest 使用 D1 租约；GitHub ref 更新前再次验证资源指纹。发布恢复会保存真实 Markdown Blob SHA，连续直接发布使用该 SHA 做下一次条件写入。正式文章不会因输入、页面切换或联网而自动提交。
@@ -465,7 +465,7 @@ Worker 的 `/api/posts/assets?relativeId=...` 会：
 
 - 最终检查：`pnpm typecheck`、`pnpm lint`、`pnpm build` 通过；lint 保留 15 条既有 Hook 警告，构建保留现有大分包提示。`pnpm test` 默认 5 秒下出现一项 Mermaid 冷启动超时；`pnpm test --maxWorkers=2 --testTimeout=20000` 最终 27 文件、143 测试全部通过，未修改该测试的断言或默认配置。
 - 两个新增流程文件共 13 项，在 Chromium、Firefox、WebKit 合计 39 项通过；图片插入的焦点/光标增强断言另在三浏览器通过。输出使用独立的 `node_modules/.cache/phase81-*` 目录。原全量浏览器执行按停止截图要求中断，未宣称全套 e2e 最终通过。
-- 既有自动保存、离线恢复、多设备冲突、认证恢复、Markdown 原文、Mermaid、HTML Block、长文档、布局和发布安全测试继续使用。新增测试见 `e2e/workflow-hierarchy.playwright.ts`、`e2e/workflow-publishing.playwright.ts` 和 `ArticlePropertiesPanel.test.tsx`。本项目的浏览器脚本是 `pnpm test:browser`，没有 `test:e2e`。
+- 既有本地自动保存、手动云端保存、离线恢复、多设备冲突、认证恢复、Markdown 原文、Mermaid、HTML Block、长文档、布局和发布安全测试继续使用。新增测试见 `e2e/workflow-hierarchy.playwright.ts`、`e2e/workflow-publishing.playwright.ts` 和 `ArticlePropertiesPanel.test.tsx`。本项目的浏览器脚本是 `pnpm test:browser`，没有 `test:e2e`。
 - 前期实际页面覆盖桌面、窄桌面、320/390/430px、中英文、明暗主题；维护者停止截图要求之后，后续修改未重新做视觉验收。真实手机 IME、软键盘、触屏选区、系统剪贴板权限交互及生产发布未验收。
 - 8.5：统一加载、保存、重试反馈；本轮仅修复已有消息不可达，不建立新的异步控件框架。
 - 8.6：沿用已有 Fluent 行为，后续审查 Motion 和减少动态效果支持。
@@ -483,6 +483,6 @@ Worker 的 `/api/posts/assets?relativeId=...` 会：
 | `CustomizePanelPage.tsx`、`CustomizeFileEditorPage.tsx` | 长表单及原始文件编辑的保存操作和未保存状态在滚动时保持可见；移除文件编辑器重复的“Raw Editor”小标题 | 长表单应可随时找到保存入口，文件名已在页面标题说明当前对象 |
 | `ArticleMarkdownWorkspace.tsx`、编辑器页面、配置面板及 `resources.ts` | Mermaid 语法错误与行号按中英文语言资源显示；未知错误（包括服务端通用 Unknown error）统一显示当前语言的重试提示；修正 Redefine 设置区的硬编码英文标题及循环字段标签；文章索引空状态改为可执行的刷新说明 | 错误位置和操作名称要符合当前语言，并给空状态明确恢复动作 |
 
-保留 Dashboard 的真实文章/草稿数、GitHub 状态和系统配置；保留缓存删除影响、草稿自动保存范围、复杂 YAML 提示及必要的发布风险说明。深层目录的静态布局和长配置表单保存入口已调整，最终视觉表现未用截图验收。Phase 8.5 的异步等待反馈与 8.6 的动效/减少动态效果仍待实施。
+保留 Dashboard 的真实文章/草稿数、GitHub 状态和系统配置；保留缓存删除影响、草稿本地保存与手动云端保存范围、复杂 YAML 提示及必要的发布风险说明。深层目录的静态布局和长配置表单保存入口已调整，最终视觉表现未用截图验收。Phase 8.5 的异步等待反馈与 8.6 的动效/减少动态效果仍待实施。
 
 工程验证：`pnpm typecheck`、`pnpm lint`、`pnpm build` 均通过；lint 有 15 条既有 Hook 依赖警告，build 保留现有大分包提示。按本轮验证要求未执行截图、Playwright 或浏览器矩阵。
