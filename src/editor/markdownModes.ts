@@ -464,16 +464,33 @@ class ResourceLinkWidget extends WidgetType {
     openLink.textContent = '↗'
     openLink.title = this.openLinkLabel
     openLink.setAttribute('aria-label', `${this.openLinkLabel}: ${this.url}`)
-    openLink.addEventListener('click', (event) => event.stopPropagation())
+    openLink.addEventListener('click', (event) => {
+      if (event.button === 0 && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault()
+        event.stopPropagation()
+        window.open(this.url, '_blank', 'noopener,noreferrer')
+        return
+      }
+      event.stopPropagation()
+    })
     span.appendChild(openLink)
 
     const tooltip = document.createElement('span')
     tooltip.className = 'cm-draftly-link-tooltip'
     tooltip.textContent = this.url
     span.appendChild(tooltip)
+    span.addEventListener('mousedown', (event) => {
+      if (event.button === 0 && (event.ctrlKey || event.metaKey)) event.stopPropagation()
+    })
     span.addEventListener('mouseenter', () => tooltip.classList.add('cm-draftly-link-tooltip-visible'))
     span.addEventListener('mouseleave', () => tooltip.classList.remove('cm-draftly-link-tooltip-visible'))
     span.addEventListener('click', (event) => {
+      if (event.button === 0 && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault()
+        event.stopPropagation()
+        window.open(this.url, '_blank', 'noopener,noreferrer')
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       const range = resolveWidgetRange(view, span, ['Link']) ?? { from: this.from, to: this.to }

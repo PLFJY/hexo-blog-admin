@@ -374,15 +374,6 @@ export function MarkdownPreview({
   }
 
   const handleImageClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (event.button === 0 && (event.ctrlKey || event.metaKey)) {
-      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null
-      if (link) {
-        event.preventDefault()
-        window.open(link.href, '_blank', 'noopener,noreferrer')
-        return
-      }
-    }
-
     const image = event.target instanceof Element ? event.target.closest('img') : null
     if (!(image instanceof HTMLImageElement)) return
     event.preventDefault()
