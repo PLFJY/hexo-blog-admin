@@ -1118,6 +1118,9 @@ export function MarkdownEditor({
       history: true,
       defaultKeymap: true,
       historyKeymap: true,
+      // Leave find-in-page to the browser: CodeMirror's own search panel and
+      // its Mod-f keymap are disabled.
+      searchKeymap: false,
     }),
     [],
   )

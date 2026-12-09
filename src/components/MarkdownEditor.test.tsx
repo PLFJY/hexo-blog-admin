@@ -492,6 +492,29 @@ describe('MarkdownEditor sessions', () => {
     expect(view.state.doc.toString()).toBe('original document plus local input')
   })
 
+  it('leaves the find shortcut to the browser instead of opening an editor search panel', async () => {
+    const onEditorViewChange = vi.fn()
+    root = createRoot(container)
+
+    await act(async () => {
+      root?.render(createElement(MarkdownEditor, {
+        value: 'findable text',
+        onChange: () => undefined,
+        onEditorViewChange,
+        documentKey: 'find-shortcut',
+      }))
+    })
+    const view = onEditorViewChange.mock.calls.map(([candidate]) => candidate).filter(Boolean).at(-1) as EditorView
+    const event = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true })
+
+    await act(async () => {
+      view.contentDOM.dispatchEvent(event)
+    })
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(view.dom.querySelector('.cm-panel.cm-search, .cm-search')).toBeNull()
+  })
+
   it('waits until IME composition settles before applying queued editor requests', async () => {
     const originalRequestAnimationFrame = window.requestAnimationFrame
     const originalCancelAnimationFrame = window.cancelAnimationFrame
