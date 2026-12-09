@@ -36,6 +36,12 @@ import { ImageCompressionDialog } from './ImageCompressionDialog'
 import { ImagePreviewDialog } from './ImagePreviewDialog'
 import { PendingIcon } from './PendingIcon'
 
+function splitAssetFilename(filename: string) {
+  const extensionStart = filename.lastIndexOf('.')
+  if (extensionStart < 0) return { basename: filename, extension: '' }
+  return { basename: filename.slice(0, extensionStart), extension: filename.slice(extensionStart) }
+}
+
 const useStyles = makeStyles({
   hiddenInput: { display: 'none' },
   panel: {
@@ -815,8 +821,10 @@ function SourceAssetRenameDialog({
   onConfirm: (filename: string) => void
 }) {
   const { t } = useTranslation()
-  const [filename, setFilename] = useState(asset.filename)
-  const duplicate = existingFilenames.includes(filename.trim())
+  const { basename, extension } = splitAssetFilename(asset.filename)
+  const [filename, setFilename] = useState(basename)
+  const nextFilename = `${filename.trim()}${extension}`
+  const duplicate = existingFilenames.includes(nextFilename)
   return (
     <Dialog open onOpenChange={(_, data) => !data.open && onClose()}>
       <DialogSurface>
@@ -825,12 +833,12 @@ function SourceAssetRenameDialog({
           <DialogContent>
             <Text>{t('assets.renameSourceDescription')}</Text>
             <Field label={t('assets.filename')} validationMessage={duplicate ? t('assets.filenameDuplicate') : undefined} validationState={duplicate ? 'error' : 'none'}>
-              <Input autoFocus value={filename} onChange={(_, data) => setFilename(data.value)} />
+              <Input autoFocus value={filename} contentAfter={<span>{extension}</span>} onChange={(_, data) => setFilename(data.value)} />
             </Field>
           </DialogContent>
           <DialogActions>
             <Button onClick={onClose}>{t('actions.cancel')}</Button>
-            <Button appearance="primary" disabled={!filename.trim() || filename.trim() === asset.filename || duplicate} onClick={() => onConfirm(filename.trim())}>{t('assets.renameSourceAsset')}</Button>
+            <Button appearance="primary" disabled={!filename.trim() || nextFilename === asset.filename || duplicate} onClick={() => onConfirm(nextFilename)}>{t('assets.renameSourceAsset')}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -852,20 +860,21 @@ function TempAssetRenameDialog({
 }) {
   const styles = useStyles()
   const { t } = useTranslation()
-  const [filename, setFilename] = useState(asset.filename)
-  const trimmedFilename = filename.trim()
-  const duplicate = existingFilenames.includes(trimmedFilename)
+  const { basename, extension } = splitAssetFilename(asset.filename)
+  const [filename, setFilename] = useState(basename)
+  const nextFilename = `${filename.trim()}${extension}`
+  const duplicate = existingFilenames.includes(nextFilename)
   return (
     <Dialog open onOpenChange={(_, data) => !data.open && onClose()}>
       <DialogSurface>
         <DialogBody>
           <DialogTitle>{t('assets.renameTempAsset')}</DialogTitle>
           <DialogContent>
-            <Input autoFocus value={filename} onChange={(_, data) => setFilename(data.value)} />
+            <Input autoFocus value={filename} contentAfter={<span>{extension}</span>} onChange={(_, data) => setFilename(data.value)} />
             {duplicate ? <Text>{t('assets.filenameDuplicate')}</Text> : null}
             <div className={styles.confirmActions}>
               <Button onClick={onClose}>{t('actions.cancel')}</Button>
-              <Button appearance="primary" disabled={busy || !trimmedFilename || trimmedFilename === asset.filename || duplicate} onClick={() => onConfirm(trimmedFilename)}>
+              <Button appearance="primary" disabled={busy || !filename.trim() || nextFilename === asset.filename || duplicate} onClick={() => onConfirm(nextFilename)}>
                 {t('actions.confirm')}
               </Button>
             </div>

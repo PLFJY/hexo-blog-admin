@@ -13,6 +13,7 @@ import { withDraftAssetManifestPublicUrls, withDraftAssetMutationPublicUrls } fr
 import { AssetNameTakenError } from '../services/assets/assetUsage'
 import { DraftConflictError } from '../services/d1/d1Drafts'
 import { requireConfig } from '../utils/config'
+import { ImageExtensionChangeError } from '../utils/pathSafety'
 import { json } from '../utils/response'
 
 type JsonAssetUploadRequest = {
@@ -151,6 +152,9 @@ export async function handleAssetRename(env: WorkerEnv, request: Request): Promi
   try {
     return json(withDraftAssetMutationPublicUrls(env, await renameDraftAsset(env, body.key, body.filename, requireConfig(env).POSTS_DIR)))
   } catch (error) {
+    if (error instanceof ImageExtensionChangeError) {
+      return json({ error: 'BAD_REQUEST', message: error.message }, { status: 400 })
+    }
     if (error instanceof AssetNameTakenError) {
       return json({ error: 'CONFLICT', message: error.message }, { status: 409 })
     }

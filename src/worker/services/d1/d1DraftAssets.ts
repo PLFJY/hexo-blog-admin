@@ -1,6 +1,6 @@
 import type { DraftAsset, DraftAssetManifest } from '../../../shared/assetTypes'
 import type { WorkerEnv } from '../../env'
-import { assertSafeImageFilename, assertSafeRelativeId } from '../../utils/pathSafety'
+import { assertSafeImageFilename, assertSafeRelativeId, assertSameImageExtension } from '../../utils/pathSafety'
 import { buildPostAssetPaths } from '../assets/assetPath'
 import {
   dedupeFilename,
@@ -325,6 +325,7 @@ export async function renameDraftAsset(
   return withDraftMutationLock(env, oldRow.draft_id, async (operationId, draft) => {
 
   const nextFilename = assertSafeImageFilename(filename)
+  assertSameImageExtension(oldRow.filename, nextFilename)
   // In a shared dir a rename has to be unique across the whole directory, not
   // just inside this draft, otherwise it can overwrite another post's image.
   if (nextFilename !== oldRow.filename && (await isSharedAssetNameTaken(env, nextFilename))) {

@@ -3,6 +3,21 @@ import { requireConfig } from './config'
 
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif'])
 
+export class ImageExtensionChangeError extends Error {
+  constructor() {
+    super('Image extension cannot be changed')
+    this.name = 'ImageExtensionChangeError'
+  }
+}
+
+export function assertSameImageExtension(currentFilename: string, nextFilename: string) {
+  const extensionOf = (filename: string) => {
+    const dotIndex = filename.lastIndexOf('.')
+    return dotIndex >= 0 ? filename.slice(dotIndex).toLowerCase() : ''
+  }
+  if (extensionOf(currentFilename) !== extensionOf(nextFilename)) throw new ImageExtensionChangeError()
+}
+
 export function normalizeRelativeId(relativeId: string) {
   return relativeId.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/')
 }

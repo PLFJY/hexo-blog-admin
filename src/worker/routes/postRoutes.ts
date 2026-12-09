@@ -11,7 +11,7 @@ import { createBatchCommit, findCommitByOperationId, findFileBlobShaInCommit, Gi
 import { getAdminIndex } from '../services/indexer/adminIndex'
 import { getPostAssetIndex, getPostSourceAssets } from '../services/indexer/postAssetIndex'
 import { requireConfig } from '../utils/config'
-import { assertSafeImageFilename, assertSafeRelativeId, assertSafeRepoPath } from '../utils/pathSafety'
+import { assertSafeImageFilename, assertSafeRelativeId, assertSafeRepoPath, assertSameImageExtension, ImageExtensionChangeError } from '../utils/pathSafety'
 import { acquireDraftPublishLock, acquireSourcePostPublishLock, deleteDraft, DraftConflictError, getDraft, releaseDraftPublishLock, renewDraftPublishLock } from '../services/d1/d1Drafts'
 import { completePublishOperation, getPublishOperation, OperationIdReuseError, registerPublishOperation } from '../services/d1/d1PublishOperations'
 import { createAssetFingerprint, createPublishBinding } from '../../shared/publishBinding'
@@ -119,6 +119,14 @@ export async function handleRenamePostAsset(env: WorkerEnv, request: Request): P
   const sourceAssets = await getPostSourceAssets(env, relativeId, index)
   const asset = sourceAssets.find((item) => item.repoPath === oldRepoPath)
   if (!asset) return json({ error: 'NOT_FOUND', message: 'Asset not found in admin-index' }, { status: 404 })
+  try {
+    assertSameImageExtension(asset.filename, filename)
+  } catch (error) {
+    if (error instanceof ImageExtensionChangeError) {
+      return json({ error: 'BAD_REQUEST', message: error.message }, { status: 400 })
+    }
+    throw error
+  }
 
   const paths = buildPostAssetPaths({ postsDir: config.POSTS_DIR, relativeId, filename, ...resolveAssetLayout(env) })
   const duplicate =
