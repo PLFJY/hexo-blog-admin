@@ -806,7 +806,7 @@ function BookmarksEditor({ data, onChange }: { data: BookmarksPanelData; onChang
       <Title2>{t('customize.sections.bookmarksData')}</Title2>
       <div className={styles.nestedList}>
         {data.categories.map((category, index) => (
-          <section className={styles.itemBox} key={`${category.category}-${index}`}>
+          <section className={styles.itemBox} key={`category-${index}`}>
             <ItemActions
               title={category.category || t('customize.fallbackCategory', { index: index + 1 })}
               index={index}
@@ -820,7 +820,7 @@ function BookmarksEditor({ data, onChange }: { data: BookmarksPanelData; onChang
             </TwoColumnSection>
             <Title3>{t('customize.sections.bookmarks')}</Title3>
             {category.items.map((bookmark, bookmarkIndex) => (
-              <section className={styles.itemBox} key={`${bookmark.name}-${bookmarkIndex}`}>
+              <section className={styles.itemBox} key={`bookmark-${bookmarkIndex}`}>
                 <ItemActions
                   title={bookmark.name || t('customize.fallbackBookmark', { index: bookmarkIndex + 1 })}
                   index={bookmarkIndex}
@@ -861,7 +861,7 @@ function LinksEditor({ data, onChange }: { data: LinksPanelData; onChange: (data
       <Title2>{t('customize.sections.linksData')}</Title2>
       <div className={styles.nestedList}>
         {data.categories.map((category, index) => (
-          <section className={styles.itemBox} key={`${category.links_category}-${index}`}>
+          <section className={styles.itemBox} key={`links-category-${index}`}>
             <ItemActions
               title={category.links_category || t('customize.fallbackCategory', { index: index + 1 })}
               index={index}
@@ -875,7 +875,7 @@ function LinksEditor({ data, onChange }: { data: LinksPanelData; onChange: (data
             </TwoColumnSection>
             <Title3>{t('customize.sections.friendLinks')}</Title3>
             {category.list.map((link, linkIndex) => (
-              <section className={styles.itemBox} key={`${link.name}-${linkIndex}`}>
+              <section className={styles.itemBox} key={`link-${linkIndex}`}>
                 <ItemActions
                   title={link.name || t('customize.fallbackLink', { index: linkIndex + 1 })}
                   index={linkIndex}
@@ -948,7 +948,7 @@ function StringListEditor({ items, addLabel, onChange }: { items: string[]; addL
   return (
     <div className={styles.nestedList}>
       {items.map((item, index) => (
-        <div className={styles.itemBox} key={`${item}-${index}`}>
+        <div className={styles.itemBox} key={`string-item-${index}`}>
           <ItemActions
             title={`#${index + 1}`}
             index={index}
@@ -975,7 +975,7 @@ function KeyValueListEditor({ title, items, onChange }: { title: string; items: 
         <Button icon={<AddRegular />} onClick={() => onChange([...items, { key: '', value: '' }])}>{t('customize.addItem')}</Button>
       </div>
       {items.map((item, index) => (
-        <section className={styles.itemBox} key={`${item.key}-${index}`}>
+        <section className={styles.itemBox} key={`key-value-item-${index}`}>
           <ItemActions
             title={item.key || t('customize.fallbackItem', { index: index + 1 })}
             index={index}
@@ -1003,7 +1003,7 @@ function NamedLinkListEditor({ title, items, onChange }: { title: string; items:
         <Button icon={<AddRegular />} onClick={() => onChange([...items, { name: '', path: '', icon: '' }])}>{t('customize.addLink')}</Button>
       </div>
       {items.map((item, index) => (
-        <section className={styles.itemBox} key={`${item.name}-${index}`}>
+        <section className={styles.itemBox} key={`named-link-item-${index}`}>
           <ItemActions
             title={item.name || t('customize.fallbackLink', { index: index + 1 })}
             index={index}
