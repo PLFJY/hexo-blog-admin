@@ -621,30 +621,72 @@ export function createMarkdownModeExtensions(
   }), markdownParseRefreshExtension(), htmlBlockDecorationField, liveCursorScrollExtension]
 }
 
-/** Keep the live-rendered caret in the central writing area after edits. */
+/** Keep the live-rendered caret at the same screen position while editing. */
 const liveCursorScrollExtension = ViewPlugin.fromClass(class {
-  private frame: number | undefined
+  private readonly view: EditorView
+  private editFrame: number | undefined
+  private measureFrame: number | undefined
+  private pendingCaretTop: number | undefined
+  private caretTop: number | undefined
 
-  update(update: ViewUpdate) {
-    if ((!update.docChanged && !update.selectionSet) || !update.view.hasFocus) return
-    if (this.frame !== undefined) window.cancelAnimationFrame(this.frame)
-    const view = update.view
-    this.frame = window.requestAnimationFrame(() => {
-      this.frame = undefined
-      if (!view.dom.isConnected || !view.hasFocus) return
-      const yMargin = Math.min(180, Math.round(view.scrollDOM.clientHeight * 0.22))
-      if (yMargin <= 0) return
-      view.dispatch({
-        effects: EditorView.scrollIntoView(view.state.selection.main.head, {
-          y: 'nearest',
-          yMargin,
-        }),
-      })
+  constructor(view: EditorView) {
+    this.view = view
+    this.caretTop = this.readCaretTop(view, view.state.selection.main.head)
+    view.scrollDOM.addEventListener('scroll', this.handleScroll, { passive: true })
+  }
+
+  private handleScroll = () => {
+    if (this.editFrame !== undefined) return
+    const top = this.readCaretTop(this.view, this.view.state.selection.main.head)
+    if (top !== undefined) this.caretTop = top
+  }
+
+  private readCaretTop(view: EditorView, position: number) {
+    return view.coordsAtPos(position)?.top
+  }
+
+  private scheduleMeasure() {
+    if (this.measureFrame !== undefined) window.cancelAnimationFrame(this.measureFrame)
+    this.measureFrame = window.requestAnimationFrame(() => {
+      this.measureFrame = undefined
+      this.caretTop = this.readCaretTop(this.view, this.view.state.selection.main.head)
     })
   }
 
+  update(update: ViewUpdate) {
+    const view = update.view
+    if (update.docChanged && view.hasFocus) {
+      if (this.measureFrame !== undefined) window.cancelAnimationFrame(this.measureFrame)
+      this.measureFrame = undefined
+      if (this.editFrame === undefined) {
+        this.pendingCaretTop = this.caretTop ?? this.readCaretTop(view, update.startState.selection.main.head)
+        this.editFrame = window.requestAnimationFrame(() => {
+          this.editFrame = undefined
+          if (!view.dom.isConnected || !view.hasFocus) return
+          const position = view.state.selection.main.head
+          const top = this.readCaretTop(view, position)
+          if (top !== undefined && this.pendingCaretTop !== undefined) {
+            view.scrollDOM.scrollTop += top - this.pendingCaretTop
+          }
+          this.pendingCaretTop = undefined
+          this.caretTop = this.readCaretTop(view, position)
+        })
+      }
+      return
+    }
+
+    if (update.selectionSet) {
+      if (this.editFrame !== undefined) window.cancelAnimationFrame(this.editFrame)
+      this.editFrame = undefined
+      this.pendingCaretTop = undefined
+      this.scheduleMeasure()
+    }
+  }
+
   destroy() {
-    if (this.frame !== undefined) window.cancelAnimationFrame(this.frame)
+    this.view.scrollDOM.removeEventListener('scroll', this.handleScroll)
+    if (this.editFrame !== undefined) window.cancelAnimationFrame(this.editFrame)
+    if (this.measureFrame !== undefined) window.cancelAnimationFrame(this.measureFrame)
   }
 })
 
