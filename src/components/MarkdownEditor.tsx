@@ -231,6 +231,7 @@ const useStyles = makeStyles({
     },
     '& .cm-content': {
       padding: `${tokens.spacingVerticalM} 0`,
+      paddingBottom: '30vh',
     },
   },
 })
@@ -1098,6 +1099,9 @@ export function MarkdownEditor({
       EditorState.lineSeparator.of(editorSession.lineSeparator),
       editInsertionAnchorField,
       mobileSafeEditorTheme,
+      EditorView.scrollMargins.of((view) => ({
+        bottom: Math.round(view.scrollDOM.clientHeight * 0.3),
+      })),
       editorKeymap,
       editorSession.viewportCompartment.of(editorViewportExtensions(editorSession.compact)),
       editorSession.modeCompartment.of(

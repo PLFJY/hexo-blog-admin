@@ -2,7 +2,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { type EditorState, StateField, type Extension, type Range } from '@codemirror/state'
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
-import { Decoration, EditorView, WidgetType } from '@codemirror/view'
+import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view'
 import { draftly, ThemeEnum, type DecorationContext, type DraftlyPlugin } from 'draftly/editor'
 import {
   CodePlugin,
@@ -618,8 +618,35 @@ export function createMarkdownModeExtensions(
     highlightActiveLine: false,
     lineWrapping: true,
     onPluginError: (plugin, error) => console.error(`Draftly ${plugin} plugin failed`, error),
-  }), markdownParseRefreshExtension(), htmlBlockDecorationField]
+  }), markdownParseRefreshExtension(), htmlBlockDecorationField, liveCursorScrollExtension]
 }
+
+/** Keep the live-rendered caret in the central writing area after edits. */
+const liveCursorScrollExtension = ViewPlugin.fromClass(class {
+  private frame: number | undefined
+
+  update(update: ViewUpdate) {
+    if ((!update.docChanged && !update.selectionSet) || !update.view.hasFocus) return
+    if (this.frame !== undefined) window.cancelAnimationFrame(this.frame)
+    const view = update.view
+    this.frame = window.requestAnimationFrame(() => {
+      this.frame = undefined
+      if (!view.dom.isConnected || !view.hasFocus) return
+      const yMargin = Math.min(180, Math.round(view.scrollDOM.clientHeight * 0.22))
+      if (yMargin <= 0) return
+      view.dispatch({
+        effects: EditorView.scrollIntoView(view.state.selection.main.head, {
+          y: 'nearest',
+          yMargin,
+        }),
+      })
+    })
+  }
+
+  destroy() {
+    if (this.frame !== undefined) window.cancelAnimationFrame(this.frame)
+  }
+})
 
 export function createFluentEditorTheme(theme: MarkdownEditorTheme): Extension {
   const dark = theme === 'dark'
@@ -631,6 +658,7 @@ export function createFluentEditorTheme(theme: MarkdownEditorTheme): Extension {
       },
       '&.cm-focused': { outline: 'none' },
       '.cm-content': { caretColor: 'var(--colorNeutralForeground1)' },
+      '&.cm-draftly .cm-content': { paddingBottom: '30vh !important' },
       '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--colorNeutralForeground1)' },
       '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': {
         backgroundColor: 'var(--colorBrandBackground2)',

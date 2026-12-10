@@ -257,6 +257,7 @@ const useStyles = makeStyles({
     maxWidth: '800px',
     marginInline: 'auto',
     padding: `${tokens.spacingVerticalXL} ${tokens.spacingHorizontalXL}`,
+    paddingBottom: '30vh',
     boxSizing: 'border-box',
     '@media (max-width: 600px)': { paddingInline: tokens.spacingHorizontalM },
   },
