@@ -27,6 +27,7 @@ import {
   handleTogglePostPublished,
 } from './routes/postRoutes'
 import { json } from './utils/response'
+import { turnstileConfig } from './utils/turnstile'
 import { enforceRateLimit } from './utils/rateLimit'
 import { getSetupStatus } from './utils/setup'
 import { ensureD1Schema } from './services/d1/d1Schema'
@@ -94,6 +95,7 @@ function rewriteToIndexRequest(request: Request): Request {
 
 async function handleApiRequest(request: Request, env: WorkerEnv, pathname: string): Promise<Response> {
   if (pathname === '/api/health') return json(health)
+  if (pathname === '/api/auth/challenge' && request.method === 'GET') return turnstileConfig(env)
   if (pathname === '/api/setup/status') return handleSetupStatus(env, request)
   if (pathname === '/api/config/public') {
     if (!(await isAuthenticated(request, env))) return json({ error: 'UNAUTHORIZED' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })

@@ -14,6 +14,7 @@ import { getJson, sendJson } from '../lib/apiClient'
 import { safeRemoveLocalStorage } from '../lib/storage'
 import type { SetupStatus } from '../shared/apiTypes'
 import { SetupRequiredPage } from './SetupRequiredPage'
+import { TurnstileChallenge } from '../components/TurnstileChallenge'
 
 const useStyles = makeStyles({
   root: {
@@ -59,7 +60,8 @@ const useStyles = makeStyles({
   },
   loginPanel: {
     width: 'min(420px, 100%)',
-    maxHeight: '520px',
+    maxHeight: 'calc(100vh - 32px)',
+    overflow: 'auto',
   },
   setupPanel: {
     width: 'min(1120px, 100%)',
@@ -101,6 +103,8 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
+  const [challengeToken, setChallengeToken] = useState<string | null>(null)
+  const [challengeAttempt, setChallengeAttempt] = useState(0)
 
   const refreshSetup = async (options?: { commit?: boolean }) => {
     const setup = await getJson<SetupStatus>('/setup/status')
@@ -118,18 +122,20 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   }, [])
 
   const login = async () => {
-    if (loggingIn) return
+    if (loggingIn || challengeToken === null) return
 
     setError('')
     setLoggingIn(true)
 
     try {
-      await sendJson<{ authenticated: boolean }>('/auth/login', 'POST', { username, password })
+      await sendJson<{ authenticated: boolean }>('/auth/login', 'POST', { username, password, turnstileToken: challengeToken })
       onLoggedIn?.()
       navigate('/')
     } catch {
       setError(t('auth.invalidPassword'))
       setLoggingIn(false)
+      setChallengeToken(null)
+      setChallengeAttempt(value => value + 1)
     }
   }
 
@@ -180,10 +186,11 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
                   autoComplete="current-password"
                 />
               </Field>
+              <TurnstileChallenge key={challengeAttempt} onToken={setChallengeToken} errorLabel={t('auth.challengeError', { defaultValue: 'Human verification is unavailable.' })} retryLabel={t('auth.retryChallenge', { defaultValue: 'Retry' })} />
               <Button
                 appearance="primary"
                 aria-busy={loggingIn}
-                disabled={loggingIn}
+                disabled={loggingIn || challengeToken === null}
                 icon={<PendingIcon pending={loggingIn}><LockClosedRegular /></PendingIcon>}
                 type="submit"
               >

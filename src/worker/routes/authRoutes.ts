@@ -1,6 +1,7 @@
 import type { WorkerEnv } from '../env'
 import { clearSessionCookie, createSessionCookie, createUser, deleteUser, getSessionUser, listUsers, verifyLogin } from '../utils/auth'
 import { json } from '../utils/response'
+import { verifyTurnstile } from '../utils/turnstile'
 
 export async function handleAuthStatus(request: Request, env: WorkerEnv): Promise<Response> {
   const user = await getSessionUser(request, env)
@@ -18,6 +19,8 @@ export async function handleLogin(request: Request, env: WorkerEnv): Promise<Res
     typeof body.username !== 'string' || typeof body.password !== 'string' || body.username.length > 256 || body.password.length > 4096) {
     return json({ error: 'INVALID_REQUEST' }, { status: 400 })
   }
+  const challenge = await verifyTurnstile(request, env, 'turnstileToken' in body ? body.turnstileToken : undefined)
+  if (challenge) return challenge
   const user = await verifyLogin(env, body.username, body.password)
   if (!user) {
     return json({ error: 'INVALID_CREDENTIALS' }, { status: 401 })

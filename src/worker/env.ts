@@ -5,6 +5,8 @@ export type WorkerEnv = {
   GITHUB_TOKEN?: string
   ADMIN_USERNAME?: string
   ADMIN_PASSWORD?: string
+  TURNSTILE_SITE_KEY?: string
+  TURNSTILE_SECRET_KEY?: string
   POSTS_DIR?: string
   BLOG_PUBLIC_URL?: string
   BLOG_ASSET_PUBLIC_URL?: string
