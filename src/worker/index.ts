@@ -27,6 +27,7 @@ import {
   handleTogglePostPublished,
 } from './routes/postRoutes'
 import { json } from './utils/response'
+import { enforceRateLimit } from './utils/rateLimit'
 import { getSetupStatus } from './utils/setup'
 import { ensureD1Schema } from './services/d1/d1Schema'
 import { clearSessionCookie, isAuthenticated } from './utils/auth'
@@ -162,6 +163,8 @@ export default {
 
     if (pathname.startsWith('/api/')) {
       try {
+        const limited = await enforceRateLimit(request, env, pathname)
+        if (limited) return limited
         return await handleApiRequest(request, env, pathname)
       } catch (error) {
         return apiErrorResponse(error)
