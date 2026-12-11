@@ -14,6 +14,7 @@ import { ApiError, getJson, sendJson } from '../lib/apiClient'
 import { safeRemoveLocalStorage } from '../lib/storage'
 import type { SetupStatus } from '../shared/apiTypes'
 import { SetupRequiredPage } from './SetupRequiredPage'
+import { TurnstileChallenge } from '../components/TurnstileChallenge'
 
 const useStyles = makeStyles({
   root: {
@@ -59,7 +60,8 @@ const useStyles = makeStyles({
   },
   loginPanel: {
     width: 'min(420px, 100%)',
-    maxHeight: '520px',
+    maxHeight: 'calc(100vh - 32px)',
+    overflow: 'auto',
   },
   setupPanel: {
     width: 'min(1120px, 100%)',
@@ -101,6 +103,8 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
+  const [challengeToken, setChallengeToken] = useState<string | null>(null)
+  const [challengeAttempt, setChallengeAttempt] = useState(0)
   const [retryUntil, setRetryUntil] = useState(0)
   const [waitSeconds, setWaitSeconds] = useState(0)
 
@@ -132,13 +136,13 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   }, [])
 
   const login = async () => {
-    if (loggingIn || Date.now() < retryUntil) return
+    if (loggingIn || Date.now() < retryUntil || challengeToken === null) return
 
     setError('')
     setLoggingIn(true)
 
     try {
-      await sendJson<{ authenticated: boolean }>('/auth/login', 'POST', { username, password })
+      await sendJson<{ authenticated: boolean }>('/auth/login', 'POST', { username, password, turnstileToken: challengeToken })
       onLoggedIn?.()
       navigate('/')
     } catch (reason) {
@@ -147,9 +151,13 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
         setRetryUntil(Date.now() + seconds * 1000)
         setWaitSeconds(seconds)
       } else {
-        setError(reason instanceof ApiError && reason.status === 401 ? t('auth.invalidPassword') : getUserFacingErrorMessage(reason))
+        const payload = reason instanceof ApiError ? reason.payload : null
+        const challengeError = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string' && payload.error.startsWith('CHALLENGE_')
+        setError(challengeError ? t('auth.challengeError') : reason instanceof ApiError && reason.status === 401 ? t('auth.invalidPassword') : getUserFacingErrorMessage(reason))
       }
       setLoggingIn(false)
+      setChallengeToken(null)
+      setChallengeAttempt(value => value + 1)
     }
   }
 
@@ -200,10 +208,11 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
                   autoComplete="current-password"
                 />
               </Field>
+              <TurnstileChallenge key={challengeAttempt} onToken={setChallengeToken} errorLabel={t('auth.challengeError')} retryLabel={t('auth.retryChallenge')} />
               <Button
                 appearance="primary"
                 aria-busy={loggingIn}
-                disabled={loggingIn || waitSeconds > 0}
+                disabled={loggingIn || waitSeconds > 0 || challengeToken === null}
                 icon={<PendingIcon pending={loggingIn}><LockClosedRegular /></PendingIcon>}
                 type="submit"
               >

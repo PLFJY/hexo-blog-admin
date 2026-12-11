@@ -1,8 +1,9 @@
 import type { WorkerEnv } from '../env'
 import { clearSessionCookie, createSessionCookie, createUser, deleteUser, getSessionUser, listUsers, verifyLogin, isBuiltInLogin } from '../utils/auth'
 import { json } from '../utils/response'
-import { readJson, stringValue, validCredentials, invalidRequest, InvalidRequestError } from '../utils/input'
+import { readJson, stringValue, optional, validCredentials, invalidRequest, InvalidRequestError } from '../utils/input'
 import { rateLimited } from '../utils/rateLimit'
+import { verifyTurnstile } from '../utils/turnstile'
 
 export async function handleAuthStatus(request: Request, env: WorkerEnv): Promise<Response> {
   const user = await getSessionUser(request, env)
@@ -12,15 +13,17 @@ export async function handleAuthStatus(request: Request, env: WorkerEnv): Promis
 const MAX_LOGIN_BODY_BYTES = 64 * 1024
 
 export async function handleLogin(request: Request, env: WorkerEnv): Promise<Response> {
-  let body: { username: string; password: string }
+  let body: { username: string; password: string; turnstileToken?: string }
   try {
-    body = await readJson(request, { username: stringValue, password: stringValue }, MAX_LOGIN_BODY_BYTES)
+    body = await readJson(request, { username: stringValue, password: stringValue, turnstileToken: optional(value => typeof value === 'string' && value.length <= 2048) }, MAX_LOGIN_BODY_BYTES)
   } catch (error) {
     if (error instanceof InvalidRequestError) return invalidRequest()
     throw error
   }
   const { username, password } = body
   if (!validCredentials(username, password)) return invalidRequest()
+  const challenge = await verifyTurnstile(request, env, body.turnstileToken)
+  if (challenge) return challenge
   const accountBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(username.toLowerCase()))
   const account = Array.from(new Uint8Array(accountBytes), byte => byte.toString(16).padStart(2, '0')).join('')
   const guard = env.LOGIN_GUARD.get(env.LOGIN_GUARD.idFromName('global-login-v1'))

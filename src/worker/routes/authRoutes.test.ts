@@ -82,3 +82,16 @@ describe('runtime credential validation', () => {
     expect(f.get).not.toHaveBeenCalled()
   })
 })
+
+describe('Turnstile admission', () => {
+  it('rejects missing challenge tokens before account reservation or KV reads', async () => {
+    const f = fixture()
+    f.env.TURNSTILE_SITE_KEY = 'test-site-key'
+    f.env.TURNSTILE_SECRET_KEY = 'test-secret-key'
+    const response = await handleLogin(f.request('guest', 'wrong'), f.env)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'CHALLENGE_REQUIRED' })
+    expect(f.reserve).not.toHaveBeenCalled()
+    expect(f.get).not.toHaveBeenCalled()
+  })
+})

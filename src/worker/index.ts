@@ -31,7 +31,8 @@ import { InvalidRequestError, invalidRequest, decodeInput } from './utils/input'
 import { logInternalError } from './utils/logging'
 import { enforceRateLimit } from './utils/rateLimit'
 import { getSetupStatus } from './utils/setup'
-import { clearSessionCookie, isAuthenticated } from './utils/auth'
+import { clearSessionCookie, getSessionUser } from './utils/auth'
+import { turnstileConfig } from './utils/turnstile'
 import { DraftConflictError, DraftNotFoundError } from './services/d1/d1Drafts'
 import { GitHubFileConflictError } from './services/github/githubGitCommit'
 export { LoginGuard } from './utils/loginGuard'
@@ -96,17 +97,23 @@ function rewriteToIndexRequest(request: Request): Request {
 
 async function handleApiRequest(request: Request, env: WorkerEnv, pathname: string): Promise<Response> {
   if (pathname === '/api/health') return json(health)
+  if (pathname === '/api/auth/challenge' && request.method === 'GET') return turnstileConfig(env)
   if (pathname === '/api/setup/status') return handleSetupStatus(env, request)
-  if (pathname === '/api/config/public') return handlePublicConfig(env)
   if (pathname === '/api/auth/status') return handleAuthStatus(request, env)
 
   const login = pathname === '/api/auth/login' && request.method === 'POST'
   if (pathname === '/api/auth/logout' && request.method === 'POST') return handleLogout(request)
-  if (!login && !(await isAuthenticated(request, env))) {
+  const user = login ? null : await getSessionUser(request, env)
+  if (!login && !user) {
     return json({ error: 'UNAUTHORIZED' }, {
       status: 401,
       headers: { 'set-cookie': clearSessionCookie(request) },
     })
+  }
+
+  if (pathname === '/api/config/public') return handlePublicConfig(env)
+  if ((pathname === '/api/users' || pathname.startsWith('/api/users/')) && user?.role !== 'admin') {
+    return json({ error: 'FORBIDDEN' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
   }
 
   // Do not initialize D1 for anonymous or login traffic.
