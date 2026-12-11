@@ -27,6 +27,8 @@ import {
   handleTogglePostPublished,
 } from './routes/postRoutes'
 import { json } from './utils/response'
+import { InvalidRequestError, invalidRequest, decodeInput } from './utils/input'
+import { logInternalError } from './utils/logging'
 import { enforceRateLimit } from './utils/rateLimit'
 import { getSetupStatus } from './utils/setup'
 import { clearSessionCookie, isAuthenticated } from './utils/auth'
@@ -41,7 +43,8 @@ const health: HealthResponse = {
 }
 
 
-function apiErrorResponse(error: unknown): Response {
+function apiErrorResponse(error: unknown, env: WorkerEnv, request: Request): Response {
+  if (error instanceof InvalidRequestError) return invalidRequest()
   const message = error instanceof Error ? error.message : 'Unknown error'
   if (error instanceof GitHubFileConflictError) {
     return json({ error: 'CONFLICT', code: 'GITHUB_FILE_CHANGED', message: error.message }, { status: 409 })
@@ -56,17 +59,18 @@ function apiErrorResponse(error: unknown): Response {
     lowerMessage.includes('no such table: draft_assets')
 
   if (isMissingD1Schema) {
+    logInternalError(error, env, request.method === 'POST' && new URL(request.url).pathname === '/api/auth/login' ? 'login' : 'api')
     return json(
       {
         error: 'D1_MIGRATIONS_REQUIRED',
-        message: 'D1 tables are missing. Open `/api/setup/status` or refresh the setup page so the Worker can initialize BLOG_ADMIN_DB automatically.',
+        message: 'Setup is incomplete. Reopen the setup page and try again.',
       },
       { status: 503 },
     )
   }
 
-  console.error(error)
-  return json({ error: 'INTERNAL_ERROR' }, { status: 500 })
+  logInternalError(error, env, request.method === 'POST' && new URL(request.url).pathname === '/api/auth/login' ? 'login' : 'api')
+  return json({ error: 'INTERNAL_ERROR' }, { status: 500, headers: { 'Cache-Control': 'no-store' } })
 }
 
 function isStaticAssetPath(pathname: string) {
@@ -118,7 +122,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv, pathname: stri
   if (pathname === '/api/users' && request.method === 'GET') return handleListUsers(env)
   if (pathname === '/api/users' && request.method === 'POST') return handleCreateUser(env, request)
   if (pathname.startsWith('/api/users/') && request.method === 'DELETE') {
-    return handleDeleteUser(env, decodeURIComponent(pathname.slice('/api/users/'.length)))
+    return handleDeleteUser(env, decodeInput(pathname.slice('/api/users/'.length)))
   }
   if (pathname === '/api/index') return handleAdminIndex(env)
   if (pathname === '/api/customize/manifest') return handleCustomizeManifest(env)
@@ -142,7 +146,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv, pathname: stri
   if (pathname === '/api/drafts/batch') return handleBatchDrafts(env, request)
   if (pathname === '/api/drafts/publish' && request.method === 'POST') return handlePublishDraft(env, request)
   if (pathname.startsWith('/api/drafts/')) {
-    const id = decodeURIComponent(pathname.slice('/api/drafts/'.length))
+    const id = decodeInput(pathname.slice('/api/drafts/'.length))
     return handleDraftById(env, request, id)
   }
   if (pathname === '/api/assets') return handleAssets(env, request)
@@ -163,7 +167,7 @@ export default {
         if (limited) return limited
         return await handleApiRequest(request, env, pathname)
       } catch (error) {
-        return apiErrorResponse(error)
+        return apiErrorResponse(error, env, request)
       }
     }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { WorkerEnv } from '../env'
-import { handleLogin } from './authRoutes'
+import { handleCreateUser, handleLogin } from './authRoutes'
+import { timingSafeEqual, verifyLogin } from '../utils/auth'
 
 function fixture(allowed = true) {
   const reserve = vi.fn(async () => allowed
@@ -50,5 +51,34 @@ describe('login admission', () => {
     expect((await handleLogin(f.request('guest', 'wrong'), f.env)).status).toBe(401)
     expect(f.reserve).toHaveBeenCalledWith(expect.any(String), true)
     expect(f.reserve.mock.invocationCallOrder[0]).toBeLessThan(f.get.mock.invocationCallOrder[0])
+  })
+})
+
+describe('runtime credential validation', () => {
+  it.each([null, [], 123, 'abc', {}, { username: 'admin', password: { length: 20 } },
+    { username: [], password: 'pass' }, { username: 'admin', password: null },
+    { username: ' '.repeat(4), password: 'pass' }, { username: 'a'.repeat(257), password: 'pass' },
+    { username: 'admin', password: 'x'.repeat(4097) }].map(payload => [payload] as const))('rejects malformed credentials before accessing storage', async payload => {
+    const f = fixture()
+    const makeRequest = () => new Request('https://example.com/api/auth/login', { method: 'POST', body: JSON.stringify(payload) })
+    const response = await handleLogin(makeRequest(), f.env)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'INVALID_REQUEST' })
+    expect((await handleCreateUser(f.env, makeRequest())).status).toBe(400)
+    expect(f.reserve).not.toHaveBeenCalled()
+    expect(f.get).not.toHaveBeenCalled()
+  })
+  it('rejects invalid JSON', async () => {
+    const f = fixture()
+    expect((await handleLogin(new Request('https://example.com/api/auth/login', { method: 'POST', body: '{' }), f.env)).status).toBe(400)
+    expect(f.reserve).not.toHaveBeenCalled()
+  })
+  it('guards the low-level comparison and authentication function', async () => {
+    const f = fixture()
+    expect(timingSafeEqual({ length: 4 }, 'pass')).toBe(false)
+    expect(timingSafeEqual(null, 'pass')).toBe(false)
+    expect(timingSafeEqual('pass', 'pass')).toBe(true)
+    expect(await verifyLogin(f.env, 'guest', {} as string)).toBeNull()
+    expect(f.get).not.toHaveBeenCalled()
   })
 })

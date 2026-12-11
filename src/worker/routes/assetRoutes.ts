@@ -15,6 +15,7 @@ import { DraftConflictError } from '../services/d1/d1Drafts'
 import { requireConfig } from '../utils/config'
 import { ImageExtensionChangeError } from '../utils/pathSafety'
 import { json } from '../utils/response'
+import { readJson, nonempty, stringValue, optional, oneOf, arrayOf, decodeInput, InvalidRequestError } from '../utils/input'
 
 type JsonAssetUploadRequest = {
   draftId?: string
@@ -32,7 +33,8 @@ type RenameAssetRequest = {
 }
 
 const base64ToArrayBuffer = (base64: string) => {
-  const binary = atob(base64)
+  let binary: string
+  try { binary = atob(base64) } catch { throw new InvalidRequestError() }
   const bytes = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index += 1) {
     bytes[index] = binary.charCodeAt(index)
@@ -81,7 +83,11 @@ export async function handleAssets(env: WorkerEnv, request: Request): Promise<Re
 
   if (request.method === 'POST') {
     if (request.headers.get('content-type')?.includes('application/json')) {
-      const body = (await request.json()) as JsonAssetUploadRequest
+      const body = await readJson<JsonAssetUploadRequest>(request, {
+        filename: nonempty, relativeId: nonempty, contentBase64: nonempty,
+        draftId: optional(stringValue), expectedGenerationId: optional(nonempty),
+        targetType: optional(oneOf('draft', 'source-post')), contentType: optional(stringValue),
+      })
       if (!body.filename || !body.relativeId || !body.contentBase64) {
         return json({ error: 'BAD_REQUEST', message: 'filename, relativeId and contentBase64 are required' }, { status: 400 })
       }
@@ -102,15 +108,15 @@ export async function handleAssets(env: WorkerEnv, request: Request): Promise<Re
     const headerRelativeId = request.headers.get('x-post-relative-id')
     const headerDraftId = request.headers.get('x-draft-id')
     if (headerFilename && headerRelativeId) {
-      const filename = decodeURIComponent(headerFilename)
-      const postRelativeId = decodeURIComponent(headerRelativeId)
+      const filename = decodeInput(headerFilename)
+      const postRelativeId = decodeInput(headerRelativeId)
       if (!filename || !postRelativeId) {
         return json({ error: 'BAD_REQUEST', message: 'filename and relativeId are required' }, { status: 400 })
       }
 
       return uploadDraftAssetResponse(env, {
         postsDir: requireConfig(env).POSTS_DIR,
-        draftId: headerDraftId ? decodeURIComponent(headerDraftId) : undefined,
+        draftId: headerDraftId ? decodeInput(headerDraftId) : undefined,
         relativeId: postRelativeId,
         filename,
         contentType: request.headers.get('content-type') ?? 'application/octet-stream',
@@ -118,10 +124,12 @@ export async function handleAssets(env: WorkerEnv, request: Request): Promise<Re
       })
     }
 
-    const formData = await request.formData()
+    let formData: FormData
+    try { formData = await request.formData() } catch { throw new InvalidRequestError() }
     const file = formData.get('file')
-    const postRelativeId = String(formData.get('relativeId') ?? '')
-    const postDraftId = String(formData.get('draftId') ?? '')
+    const postRelativeId = formData.get('relativeId')
+    const postDraftId = formData.get('draftId')
+    if (typeof postRelativeId !== 'string' || (postDraftId !== null && typeof postDraftId !== 'string')) throw new InvalidRequestError()
     if (!(file instanceof File) || !postRelativeId) {
       return json({ error: 'BAD_REQUEST', message: 'file and relativeId are required' }, { status: 400 })
     }
@@ -147,7 +155,7 @@ export async function handleAssets(env: WorkerEnv, request: Request): Promise<Re
 
 export async function handleAssetRename(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as RenameAssetRequest
+  const body = await readJson<RenameAssetRequest>(request, { key: nonempty, filename: nonempty })
   if (!body.key || !body.filename) return json({ error: 'BAD_REQUEST', message: 'key and filename are required' }, { status: 400 })
   try {
     return json(withDraftAssetMutationPublicUrls(env, await renameDraftAsset(env, body.key, body.filename, requireConfig(env).POSTS_DIR)))
@@ -170,7 +178,7 @@ export async function handleAssetCache(env: WorkerEnv, request: Request): Promis
     })
   }
   if (request.method === 'DELETE') {
-    const body = (await request.json().catch(() => ({}))) as DeleteAssetCacheRequest
+    const body = await readJson<DeleteAssetCacheRequest>(request, { keys: optional(arrayOf(nonempty)), draftIds: optional(arrayOf(nonempty)) })
     return json(await deleteDraftAssets(env, body))
   }
   return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })

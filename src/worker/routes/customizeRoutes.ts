@@ -21,6 +21,8 @@ import { createBatchCommit } from '../services/github/githubGitCommit'
 import { getAdminIndex } from '../services/indexer/adminIndex'
 import { requireConfig } from '../utils/config'
 import { json } from '../utils/response'
+import { readJson, nonempty, stringValue, optional, nullable, mapOf, isObject, assertInput } from '../utils/input'
+import { validPanelData } from '../utils/customizeInput'
 
 type OptionalGitHubFile = {
   content: string
@@ -146,7 +148,7 @@ export async function handleCustomizeFile(env: WorkerEnv, request: Request): Pro
 
 export async function handleSaveCustomizeFile(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'PUT') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = await request.json() as CustomizeFileSaveRequest
+  const body = await readJson<CustomizeFileSaveRequest>(request, { id: nonempty, content: stringValue, expectedSha: optional(nullable(nonempty)) })
   if (!body.id || typeof body.content !== 'string') {
     return json({ error: 'BAD_REQUEST', message: 'id and content are required' }, { status: 400 })
   }
@@ -189,11 +191,12 @@ export async function handleCustomizePanel(env: WorkerEnv, request: Request): Pr
 
 export async function handleSaveCustomizePanel(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'PUT') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = await request.json() as CustomizePanelSaveRequest
+  const body = await readJson<CustomizePanelSaveRequest>(request, { id: nonempty, data: isObject, expectedFileShas: optional(mapOf(nullable(nonempty))) })
   if (!body.id) return json({ error: 'BAD_REQUEST', message: 'id is required' }, { status: 400 })
   if (!body.expectedFileShas || typeof body.expectedFileShas !== 'object' || Array.isArray(body.expectedFileShas)) {
     return json({ error: 'CLIENT_UPDATE_REQUIRED', code: 'CLIENT_UPDATE_REQUIRED', message: 'Reload this settings panel before saving so configuration file versions can be checked.' }, { status: 409 })
   }
+  assertInput(validPanelData(body.id, body.data))
   const runtime = await getRuntime(env)
   const panel = runtime.descriptors.panels.find((item) => item.id === body.id)
   if (!panel) return json({ error: 'NOT_FOUND', message: 'Customize panel not found' }, { status: 404 })
