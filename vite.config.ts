@@ -3,7 +3,8 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   base: '/',
-  plugins: [react(), cloudflare()],
-})
+  // Only the local dev server receives this override; production builds do not.
+  plugins: [react(), cloudflare(command === 'serve' ? { config: { vars: { LOCAL_DEV: 'true' } } } : {})],
+}))
