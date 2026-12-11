@@ -15,7 +15,17 @@ import { createAssetFingerprint, createPublishBinding } from '../../shared/publi
 import { requireConfig } from '../utils/config'
 import { assertSafeImageFilename, assertSafeRepoPath } from '../utils/pathSafety'
 import { json } from '../utils/response'
+import { readJson, stringValue, nonempty, optional, revision, assertInput, arrayOf, objectOf, oneOf } from '../utils/input'
 
+const saveDraftFields = {
+  relativeId: nonempty, sourceRelativeId: optional(stringValue), sourceRevision: optional(stringValue),
+  title: optional(stringValue), markdown: stringValue, expectedRevision: optional(revision), expectedGenerationId: optional(nonempty),
+}
+const publishDraftFields = {
+  draftId: nonempty, expectedRevision: optional(revision), expectedGenerationId: optional(nonempty),
+  assetFingerprint: optional(nonempty), operationBinding: optional(nonempty), operationId: optional(nonempty),
+  relativeId: optional(nonempty), message: optional(stringValue), branch: optional(nonempty),
+}
 const replaceMarkdownAssetPrefix = (markdown: string, oldRelativeId: string, newRelativeId: string) => {
   const oldSlug = buildPostPaths({ postsDir: '', relativeId: oldRelativeId }).postSlug
   const newSlug = buildPostPaths({ postsDir: '', relativeId: newRelativeId }).postSlug
@@ -55,7 +65,10 @@ export async function handleDrafts(env: WorkerEnv): Promise<Response> {
 
 export async function handleBatchDrafts(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as Partial<BatchDraftsRequest>
+  const body = await readJson<Partial<BatchDraftsRequest>>(request, {
+    action: oneOf('delete'), drafts: optional(arrayOf(objectOf({ id: nonempty, expectedRevision: revision, expectedGenerationId: nonempty }))),
+    draftIds: optional(arrayOf(objectOf({ id: nonempty, expectedRevision: revision, expectedGenerationId: nonempty }))),
+  })
   const entries = Array.isArray(body.drafts)
     ? body.drafts
     : Array.isArray(body.draftIds)
@@ -82,7 +95,8 @@ export async function handleBatchDrafts(env: WorkerEnv, request: Request): Promi
 }
 
 export async function handleCreateDraft(env: WorkerEnv, request: Request): Promise<Response> {
-  const body = (await request.json()) as SaveDraftRequest
+  const body = await readJson<SaveDraftRequest>(request, saveDraftFields)
+    assertInput(!body.sourceRelativeId || isValidRelativeId(body.sourceRelativeId))
   if (!isValidRelativeId(body.relativeId)) {
     return json({ error: 'BAD_REQUEST', message: 'relativeId is required' }, { status: 400 })
   }
@@ -102,7 +116,8 @@ export async function handleDraftById(env: WorkerEnv, request: Request, id: stri
   }
 
   if (request.method === 'PUT') {
-    const body = (await request.json()) as SaveDraftRequest
+    const body = await readJson<SaveDraftRequest>(request, saveDraftFields)
+    assertInput(!body.sourceRelativeId || isValidRelativeId(body.sourceRelativeId))
     if (!isValidRelativeId(body.relativeId)) {
       return json({ error: 'BAD_REQUEST', message: 'relativeId is required' }, { status: 400 })
     }
@@ -123,7 +138,7 @@ export async function handleDraftById(env: WorkerEnv, request: Request, id: stri
 
   if (request.method === 'DELETE') {
     const body = request.headers.get('content-type')?.includes('application/json')
-      ? (await request.json()) as { expectedRevision?: number; expectedGenerationId?: string }
+      ? await readJson<{ expectedRevision?: number; expectedGenerationId?: string }>(request, { expectedRevision: optional(revision), expectedGenerationId: optional(nonempty) })
       : undefined
     try {
       return json(await deleteDraft(env, id, body?.expectedRevision, undefined, body?.expectedGenerationId))
@@ -138,7 +153,8 @@ export async function handleDraftById(env: WorkerEnv, request: Request, id: stri
 }
 
 export async function handlePublishDraft(env: WorkerEnv, request: Request): Promise<Response> {
-  const body = (await request.json()) as PublishDraftRequest
+  const body = await readJson<PublishDraftRequest>(request, publishDraftFields)
+  assertInput(!body.relativeId || isValidRelativeId(body.relativeId))
   const operationId = typeof body.operationId === 'string' && body.operationId.length > 0 ? body.operationId : crypto.randomUUID()
   if (!body.draftId) return json({ error: 'BAD_REQUEST', message: 'draftId is required' }, { status: 400 })
   const config = requireConfig(env)

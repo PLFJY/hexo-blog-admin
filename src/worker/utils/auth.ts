@@ -1,5 +1,6 @@
 import type { AuthUser } from '../../shared/authTypes'
 import type { WorkerEnv } from '../env'
+import { validCredentials, InvalidRequestError } from './input'
 
 const cookieName = 'hba_session'
 const sessionMaxAgeSeconds = 60 * 60 * 24
@@ -16,8 +17,8 @@ type StoredUser = {
 const encodeBase64Url = (bytes: Uint8Array) =>
   btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
 
-const timingSafeEqual = (left: string, right: string) => {
-  if (left.length !== right.length) return false
+export const timingSafeEqual = (left: unknown, right: unknown) => {
+  if (typeof left !== 'string' || typeof right !== 'string' || left.length !== right.length) return false
   let result = 0
   for (let index = 0; index < left.length; index += 1) {
     result |= left.charCodeAt(index) ^ right.charCodeAt(index)
@@ -101,6 +102,7 @@ export function isBuiltInLogin(env: WorkerEnv, username: string): boolean {
 }
 
 export async function verifyLogin(env: WorkerEnv, username: string, password: string): Promise<AuthUser | null> {
+  if (!validCredentials(username, password)) return null
   if (isBuiltInLogin(env, username)) {
     if (!env.ADMIN_PASSWORD) return null
     const [actual, expected] = await Promise.all([digest(password), digest(env.ADMIN_PASSWORD)])
@@ -108,7 +110,7 @@ export async function verifyLogin(env: WorkerEnv, username: string, password: st
   }
 
   const stored = await env.BLOG_ADMIN_KV?.get<StoredUser>(userKey(username), 'json')
-  if (!stored) return null
+  if (!stored || typeof stored.salt !== 'string' || typeof stored.passwordHash !== 'string') return null
   return timingSafeEqual(await hashPassword(password, stored.salt), stored.passwordHash) ? publicUser(stored) : null
 }
 
@@ -122,9 +124,9 @@ export async function listUsers(env: WorkerEnv): Promise<AuthUser[]> {
 }
 
 export async function createUser(env: WorkerEnv, username: string, password: string): Promise<AuthUser> {
+  if (!validCredentials(username, password)) throw new InvalidRequestError()
   const normalized = username.trim()
-  if (!normalized || !password) throw new Error('Username and password are required')
-  if (normalized === env.ADMIN_USERNAME) throw new Error('Cannot overwrite built-in admin')
+  if (normalized === env.ADMIN_USERNAME) throw new InvalidRequestError()
 
   const salt = crypto.randomUUID()
   const stored: StoredUser = {
@@ -139,7 +141,7 @@ export async function createUser(env: WorkerEnv, username: string, password: str
 }
 
 export async function deleteUser(env: WorkerEnv, username: string): Promise<{ deleted: boolean }> {
-  if (username === env.ADMIN_USERNAME) throw new Error('Cannot delete built-in admin')
+  if (typeof username !== 'string' || !username.trim() || username.length > 256 || username === env.ADMIN_USERNAME) throw new InvalidRequestError()
   await env.BLOG_ADMIN_KV?.delete(userKey(username))
   return { deleted: true }
 }

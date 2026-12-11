@@ -16,6 +16,7 @@ import { acquireDraftPublishLock, acquireSourcePostPublishLock, deleteDraft, Dra
 import { completePublishOperation, getPublishOperation, OperationIdReuseError, registerPublishOperation } from '../services/d1/d1PublishOperations'
 import { createAssetFingerprint, createPublishBinding } from '../../shared/publishBinding'
 import { json } from '../utils/response'
+import { readJson, nonempty, optional, stringValue, booleanValue, arrayOf, oneOf } from '../utils/input'
 
 type RenamePostAssetRequest = {
   relativeId?: string
@@ -105,7 +106,7 @@ export async function handlePostAssets(env: WorkerEnv, request: Request): Promis
 
 export async function handleRenamePostAsset(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as RenamePostAssetRequest
+  const body = await readJson<RenamePostAssetRequest>(request, { relativeId: nonempty, repoPath: nonempty, filename: nonempty, markdown: optional(stringValue), expectedSha: optional(nonempty), expectedAssetSha: optional(nonempty) })
   if (!body.relativeId || !body.repoPath || !body.filename) {
     return json({ error: 'BAD_REQUEST', message: 'relativeId, repoPath and filename are required' }, { status: 400 })
   }
@@ -168,7 +169,7 @@ export async function handleRenamePostAsset(env: WorkerEnv, request: Request): P
 
 export async function handleDeletePostAsset(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as DeletePostAssetRequest
+  const body = await readJson<DeletePostAssetRequest>(request, { relativeId: nonempty, repoPath: nonempty, markdownPath: nonempty, markdown: optional(stringValue), expectedSha: optional(nonempty), expectedAssetSha: optional(nonempty) })
   if (!body.relativeId || !body.repoPath || !body.markdownPath) {
     return json({ error: 'BAD_REQUEST', message: 'relativeId, repoPath and markdownPath are required' }, { status: 400 })
   }
@@ -201,7 +202,7 @@ export async function handleDeletePostAsset(env: WorkerEnv, request: Request): P
 
 export async function handleRenamePost(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as RenamePostRequest
+  const body = await readJson<RenamePostRequest>(request, { relativeId: nonempty, newRelativeId: nonempty, markdown: optional(stringValue), expectedSha: optional(nonempty) })
   if (!body.relativeId || !body.newRelativeId) {
     return json({ error: 'BAD_REQUEST', message: 'relativeId and newRelativeId are required' }, { status: 400 })
   }
@@ -258,7 +259,7 @@ export async function handleRenamePost(env: WorkerEnv, request: Request): Promis
 
 export async function handleDeletePost(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as DeletePostRequest
+  const body = await readJson<DeletePostRequest>(request, { relativeId: nonempty, expectedSha: optional(nonempty) })
   if (!body.relativeId) return json({ error: 'BAD_REQUEST', message: 'relativeId is required' }, { status: 400 })
   const relativeId = assertSafeRelativeId(body.relativeId)
   const config = requireConfig(env)
@@ -292,7 +293,7 @@ export async function handleDeletePost(env: WorkerEnv, request: Request): Promis
 
 export async function handleBatchPosts(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as Partial<BatchPostsRequest>
+  const body = await readJson<Partial<BatchPostsRequest>>(request, { relativeIds: arrayOf(nonempty), action: oneOf('delete', 'published'), published: optional(booleanValue) })
   if (!Array.isArray(body.relativeIds) || body.relativeIds.length === 0 || body.relativeIds.some((id) => typeof id !== 'string')) {
     return json({ error: 'BAD_REQUEST', message: 'relativeIds must be a non-empty array' }, { status: 400 })
   }
@@ -369,7 +370,7 @@ export async function handleBatchPosts(env: WorkerEnv, request: Request): Promis
 
 export async function handlePublishPost(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as Partial<PublishPostRequest>
+  const body = await readJson<Partial<PublishPostRequest>>(request, { relativeId: nonempty, markdown: stringValue, expectedSha: optional(nonempty), assetFingerprint: optional(nonempty), operationBinding: optional(nonempty), operationId: optional(nonempty), message: optional(stringValue), branch: optional(nonempty) })
   if (!body.relativeId || typeof body.markdown !== 'string') {
     return json({ error: 'BAD_REQUEST', message: 'relativeId and markdown are required' }, { status: 400 })
   }
@@ -554,7 +555,7 @@ async function cleanupSourcePublish(env: WorkerEnv, relativeId: string, draft: A
 
 export async function handleTogglePostPublished(env: WorkerEnv, request: Request): Promise<Response> {
   if (request.method !== 'POST') return json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
-  const body = (await request.json()) as TogglePostPublishedBody
+  const body = await readJson<TogglePostPublishedBody>(request, { relativeId: nonempty, published: booleanValue })
   if (!body.relativeId || typeof body.published !== 'boolean') {
     return json({ error: 'BAD_REQUEST', message: 'relativeId and published are required' }, { status: 400 })
   }
