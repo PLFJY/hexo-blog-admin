@@ -10,7 +10,7 @@ const ADMIN_BACKGROUND_URL_KEY = 'adminBackgroundUrl'
 const ASSET_PUBLIC_URL_DEBUG_KEY = 'assetPublicUrlDebug'
 
 export async function handleSetupStatus(env: WorkerEnv, request: Request): Promise<Response> {
-  const setup = await getSetupStatus(env)
+  const setup = await getSetupStatus(env, false)
   return json(setup, setup.configured ? undefined : { headers: { 'set-cookie': clearSessionCookie(request) } })
 }
 

@@ -74,7 +74,12 @@ export async function getSessionUser(request: Request, env: WorkerEnv): Promise<
 
   if (!token || !env.ADMIN_PASSWORD) return null
   const [usernameRaw, expiresAtRaw, signature] = token.split('.')
-  const username = decodeURIComponent(usernameRaw ?? '')
+  let username: string
+  try {
+    username = decodeURIComponent(usernameRaw ?? '')
+  } catch {
+    return null
+  }
   const expiresAt = Number(expiresAtRaw)
   if (!username || !Number.isFinite(expiresAt) || expiresAt <= Math.floor(Date.now() / 1000) || !signature) return null
   if (!timingSafeEqual(signature, await sign(env, username, expiresAt))) return null
@@ -92,8 +97,10 @@ export async function isAuthenticated(request: Request, env: WorkerEnv) {
 }
 
 export async function verifyLogin(env: WorkerEnv, username: string, password: string): Promise<AuthUser | null> {
-  if (username === env.ADMIN_USERNAME && timingSafeEqual(password, env.ADMIN_PASSWORD ?? '')) {
-    return { username, role: 'admin', builtIn: true }
+  if (username === env.ADMIN_USERNAME) {
+    if (!env.ADMIN_PASSWORD) return null
+    const [actual, expected] = await Promise.all([digest(password), digest(env.ADMIN_PASSWORD)])
+    return timingSafeEqual(actual, expected) ? { username, role: 'admin', builtIn: true } : null
   }
 
   const stored = await env.BLOG_ADMIN_KV?.get<StoredUser>(userKey(username), 'json')

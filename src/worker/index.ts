@@ -29,7 +29,6 @@ import {
 import { json } from './utils/response'
 import { enforceRateLimit } from './utils/rateLimit'
 import { getSetupStatus } from './utils/setup'
-import { ensureD1Schema } from './services/d1/d1Schema'
 import { clearSessionCookie, isAuthenticated } from './utils/auth'
 import { DraftConflictError, DraftNotFoundError } from './services/d1/d1Drafts'
 import { GitHubFileConflictError } from './services/github/githubGitCommit'
@@ -40,8 +39,6 @@ const health: HealthResponse = {
   runtime: 'cloudflare-workers',
 }
 
-const setupBypassPaths = new Set(['/api/health', '/api/setup/status'])
-const authBypassPaths = new Set(['/api/health', '/api/setup/status', '/api/auth/status', '/api/auth/login'])
 
 function apiErrorResponse(error: unknown): Response {
   const message = error instanceof Error ? error.message : 'Unknown error'
@@ -68,7 +65,7 @@ function apiErrorResponse(error: unknown): Response {
   }
 
   console.error(error)
-  return json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
+  return json({ error: 'INTERNAL_ERROR' }, { status: 500 })
 }
 
 function isStaticAssetPath(pathname: string) {
@@ -98,23 +95,21 @@ async function handleApiRequest(request: Request, env: WorkerEnv, pathname: stri
   if (pathname === '/api/config/public') return handlePublicConfig(env)
   if (pathname === '/api/auth/status') return handleAuthStatus(request, env)
 
-  // Most APIs depend on GitHub/KV/D1/R2, so setup is checked before auth-gated routing.
-  const setup = await getSetupStatus(env)
-  if (!setup.configured && !setupBypassPaths.has(pathname)) {
-    return json({ error: 'SETUP_INCOMPLETE', missing: setup.missing }, { status: 503 })
-  }
-
-  // D1 can be bound after deploy from the Cloudflare dashboard; initialize lazily on requests.
-  if (env.BLOG_ADMIN_DB) await ensureD1Schema(env)
-
-  if (pathname === '/api/auth/login' && request.method === 'POST') return handleLogin(request, env)
+  const login = pathname === '/api/auth/login' && request.method === 'POST'
   if (pathname === '/api/auth/logout' && request.method === 'POST') return handleLogout(request)
-  if (!authBypassPaths.has(pathname) && !(await isAuthenticated(request, env))) {
+  if (!login && !(await isAuthenticated(request, env))) {
     return json({ error: 'UNAUTHORIZED' }, {
       status: 401,
       headers: { 'set-cookie': clearSessionCookie(request) },
     })
   }
+
+  // Do not initialize D1 for anonymous or login traffic.
+  const setup = await getSetupStatus(env, !login)
+  if (!setup.configured) {
+    return json({ error: 'SETUP_INCOMPLETE', missing: setup.missing }, { status: 503 })
+  }
+  if (login) return handleLogin(request, env)
 
   if (pathname === '/api/github/repo') return handleGitHubRepo(env)
   if (pathname === '/api/settings/ui' && request.method === 'GET') return handleAdminUiSettings(env)
