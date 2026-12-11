@@ -1,5 +1,6 @@
 import type { WorkerEnv } from '../env'
 import { requireConfig } from './config'
+import { InvalidRequestError } from './input'
 
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif'])
 
@@ -23,32 +24,35 @@ export function normalizeRelativeId(relativeId: string) {
 }
 
 export function assertSafeRelativeId(relativeId: string) {
+  if (typeof relativeId !== 'string') throw new InvalidRequestError()
   const normalized = normalizeRelativeId(relativeId)
-  if (!normalized) throw new Error('relativeId is required')
-  if (relativeId.startsWith('/') || normalized.includes('..')) throw new Error('Invalid relativeId')
+  if (!normalized) throw new InvalidRequestError()
+  if (relativeId.startsWith('/') || normalized.includes('..')) throw new InvalidRequestError()
   if (normalized.split('/').some((part) => !part || part === '.' || part === '..' || part === '.git')) {
-    throw new Error('Invalid relativeId')
+    throw new InvalidRequestError()
   }
   return normalized
 }
 
 export function assertSafeImageFilename(filename: string) {
+  if (typeof filename !== 'string') throw new InvalidRequestError()
   const normalized = filename.trim()
   if (!normalized || normalized.includes('/') || normalized.includes('\\') || normalized.includes('..')) {
-    throw new Error('Invalid filename')
+    throw new InvalidRequestError()
   }
   const dotIndex = normalized.lastIndexOf('.')
   const ext = dotIndex >= 0 ? normalized.slice(dotIndex).toLowerCase() : ''
-  if (!imageExtensions.has(ext)) throw new Error('Unsupported image extension')
+  if (!imageExtensions.has(ext)) throw new InvalidRequestError()
   return normalized.replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, '-')
 }
 
 export function assertSafeRepoPath(env: WorkerEnv, repoPath: string) {
+  if (typeof repoPath !== 'string') throw new InvalidRequestError()
   const postsDir = requireConfig(env).POSTS_DIR.replace(/^\/+|\/+$/g, '')
   const assetDir = (env.POST_ASSET_DIR ?? '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/')
   const normalized = repoPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/')
   const allowed = assetDir && normalized.startsWith(`${assetDir}/`) ? assetDir : postsDir
-  if (!normalized.startsWith(`${allowed}/`)) throw new Error('repoPath must be under POSTS_DIR')
-  if (normalized.includes('..') || normalized.split('/').includes('.git')) throw new Error('Invalid repoPath')
+  if (!normalized.startsWith(`${allowed}/`)) throw new InvalidRequestError()
+  if (normalized.includes('..') || normalized.split('/').includes('.git')) throw new InvalidRequestError()
   return normalized
 }

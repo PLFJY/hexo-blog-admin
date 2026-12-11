@@ -3,6 +3,7 @@ import type { AdminUiSettingsResponse, UpdateAdminUiSettingsRequest } from '../.
 import { getConfigValue, setConfigValue } from '../services/kv/kvConfig'
 import { publicConfig } from '../utils/config'
 import { json } from '../utils/response'
+import { readJson, optional, stringValue, booleanValue, InvalidRequestError } from '../utils/input'
 import { getSetupStatus } from '../utils/setup'
 import { clearSessionCookie, getSessionUser } from '../utils/auth'
 
@@ -10,7 +11,7 @@ const ADMIN_BACKGROUND_URL_KEY = 'adminBackgroundUrl'
 const ASSET_PUBLIC_URL_DEBUG_KEY = 'assetPublicUrlDebug'
 
 export async function handleSetupStatus(env: WorkerEnv, request: Request): Promise<Response> {
-  const setup = await getSetupStatus(env)
+  const setup = await getSetupStatus(env, false)
   const authenticated = await getSessionUser(request, env)
   const config = authenticated ? setup.config : Object.fromEntries(
     Object.entries(setup.config).map(([key, value]) => [key, value ? '(configured)' : '']),
@@ -51,17 +52,13 @@ export async function handleAdminUiSettings(env: WorkerEnv): Promise<Response> {
 }
 
 export async function handleUpdateAdminUiSettings(env: WorkerEnv, request: Request): Promise<Response> {
-  const payload = (await request.json()) as Partial<UpdateAdminUiSettingsRequest>
+  const payload = await readJson<Partial<UpdateAdminUiSettingsRequest>>(request, { backgroundUrl: optional(stringValue), assetPublicUrlDebug: optional(booleanValue) })
   let backgroundUrl: string
-  try {
-    backgroundUrl = payload.backgroundUrl === undefined
-      ? (await getConfigValue(env, ADMIN_BACKGROUND_URL_KEY)) ?? ''
-      : normalizeBackgroundUrl(payload.backgroundUrl)
-  } catch (error) {
-    return json(
-      { error: 'INVALID_BACKGROUND_URL', message: error instanceof Error ? error.message : 'Invalid backgroundUrl' },
-      { status: 400 },
-    )
+  if (payload.backgroundUrl === undefined) {
+    backgroundUrl = (await getConfigValue(env, ADMIN_BACKGROUND_URL_KEY)) ?? ''
+  } else {
+    try { backgroundUrl = normalizeBackgroundUrl(payload.backgroundUrl) }
+    catch { throw new InvalidRequestError() }
   }
   const assetPublicUrlDebug = typeof payload.assetPublicUrlDebug === 'boolean'
     ? payload.assetPublicUrlDebug

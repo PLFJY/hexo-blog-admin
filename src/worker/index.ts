@@ -27,13 +27,15 @@ import {
   handleTogglePostPublished,
 } from './routes/postRoutes'
 import { json } from './utils/response'
-import { turnstileConfig } from './utils/turnstile'
+import { InvalidRequestError, invalidRequest, decodeInput } from './utils/input'
+import { logInternalError } from './utils/logging'
 import { enforceRateLimit } from './utils/rateLimit'
 import { getSetupStatus } from './utils/setup'
-import { ensureD1Schema } from './services/d1/d1Schema'
-import { clearSessionCookie, getSessionUser, isAuthenticated } from './utils/auth'
+import { clearSessionCookie, getSessionUser } from './utils/auth'
+import { turnstileConfig } from './utils/turnstile'
 import { DraftConflictError, DraftNotFoundError } from './services/d1/d1Drafts'
 import { GitHubFileConflictError } from './services/github/githubGitCommit'
+export { LoginGuard } from './utils/loginGuard'
 
 const health: HealthResponse = {
   ok: true,
@@ -41,10 +43,9 @@ const health: HealthResponse = {
   runtime: 'cloudflare-workers',
 }
 
-const setupBypassPaths = new Set(['/api/health', '/api/setup/status'])
-const authBypassPaths = new Set(['/api/health', '/api/setup/status', '/api/auth/status', '/api/auth/login'])
 
-function apiErrorResponse(error: unknown): Response {
+function apiErrorResponse(error: unknown, env: WorkerEnv, request: Request): Response {
+  if (error instanceof InvalidRequestError) return invalidRequest()
   const message = error instanceof Error ? error.message : 'Unknown error'
   if (error instanceof GitHubFileConflictError) {
     return json({ error: 'CONFLICT', code: 'GITHUB_FILE_CHANGED', message: error.message }, { status: 409 })
@@ -59,17 +60,18 @@ function apiErrorResponse(error: unknown): Response {
     lowerMessage.includes('no such table: draft_assets')
 
   if (isMissingD1Schema) {
+    logInternalError(error, env, request.method === 'POST' && new URL(request.url).pathname === '/api/auth/login' ? 'login' : 'api')
     return json(
       {
         error: 'D1_MIGRATIONS_REQUIRED',
-        message: 'D1 tables are missing. Open `/api/setup/status` or refresh the setup page so the Worker can initialize BLOG_ADMIN_DB automatically.',
+        message: 'Setup is incomplete. Reopen the setup page and try again.',
       },
       { status: 503 },
     )
   }
 
-  console.error(error)
-  return json({ error: 'INTERNAL_ERROR', message: 'Internal server error' }, { status: 500 })
+  logInternalError(error, env, request.method === 'POST' && new URL(request.url).pathname === '/api/auth/login' ? 'login' : 'api')
+  return json({ error: 'INTERNAL_ERROR' }, { status: 500, headers: { 'Cache-Control': 'no-store' } })
 }
 
 function isStaticAssetPath(pathname: string) {
@@ -97,40 +99,37 @@ async function handleApiRequest(request: Request, env: WorkerEnv, pathname: stri
   if (pathname === '/api/health') return json(health)
   if (pathname === '/api/auth/challenge' && request.method === 'GET') return turnstileConfig(env)
   if (pathname === '/api/setup/status') return handleSetupStatus(env, request)
-  if (pathname === '/api/config/public') {
-    if (!(await isAuthenticated(request, env))) return json({ error: 'UNAUTHORIZED' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })
-    return handlePublicConfig(env)
-  }
   if (pathname === '/api/auth/status') return handleAuthStatus(request, env)
 
-  // Most APIs depend on GitHub/KV/D1/R2, so setup is checked before auth-gated routing.
-  const setup = await getSetupStatus(env)
-  if (!setup.configured && !setupBypassPaths.has(pathname)) {
-    return json({ error: 'SETUP_INCOMPLETE', missing: setup.missing }, { status: 503 })
-  }
-
-  // D1 can be bound after deploy from the Cloudflare dashboard; initialize lazily on requests.
-  if (env.BLOG_ADMIN_DB) await ensureD1Schema(env)
-
-  if (pathname === '/api/auth/login' && request.method === 'POST') return handleLogin(request, env)
+  const login = pathname === '/api/auth/login' && request.method === 'POST'
   if (pathname === '/api/auth/logout' && request.method === 'POST') return handleLogout(request)
-  if (!authBypassPaths.has(pathname) && !(await isAuthenticated(request, env))) {
+  const user = login ? null : await getSessionUser(request, env)
+  if (!login && !user) {
     return json({ error: 'UNAUTHORIZED' }, {
       status: 401,
       headers: { 'set-cookie': clearSessionCookie(request) },
     })
   }
 
+  if (pathname === '/api/config/public') return handlePublicConfig(env)
+  if ((pathname === '/api/users' || pathname.startsWith('/api/users/')) && user?.role !== 'admin') {
+    return json({ error: 'FORBIDDEN' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
+  }
+
+  // Do not initialize D1 for anonymous or login traffic.
+  const setup = await getSetupStatus(env, !login)
+  if (!setup.configured) {
+    return json({ error: 'SETUP_INCOMPLETE', missing: setup.missing }, { status: 503 })
+  }
+  if (login) return handleLogin(request, env)
+
   if (pathname === '/api/github/repo') return handleGitHubRepo(env)
   if (pathname === '/api/settings/ui' && request.method === 'GET') return handleAdminUiSettings(env)
   if (pathname === '/api/settings/ui' && request.method === 'PUT') return handleUpdateAdminUiSettings(env, request)
-  if ((pathname === '/api/users' || pathname.startsWith('/api/users/')) && (await getSessionUser(request, env))?.role !== 'admin') {
-    return json({ error: 'FORBIDDEN' }, { status: 403 })
-  }
   if (pathname === '/api/users' && request.method === 'GET') return handleListUsers(env)
   if (pathname === '/api/users' && request.method === 'POST') return handleCreateUser(env, request)
   if (pathname.startsWith('/api/users/') && request.method === 'DELETE') {
-    return handleDeleteUser(env, decodeURIComponent(pathname.slice('/api/users/'.length)))
+    return handleDeleteUser(env, decodeInput(pathname.slice('/api/users/'.length)))
   }
   if (pathname === '/api/index') return handleAdminIndex(env)
   if (pathname === '/api/customize/manifest') return handleCustomizeManifest(env)
@@ -154,7 +153,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv, pathname: stri
   if (pathname === '/api/drafts/batch') return handleBatchDrafts(env, request)
   if (pathname === '/api/drafts/publish' && request.method === 'POST') return handlePublishDraft(env, request)
   if (pathname.startsWith('/api/drafts/')) {
-    const id = decodeURIComponent(pathname.slice('/api/drafts/'.length))
+    const id = decodeInput(pathname.slice('/api/drafts/'.length))
     return handleDraftById(env, request, id)
   }
   if (pathname === '/api/assets') return handleAssets(env, request)
@@ -175,7 +174,7 @@ export default {
         if (limited) return limited
         return await handleApiRequest(request, env, pathname)
       } catch (error) {
-        return apiErrorResponse(error)
+        return apiErrorResponse(error, env, request)
       }
     }
 

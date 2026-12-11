@@ -25,7 +25,7 @@ export async function verifyTurnstile(request: Request, env: TurnstileEnv, token
     })
     if (!response.ok) return fail(503, 'CHALLENGE_UNAVAILABLE')
     const result = await response.json() as { success?: boolean; hostname?: string; action?: string }
-    if (!result.success || result.hostname !== new URL(request.url).hostname || result.action !== 'login') {
+    if (result.success !== true || result.hostname !== new URL(request.url).hostname || result.action !== 'login') {
       return fail(400, 'CHALLENGE_INVALID')
     }
     return null

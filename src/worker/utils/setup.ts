@@ -1,9 +1,10 @@
 import type { SetupStatus } from '../../shared/apiTypes'
 import { ensureD1Schema } from '../services/d1/d1Schema'
 import type { WorkerEnv } from '../env'
+import { logInternalError } from './logging'
 import { hasValue, publicConfig } from './config'
 
-export async function getSetupStatus(env: WorkerEnv): Promise<SetupStatus> {
+export async function getSetupStatus(env: WorkerEnv, initializeSchema = true): Promise<SetupStatus> {
   const missing: string[] = []
 
   if (!hasValue(env.GITHUB_OWNER)) missing.push('GITHUB_OWNER')
@@ -20,11 +21,11 @@ export async function getSetupStatus(env: WorkerEnv): Promise<SetupStatus> {
   // R2 is optional: draft image staging falls back to the KV namespace below.
   if (!env.BLOG_ASSET_CACHE && !env.BLOG_ADMIN_KV) missing.push('BLOG_ASSET_CACHE')
 
-  if (env.BLOG_ADMIN_DB) {
+  if (initializeSchema && env.BLOG_ADMIN_DB) {
     try {
       await ensureD1Schema(env)
     } catch (error) {
-      console.error(error)
+      logInternalError(error, env, 'setup-schema')
       missing.push('BLOG_ADMIN_DB_SCHEMA')
     }
   }

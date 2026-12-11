@@ -1,3 +1,5 @@
+import type { LoginGuard } from './utils/loginGuard'
+
 export type WorkerEnv = {
   GITHUB_OWNER?: string
   GITHUB_REPO?: string
@@ -19,5 +21,7 @@ export type WorkerEnv = {
   BLOG_ASSET_CACHE?: R2Bucket
   API_RATE_LIMITER: RateLimit
   LOGIN_RATE_LIMITER: RateLimit
+  LOGIN_ADMISSION_LIMITER: RateLimit
+  LOGIN_GUARD: DurableObjectNamespace<LoginGuard>
   ASSETS?: Fetcher
 }

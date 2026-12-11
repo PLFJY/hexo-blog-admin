@@ -46,7 +46,7 @@ export async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     if (response.status === 401) clearPageCache()
-    if (response.status === 401 && !path.includes('/auth/status')) {
+    if (response.status === 401 && !path.includes('/auth/status') && !path.includes('/auth/login')) {
       const recovery = flushEditorSnapshots()
       window.dispatchEvent(new CustomEvent('hba:auth-expired', { detail: recovery }))
     }
