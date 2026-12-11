@@ -8,8 +8,17 @@ export async function handleAuthStatus(request: Request, env: WorkerEnv): Promis
 }
 
 export async function handleLogin(request: Request, env: WorkerEnv): Promise<Response> {
-  const body = (await request.json()) as { username?: string; password?: string }
-  const user = await verifyLogin(env, body.username ?? '', body.password ?? '')
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch {
+    return json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !('username' in body) || !('password' in body) ||
+    typeof body.username !== 'string' || typeof body.password !== 'string' || body.username.length > 256 || body.password.length > 4096) {
+    return json({ error: 'INVALID_REQUEST' }, { status: 400 })
+  }
+  const user = await verifyLogin(env, body.username, body.password)
   if (!user) {
     return json({ error: 'INVALID_CREDENTIALS' }, { status: 401 })
   }

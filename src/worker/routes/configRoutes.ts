@@ -4,14 +4,20 @@ import { getConfigValue, setConfigValue } from '../services/kv/kvConfig'
 import { publicConfig } from '../utils/config'
 import { json } from '../utils/response'
 import { getSetupStatus } from '../utils/setup'
-import { clearSessionCookie } from '../utils/auth'
+import { clearSessionCookie, getSessionUser } from '../utils/auth'
 
 const ADMIN_BACKGROUND_URL_KEY = 'adminBackgroundUrl'
 const ASSET_PUBLIC_URL_DEBUG_KEY = 'assetPublicUrlDebug'
 
 export async function handleSetupStatus(env: WorkerEnv, request: Request): Promise<Response> {
   const setup = await getSetupStatus(env)
-  return json(setup, setup.configured ? undefined : { headers: { 'set-cookie': clearSessionCookie(request) } })
+  const authenticated = await getSessionUser(request, env)
+  const config = authenticated ? setup.config : Object.fromEntries(
+    Object.entries(setup.config).map(([key, value]) => [key, value ? '(configured)' : '']),
+  )
+  return json({ ...setup, config }, {
+    headers: { 'Cache-Control': 'no-store', ...(setup.configured ? {} : { 'set-cookie': clearSessionCookie(request) }) },
+  })
 }
 
 export function handlePublicConfig(env: WorkerEnv): Response {

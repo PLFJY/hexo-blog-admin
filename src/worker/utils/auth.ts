@@ -92,8 +92,9 @@ export async function isAuthenticated(request: Request, env: WorkerEnv) {
 }
 
 export async function verifyLogin(env: WorkerEnv, username: string, password: string): Promise<AuthUser | null> {
-  if (username === env.ADMIN_USERNAME && timingSafeEqual(password, env.ADMIN_PASSWORD ?? '')) {
-    return { username, role: 'admin', builtIn: true }
+  if (typeof username !== 'string' || typeof password !== 'string') return null
+  if (username === env.ADMIN_USERNAME) {
+    return env.ADMIN_PASSWORD && timingSafeEqual(password, env.ADMIN_PASSWORD) ? { username, role: 'admin', builtIn: true } : null
   }
 
   const stored = await env.BLOG_ADMIN_KV?.get<StoredUser>(userKey(username), 'json')

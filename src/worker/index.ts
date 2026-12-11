@@ -30,7 +30,7 @@ import { json } from './utils/response'
 import { enforceRateLimit } from './utils/rateLimit'
 import { getSetupStatus } from './utils/setup'
 import { ensureD1Schema } from './services/d1/d1Schema'
-import { clearSessionCookie, isAuthenticated } from './utils/auth'
+import { clearSessionCookie, getSessionUser, isAuthenticated } from './utils/auth'
 import { DraftConflictError, DraftNotFoundError } from './services/d1/d1Drafts'
 import { GitHubFileConflictError } from './services/github/githubGitCommit'
 
@@ -68,7 +68,7 @@ function apiErrorResponse(error: unknown): Response {
   }
 
   console.error(error)
-  return json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
+  return json({ error: 'INTERNAL_ERROR', message: 'Internal server error' }, { status: 500 })
 }
 
 function isStaticAssetPath(pathname: string) {
@@ -95,7 +95,10 @@ function rewriteToIndexRequest(request: Request): Request {
 async function handleApiRequest(request: Request, env: WorkerEnv, pathname: string): Promise<Response> {
   if (pathname === '/api/health') return json(health)
   if (pathname === '/api/setup/status') return handleSetupStatus(env, request)
-  if (pathname === '/api/config/public') return handlePublicConfig(env)
+  if (pathname === '/api/config/public') {
+    if (!(await isAuthenticated(request, env))) return json({ error: 'UNAUTHORIZED' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })
+    return handlePublicConfig(env)
+  }
   if (pathname === '/api/auth/status') return handleAuthStatus(request, env)
 
   // Most APIs depend on GitHub/KV/D1/R2, so setup is checked before auth-gated routing.
@@ -119,6 +122,9 @@ async function handleApiRequest(request: Request, env: WorkerEnv, pathname: stri
   if (pathname === '/api/github/repo') return handleGitHubRepo(env)
   if (pathname === '/api/settings/ui' && request.method === 'GET') return handleAdminUiSettings(env)
   if (pathname === '/api/settings/ui' && request.method === 'PUT') return handleUpdateAdminUiSettings(env, request)
+  if ((pathname === '/api/users' || pathname.startsWith('/api/users/')) && (await getSessionUser(request, env))?.role !== 'admin') {
+    return json({ error: 'FORBIDDEN' }, { status: 403 })
+  }
   if (pathname === '/api/users' && request.method === 'GET') return handleListUsers(env)
   if (pathname === '/api/users' && request.method === 'POST') return handleCreateUser(env, request)
   if (pathname.startsWith('/api/users/') && request.method === 'DELETE') {
