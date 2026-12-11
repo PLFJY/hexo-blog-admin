@@ -96,8 +96,12 @@ export async function isAuthenticated(request: Request, env: WorkerEnv) {
   return Boolean(await getSessionUser(request, env))
 }
 
+export function isBuiltInLogin(env: WorkerEnv, username: string): boolean {
+  return username === env.ADMIN_USERNAME
+}
+
 export async function verifyLogin(env: WorkerEnv, username: string, password: string): Promise<AuthUser | null> {
-  if (username === env.ADMIN_USERNAME) {
+  if (isBuiltInLogin(env, username)) {
     if (!env.ADMIN_PASSWORD) return null
     const [actual, expected] = await Promise.all([digest(password), digest(env.ADMIN_PASSWORD)])
     return timingSafeEqual(actual, expected) ? { username, role: 'admin', builtIn: true } : null

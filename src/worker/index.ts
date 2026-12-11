@@ -32,6 +32,7 @@ import { getSetupStatus } from './utils/setup'
 import { clearSessionCookie, isAuthenticated } from './utils/auth'
 import { DraftConflictError, DraftNotFoundError } from './services/d1/d1Drafts'
 import { GitHubFileConflictError } from './services/github/githubGitCommit'
+export { LoginGuard } from './utils/loginGuard'
 
 const health: HealthResponse = {
   ok: true,

@@ -16,8 +16,17 @@
 			"name": "LOGIN_RATE_LIMITER",
 			"namespace_id": "1863200142",
 			"simple": { "limit": 10, "period": 60 }
+		},
+		{
+			"name": "LOGIN_ADMISSION_LIMITER",
+			"namespace_id": "1863200152",
+			"simple": { "limit": 60, "period": 60 }
 		}
 	],
+	"durable_objects": {
+		"bindings": [{ "name": "LOGIN_GUARD", "class_name": "LoginGuard" }]
+	},
+	"migrations": [{ "tag": "login-guard-v1", "new_sqlite_classes": ["LoginGuard"] }],
 	// Route example:
 	// "routes": [
 	//   { "pattern": "admin.blog.plfjy.top/*", "zone_name": "plfjy.top" }

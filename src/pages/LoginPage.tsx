@@ -10,7 +10,7 @@ import { ErrorState } from '../components/ErrorState'
 import { LoadingState } from '../components/LoadingState'
 import { PendingIcon } from '../components/PendingIcon'
 import { PressRevealPasswordInput } from '../components/PressRevealPasswordInput'
-import { getJson, sendJson } from '../lib/apiClient'
+import { ApiError, getJson, sendJson } from '../lib/apiClient'
 import { safeRemoveLocalStorage } from '../lib/storage'
 import type { SetupStatus } from '../shared/apiTypes'
 import { SetupRequiredPage } from './SetupRequiredPage'
@@ -101,6 +101,20 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
+  const [retryUntil, setRetryUntil] = useState(0)
+  const [waitSeconds, setWaitSeconds] = useState(0)
+
+  useEffect(() => {
+    if (!retryUntil) return
+    const update = () => {
+      const remaining = Math.max(0, Math.ceil((retryUntil - Date.now()) / 1000))
+      setWaitSeconds(remaining)
+      if (!remaining) setRetryUntil(0)
+    }
+    update()
+    const timer = window.setInterval(update, 250)
+    return () => window.clearInterval(timer)
+  }, [retryUntil])
 
   const refreshSetup = async (options?: { commit?: boolean }) => {
     const setup = await getJson<SetupStatus>('/setup/status')
@@ -118,7 +132,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   }, [])
 
   const login = async () => {
-    if (loggingIn) return
+    if (loggingIn || Date.now() < retryUntil) return
 
     setError('')
     setLoggingIn(true)
@@ -127,8 +141,14 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
       await sendJson<{ authenticated: boolean }>('/auth/login', 'POST', { username, password })
       onLoggedIn?.()
       navigate('/')
-    } catch {
-      setError(t('auth.invalidPassword'))
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 429) {
+        const seconds = Math.max(1, Math.ceil((reason.retryAfterMs ?? 60_000) / 1000))
+        setRetryUntil(Date.now() + seconds * 1000)
+        setWaitSeconds(seconds)
+      } else {
+        setError(reason instanceof ApiError && reason.status === 401 ? t('auth.invalidPassword') : getUserFacingErrorMessage(reason))
+      }
       setLoggingIn(false)
     }
   }
@@ -168,7 +188,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
                   autoFocus
                 />
               </Field>
-              <Field label={t('auth.password')} validationState={error ? 'error' : undefined} validationMessage={error}>
+              <Field label={t('auth.password')} validationState={waitSeconds > 0 ? 'warning' : error ? 'error' : undefined} validationMessage={waitSeconds > 0 ? t('auth.rateLimited', { seconds: waitSeconds }) : error}>
                 <PressRevealPasswordInput
                   value={password}
                   onChange={(_, data) => setPassword(data.value)}
@@ -183,7 +203,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
               <Button
                 appearance="primary"
                 aria-busy={loggingIn}
-                disabled={loggingIn}
+                disabled={loggingIn || waitSeconds > 0}
                 icon={<PendingIcon pending={loggingIn}><LockClosedRegular /></PendingIcon>}
                 type="submit"
               >
