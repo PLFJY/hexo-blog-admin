@@ -22,6 +22,7 @@ import { getAdminIndex } from '../services/indexer/adminIndex'
 import { requireConfig } from '../utils/config'
 import { json } from '../utils/response'
 import { readJson, nonempty, stringValue, optional, nullable, mapOf, isObject, assertInput } from '../utils/input'
+import { validPanelData } from '../utils/customizeInput'
 
 type OptionalGitHubFile = {
   content: string
@@ -195,7 +196,7 @@ export async function handleSaveCustomizePanel(env: WorkerEnv, request: Request)
   if (!body.expectedFileShas || typeof body.expectedFileShas !== 'object' || Array.isArray(body.expectedFileShas)) {
     return json({ error: 'CLIENT_UPDATE_REQUIRED', code: 'CLIENT_UPDATE_REQUIRED', message: 'Reload this settings panel before saving so configuration file versions can be checked.' }, { status: 409 })
   }
-  assertInput(isObject(body.data))
+  assertInput(validPanelData(body.id, body.data))
   const runtime = await getRuntime(env)
   const panel = runtime.descriptors.panels.find((item) => item.id === body.id)
   if (!panel) return json({ error: 'NOT_FOUND', message: 'Customize panel not found' }, { status: 404 })

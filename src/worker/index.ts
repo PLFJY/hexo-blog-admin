@@ -43,7 +43,7 @@ const health: HealthResponse = {
 }
 
 
-function apiErrorResponse(error: unknown, env: WorkerEnv): Response {
+function apiErrorResponse(error: unknown, env: WorkerEnv, request: Request): Response {
   if (error instanceof InvalidRequestError) return invalidRequest()
   const message = error instanceof Error ? error.message : 'Unknown error'
   if (error instanceof GitHubFileConflictError) {
@@ -59,17 +59,17 @@ function apiErrorResponse(error: unknown, env: WorkerEnv): Response {
     lowerMessage.includes('no such table: draft_assets')
 
   if (isMissingD1Schema) {
-    logInternalError(error, env, 'api')
+    logInternalError(error, env, request.method === 'POST' && new URL(request.url).pathname === '/api/auth/login' ? 'login' : 'api')
     return json(
       {
         error: 'D1_MIGRATIONS_REQUIRED',
-        message: 'D1 tables are missing. Open `/api/setup/status` or refresh the setup page so the Worker can initialize BLOG_ADMIN_DB automatically.',
+        message: 'Setup is incomplete. Reopen the setup page and try again.',
       },
       { status: 503 },
     )
   }
 
-  logInternalError(error, env, 'api')
+  logInternalError(error, env, request.method === 'POST' && new URL(request.url).pathname === '/api/auth/login' ? 'login' : 'api')
   return json({ error: 'INTERNAL_ERROR' }, { status: 500, headers: { 'Cache-Control': 'no-store' } })
 }
 
@@ -167,7 +167,7 @@ export default {
         if (limited) return limited
         return await handleApiRequest(request, env, pathname)
       } catch (error) {
-        return apiErrorResponse(error, env)
+        return apiErrorResponse(error, env, request)
       }
     }
 

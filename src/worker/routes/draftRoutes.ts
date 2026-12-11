@@ -96,7 +96,7 @@ export async function handleBatchDrafts(env: WorkerEnv, request: Request): Promi
 
 export async function handleCreateDraft(env: WorkerEnv, request: Request): Promise<Response> {
   const body = await readJson<SaveDraftRequest>(request, saveDraftFields)
-    assertInput(!body.sourceRelativeId || isValidRelativeId(body.sourceRelativeId))
+  assertInput(!body.sourceRelativeId || isValidRelativeId(body.sourceRelativeId))
   if (!isValidRelativeId(body.relativeId)) {
     return json({ error: 'BAD_REQUEST', message: 'relativeId is required' }, { status: 400 })
   }

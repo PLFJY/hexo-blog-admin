@@ -58,7 +58,7 @@ describe('runtime credential validation', () => {
   it.each([null, [], 123, 'abc', {}, { username: 'admin', password: { length: 20 } },
     { username: [], password: 'pass' }, { username: 'admin', password: null },
     { username: ' '.repeat(4), password: 'pass' }, { username: 'a'.repeat(257), password: 'pass' },
-    { username: 'admin', password: 'x'.repeat(4097) }])('rejects malformed credentials before accessing storage', async payload => {
+    { username: 'admin', password: 'x'.repeat(4097) }].map(payload => [payload] as const))('rejects malformed credentials before accessing storage', async payload => {
     const f = fixture()
     const makeRequest = () => new Request('https://example.com/api/auth/login', { method: 'POST', body: JSON.stringify(payload) })
     const response = await handleLogin(makeRequest(), f.env)
