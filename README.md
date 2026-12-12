@@ -221,6 +221,15 @@ API 路径：
 
 如果以前配置过博客子路径 route，例如 `blog.plfjy.top/admin` 或 `blog.plfjy.top/admin/*`，可以从 Cloudflare Worker routes 中删除。后台不再支持挂载到博客子路径。
 
+生产环境安全配置：
+
+- Wrangler 固定关闭 `workers_dev` 和 `preview_urls`；在 Dashboard 的 Worker → Settings → Domains & Routes 中确认两者已禁用，仅保留正式 Custom Domain。
+- 在 Worker Variables and Secrets 中添加普通文本变量 `ADMIN_ALLOWED_HOST=admin.blog.plfjy.top`（其他部署填写自己的后台 hostname，不带协议、端口或路径）。生产环境不要配置 `LOCAL_DEV`。未配置 Host 时，Worker 仍拒绝 `workers.dev` 和非本地 HTTP，但不会额外限制 HTTPS 自定义域名。
+- 在正式域名所在 Zone 确认 SSL/TLS Edge Certificates 中 Always Use HTTPS 已开启（或采用仅针对后台 hostname 的 HTTPS 重定向规则），证书有效。Worker 也会在访问任何 API 或认证逻辑前拒绝明文 HTTP API 请求，普通 HTTP 页面导航重定向至 HTTPS。
+- HTTPS API/Worker 响应设置 `Strict-Transport-Security: max-age=31536000`；静态资源由 `public/_headers` 设置同一值。其他部署更换域名时同步修改 `_headers` 的 hostname；不启用 preload 或 includeSubDomains，以免影响其他服务。不要在 Zone 重复叠加 HSTS 头。
+- Session Cookie 继续使用 HttpOnly、SameSite=Lax、Path=/ 及 HTTPS 下的 Secure，保持 host-only，不配置 Domain。HTTP 本地开发仍可使用原有 Cookie 行为。
+- `pnpm dev`（含 `--host`）只在本地开发配置注入 `LOCAL_DEV`；`pnpm preview` 使用未设置生产 Host 的本地 loopback 地址。不要将生产环境变量或凭据复制到本地。
+
 ## 博客仓库侧配置 admin-index.json
 
 后台的公开索引摘要来自博客站点发布的 `admin-index.json`。它不再只是文章列表，而是博客构建后生成的后台快速索引入口。你的 Hexo 博客仓库需要在构建产物 `public/` 中生成这个文件，并且在部署博客前把它一起发布出去。

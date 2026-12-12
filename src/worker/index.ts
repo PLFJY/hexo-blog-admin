@@ -29,6 +29,7 @@ import {
 import { json } from './utils/response'
 import { InvalidRequestError, invalidRequest, decodeInput } from './utils/input'
 import { logInternalError } from './utils/logging'
+import { checkTransport, withTransportHeaders } from './utils/transport'
 import { enforceRateLimit } from './utils/rateLimit'
 import { getSetupStatus } from './utils/setup'
 import { clearSessionCookie, getSessionUser } from './utils/auth'
@@ -163,30 +164,36 @@ async function handleApiRequest(request: Request, env: WorkerEnv, pathname: stri
   return json({ error: 'NOT_FOUND' }, { status: 404 })
 }
 
+async function handleRequest(request: Request, env: WorkerEnv): Promise<Response> {
+  const url = new URL(request.url)
+  const pathname = url.pathname
+
+  if (pathname.startsWith('/api/')) {
+    try {
+      const limited = await enforceRateLimit(request, env, pathname)
+      if (limited) return limited
+      return await handleApiRequest(request, env, pathname)
+    } catch (error) {
+      return apiErrorResponse(error, env, request)
+    }
+  }
+
+  if (env.ASSETS) {
+    if (shouldServeSpa(pathname)) {
+      // Workers Assets must receive /index.html for deep React Router URLs such as /posts/edit.
+      return env.ASSETS.fetch(rewriteToIndexRequest(request))
+    }
+
+    return env.ASSETS.fetch(request)
+  }
+
+  return new Response('Not Found', { status: 404 })
+}
+
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
-    const url = new URL(request.url)
-    const pathname = url.pathname
-
-    if (pathname.startsWith('/api/')) {
-      try {
-        const limited = await enforceRateLimit(request, env, pathname)
-        if (limited) return limited
-        return await handleApiRequest(request, env, pathname)
-      } catch (error) {
-        return apiErrorResponse(error, env, request)
-      }
-    }
-
-    if (env.ASSETS) {
-      if (shouldServeSpa(pathname)) {
-        // Workers Assets must receive /index.html for deep React Router URLs such as /posts/edit.
-        return env.ASSETS.fetch(rewriteToIndexRequest(request))
-      }
-
-      return env.ASSETS.fetch(request)
-    }
-
-    return new Response('Not Found', { status: 404 })
+    const rejected = checkTransport(request, env)
+    if (rejected) return rejected
+    return withTransportHeaders(request, env, await handleRequest(request, env))
   },
 } satisfies ExportedHandler<WorkerEnv & { ASSETS?: Fetcher }>

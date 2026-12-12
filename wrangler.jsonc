@@ -4,6 +4,7 @@
 	"compatibility_date": "2026-04-30",
 	"main": "src/worker/index.ts",
 	"keep_vars": true,
+	// Public ingress is the custom domain configured in Cloudflare, never workers.dev.
 	"workers_dev": false,
 	"preview_urls": false,
 	"ratelimits": [
@@ -32,7 +33,8 @@
 	//   { "pattern": "admin.blog.plfjy.top/*", "zone_name": "plfjy.top" }
 	// ],
 	"assets": {
-		"not_found_handling": "single-page-application"
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/api/*"]
 	},
 	"kv_namespaces": [
 		{
