@@ -25,12 +25,12 @@ const normalizeResolvedResourceUrl = (resolved: ResolvedMarkdownResourceUrl | un
 
 const htmlImageTagPattern = /<img\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi
 const htmlImageSrcPattern = /(^|\s)(src)(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+const unescapeHtml = MarkdownIt().utils.unescapeAll
 
 function resolveHtmlImageTag(
   tag: string,
   resolveResourceUrl: ((src: string) => ResolvedMarkdownResourceUrl) | undefined,
   env: unknown,
-  unescapeHtml: (value: string) => string,
 ) {
   const srcMatch = htmlImageSrcPattern.exec(tag)
   if (!srcMatch) return tag
@@ -56,6 +56,16 @@ function resolveHtmlImageTag(
     trustedBlobUrls?.add(resolved.url)
   }
   return output
+}
+
+export function resolveHtmlImageTags(
+  html: string,
+  resolveResourceUrl: ((src: string) => ResolvedMarkdownResourceUrl) | undefined,
+  trustedBlobUrls?: Set<string>,
+) {
+  return html.replace(htmlImageTagPattern, (tag) =>
+    resolveHtmlImageTag(tag, resolveResourceUrl, { trustedBlobUrls }),
+  )
 }
 
 export function createMarkdownRenderer(
@@ -142,9 +152,7 @@ export function createMarkdownRenderer(
   md.core.ruler.push('resolve_html_images', (state) => {
     for (const token of state.tokens) {
       if (token.type !== 'html_block' && token.type !== 'html_inline') continue
-      token.content = token.content.replace(htmlImageTagPattern, (tag) =>
-        resolveHtmlImageTag(tag, resolveResourceUrl, state.env, md.utils.unescapeAll),
-      )
+      token.content = resolveHtmlImageTags(token.content, resolveResourceUrl, (state.env as { trustedBlobUrls?: Set<string> }).trustedBlobUrls)
     }
   })
 

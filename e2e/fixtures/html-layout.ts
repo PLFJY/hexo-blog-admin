@@ -6,7 +6,7 @@ import { draftly, ThemeEnum } from 'draftly/editor'
 import { HTMLPlugin } from 'draftly/plugins'
 import article from './natsumi-browser-html.md?raw'
 import { createDraftlyPlugins, createFluentEditorTheme, createMarkdownModeExtensions } from '../../src/editor/markdownModes'
-import { htmlBlockDecorationField } from '../../src/editor/plugins/htmlBlocks'
+import { InlineHTMLPlugin } from '../../src/editor/plugins/htmlBlocks'
 import { HexoMermaidPlugin } from '../../src/editor/plugins/hexoMermaid'
 import { SafeMathPlugin } from '../../src/editor/plugins/safeMath'
 
@@ -110,5 +110,5 @@ Object.defineProperty(window, '__htmlBlockRanges', {
   configurable: true,
   get: () => upstreamHTMLBaseline
     ? []
-    : view.state.field(htmlBlockDecorationField).blocks.map(({ from, to }) => ({ from, to })),
+    : view.state.field((plugins.find((plugin) => plugin.name === 'html') as InlineHTMLPlugin).htmlBlockDecorationField).blocks.map(({ from, to }) => ({ from, to })),
 })

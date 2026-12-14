@@ -21,7 +21,7 @@ import type { ResolvedMarkdownResourceUrl } from '../lib/markdownResource'
 import { sanitizeMarkdownHtml } from '../lib/markdownSanitizer'
 import { HexoNotelPlugin } from './plugins/hexoNotel'
 import { FrontMatterPlugin } from './plugins/frontMatter'
-import { htmlBlockDecorationField, InlineHTMLPlugin } from './plugins/htmlBlocks'
+import { InlineHTMLPlugin } from './plugins/htmlBlocks'
 import { containBlockWidget, observeWidgetSize } from './plugins/widgetMeasure'
 import { markdownParseRefreshExtension } from './plugins/markdownParseRefresh'
 import { refreshMarkdownBlockDecorations } from './plugins/markdownParseRefresh'
@@ -574,7 +574,7 @@ export function createDraftlyPlugins(
     new ResourceLinkPlugin(resolve, labels),
     new ListPlugin(),
     new StableTablePlugin(),
-    new InlineHTMLPlugin(),
+    new InlineHTMLPlugin(resolve),
     new ResourceImagePlugin(resolve, labels),
     new CodePlugin(),
     new QuotePlugin(),
@@ -618,7 +618,7 @@ export function createMarkdownModeExtensions(
     highlightActiveLine: false,
     lineWrapping: true,
     onPluginError: (plugin, error) => console.error(`Draftly ${plugin} plugin failed`, error),
-  }), markdownParseRefreshExtension(), htmlBlockDecorationField, liveCursorScrollExtension]
+  }), markdownParseRefreshExtension(), liveCursorScrollExtension]
 }
 
 /** Keep the live-rendered caret at the same screen position while editing. */
