@@ -1,4 +1,5 @@
 import { isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
+import { acceptCompletion, autocompletion } from '@codemirror/autocomplete'
 import { ensureSyntaxTree, foldGutter } from '@codemirror/language'
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction } from '@codemirror/state'
 import { EditorView, highlightActiveLineGutter, keymap, lineNumbers, type ViewUpdate } from '@codemirror/view'
@@ -77,6 +78,7 @@ import { findMarkdownImageReferences } from '../shared/markdownAssets'
 import { readFrontMatterProperties, setFrontMatterProperty, type FrontMatterProperties, type FrontMatterPropertyKey, type FrontMatterPropertyValue } from '../shared/frontMatter'
 import { mapStructuredEditAnchor } from '../lib/structuredEditAnchor'
 import { getFrontMatterRange } from '../editor/plugins/frontMatter'
+import { htmlTagCompletion } from '../editor/htmlCompletion'
 import { isSafeMarkdownLinkUrl } from '../lib/markdownSanitizer'
 import { MarkdownStructureDialog, type MarkdownStructureKind, type MarkdownStructureValues } from './MarkdownStructureDialog'
 
@@ -376,6 +378,7 @@ function hasMarkdownWrapper(view: EditorView, before: string, after = before) {
   return selected.startsWith(before) && selected.endsWith(after)
 }
 const editorKeymap = Prec.highest(keymap.of([
+  { key: 'Tab', run: acceptCompletion },
   { key: 'Mod-s', run: (view) => { const handlers = editorCommandHandlers.get(view); if (!handlers?.readOnly) handlers?.save?.(); return true } },
   { key: 'Mod-z', run: (view) => editorCommandHandlers.get(view)?.readOnly === true },
   { key: 'Mod-y', run: (view) => editorCommandHandlers.get(view)?.readOnly === true },
@@ -1103,6 +1106,7 @@ export function MarkdownEditor({
         bottom: Math.round(view.scrollDOM.clientHeight * 0.3),
       })),
       editorKeymap,
+      autocompletion({ override: [htmlTagCompletion] }),
       editorSession.viewportCompartment.of(editorViewportExtensions(editorSession.compact)),
       editorSession.modeCompartment.of(
         createMarkdownModeExtensions(editorSession.mode, editorSession.theme, editorSession.plugins),
