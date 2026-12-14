@@ -23,6 +23,41 @@ const normalizeResolvedResourceUrl = (resolved: ResolvedMarkdownResourceUrl | un
     : { ...resolved, url: resolved.url, publicAsset: Boolean(resolved.publicAsset), fallbackUrl: resolved.fallbackUrl }
 }
 
+const htmlImageTagPattern = /<img\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi
+const htmlImageSrcPattern = /(^|\s)(src)(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+
+function resolveHtmlImageTag(
+  tag: string,
+  resolveResourceUrl: ((src: string) => ResolvedMarkdownResourceUrl) | undefined,
+  env: unknown,
+  unescapeHtml: (value: string) => string,
+) {
+  const srcMatch = htmlImageSrcPattern.exec(tag)
+  if (!srcMatch) return tag
+
+  const rawSrc = srcMatch[4] ?? srcMatch[5] ?? srcMatch[6] ?? ''
+  const src = unescapeHtml(rawSrc)
+  const resource = resolveResourceUrl?.(src)
+  const resolved = normalizeResolvedResourceUrl(resource, src)
+  const srcAttribute = `${srcMatch[1]}${srcMatch[2]}${srcMatch[3]}"${escapeHtml(resolved.url)}"`
+  let output = `${tag.slice(0, srcMatch.index)}${srcAttribute}${tag.slice(srcMatch.index! + srcMatch[0].length)}`
+
+  if (resolved.fallbackUrl && resolved.fallbackUrl !== resolved.url && !/\sdata-public-url-fallback\b/i.test(output)) {
+    output = output.replace(/\s*\/?>$/, (ending) => ` data-public-url-fallback="${escapeHtml(resolved.fallbackUrl!)}"${ending}`)
+  }
+  if (!/\sdata-image-preview\b/i.test(output)) {
+    output = output.replace(/\s*\/?>$/, (ending) => ` data-image-preview="true"${ending}`)
+  }
+  if (!/\srole\s*=/i.test(output)) output = output.replace(/\s*\/?>$/, (ending) => ` role="button"${ending}`)
+  if (!/\stabindex\s*=/i.test(output)) output = output.replace(/\s*\/?>$/, (ending) => ` tabindex="0"${ending}`)
+
+  if (typeof resource === 'object' && resource.trustedLocalUrl && resolved.url.startsWith('blob:')) {
+    const trustedBlobUrls = (env as { trustedBlobUrls?: Set<string> } | undefined)?.trustedBlobUrls
+    trustedBlobUrls?.add(resolved.url)
+  }
+  return output
+}
+
 export function createMarkdownRenderer(
   resolveResourceUrl: ((src: string) => ResolvedMarkdownResourceUrl) | undefined,
   labels: MarkdownRendererLabels,
@@ -101,6 +136,15 @@ export function createMarkdownRenderer(
       const endLine = lineForRenderedLine?.(token.map[1]) ?? token.map[1]
       token.attrSet('data-source-line', String(startLine))
       token.attrSet('data-source-end-line', String(Math.max(startLine, endLine)))
+    }
+  })
+
+  md.core.ruler.push('resolve_html_images', (state) => {
+    for (const token of state.tokens) {
+      if (token.type !== 'html_block' && token.type !== 'html_inline') continue
+      token.content = token.content.replace(htmlImageTagPattern, (tag) =>
+        resolveHtmlImageTag(tag, resolveResourceUrl, state.env, md.utils.unescapeAll),
+      )
     }
   })
 
