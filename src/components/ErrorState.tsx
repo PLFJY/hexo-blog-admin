@@ -10,7 +10,10 @@ const useStyles = makeStyles({
     border: `1px solid ${tokens.colorPaletteRedBorder2}`,
     borderRadius: tokens.borderRadiusMedium,
     backgroundColor: tokens.colorPaletteRedBackground1,
+    minWidth: 0,
+    overflowWrap: 'anywhere',
   },
+  retry: { justifySelf: 'start' },
 })
 
 type ErrorStateProps = {
@@ -25,9 +28,9 @@ export function ErrorState({ message, onRetry }: ErrorStateProps) {
   return (
     <section className={styles.root}>
       <Title3>{t('states.error')}</Title3>
-      {message ? <Text>{message}</Text> : null}
+      {message ? <Text role="alert">{message}</Text> : null}
       {onRetry ? (
-        <Button appearance="secondary" icon={<ArrowClockwiseRegular />} onClick={onRetry}>
+        <Button className={styles.retry} appearance="secondary" icon={<ArrowClockwiseRegular />} onClick={onRetry}>
           {t('actions.retry')}
         </Button>
       ) : null}
