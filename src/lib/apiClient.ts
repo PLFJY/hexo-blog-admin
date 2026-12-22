@@ -50,13 +50,16 @@ export async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
       const recovery = flushEditorSnapshots()
       window.dispatchEvent(new CustomEvent('hba:auth-expired', { detail: recovery }))
     }
-    const message =
-      typeof payload === 'object' &&
-      payload !== null &&
-      'message' in payload &&
-      typeof payload.message === 'string'
-        ? payload.message
-        : response.statusText || 'Request failed'
+    const body = typeof payload === 'object' && payload !== null
+      ? payload as Record<string, unknown>
+      : undefined
+    const codes = [body?.error, body?.code].filter(
+      (value): value is string => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(value),
+    )
+    const reason = [...new Set(codes)].join(' / ') || response.statusText
+    const message = typeof body?.message === 'string' && body.message.trim()
+      ? body.message
+      : [`HTTP ${response.status}`, reason, buildApiUrl(path).split('?')[0]].filter(Boolean).join(' · ')
     const retryAfter = response.headers.get('retry-after')
     const retryAfterMs = retryAfter
       ? /^\d+(?:\.\d+)?$/.test(retryAfter.trim())
