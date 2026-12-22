@@ -7,6 +7,33 @@ import { registerEditorSnapshotFlusher } from './editorRecovery'
 afterEach(() => vi.unstubAllGlobals())
 
 describe('api client retry metadata', () => {
+  it('keeps the error code and HTTP status when an API response has no reason phrase', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'FORBIDDEN' }), {
+      status: 403,
+    })))
+    await expect(getJson('/users')).rejects.toMatchObject({
+      status: 403,
+      message: 'HTTP 403 · FORBIDDEN · /api/users',
+      payload: { error: 'FORBIDDEN' },
+    })
+  })
+
+  it('includes distinct machine codes and omits query parameters from fallback diagnostics', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'CONFLICT', code: 'GITHUB_FILE_CHANGED' }), {
+      status: 409,
+    })))
+    await expect(getJson('/posts/content?relativeId=private')).rejects.toMatchObject({
+      message: 'HTTP 409 · CONFLICT / GITHUB_FILE_CHANGED · /api/posts/content',
+    })
+  })
+
+  it('preserves an explicit server message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'INVALID_REQUEST', message: 'Invalid input' }), {
+      status: 400,
+    })))
+    await expect(getJson('/users')).rejects.toMatchObject({ message: 'Invalid input', status: 400 })
+  })
+
   it('parses Retry-After seconds from transient API responses', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ message: 'rate limited' }), {
       status: 429,
