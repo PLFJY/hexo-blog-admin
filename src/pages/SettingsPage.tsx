@@ -51,21 +51,20 @@ const useSettingsStyles = makeStyles({
 
 type UserOperation = { type: 'create' } | { type: 'delete'; username: string }
 
-type SettingsState =
-  | { status: 'loading' }
-  | {
-      status: 'ready'
-      setup: SetupStatus
-      github: GitHubRepoStatus | SetupIncompleteError
-      users: AuthUser[]
-      uiSettings: AdminUiSettingsResponse
-      currentUsername?: string
-      userOperation?: UserOperation
-      userError?: string
-      refreshing?: boolean
-      refreshError?: string
-    }
-  | { status: 'error'; message: string }
+type SettingsState = {
+  status: 'ready'
+  setup?: SetupStatus
+  github?: GitHubRepoStatus | SetupIncompleteError
+  users: AuthUser[]
+  uiSettings?: AdminUiSettingsResponse
+  currentUsername?: string
+  userOperation?: UserOperation
+  userError?: string
+  refreshing?: boolean
+}
+
+type Section = 'setup' | 'appearance' | 'auth' | 'users'
+type UserAccess = 'pending' | 'admin' | 'non-admin' | 'error'
 
 const githubFallback = (error: unknown): GitHubRepoStatus | SetupIncompleteError => {
   if (error instanceof ApiError && typeof error.payload === 'object' && error.payload !== null) {
@@ -83,78 +82,114 @@ export function SettingsPage() {
   const localStyles = useSettingsStyles()
   const { t } = useTranslation()
   const { setAssetPublicUrlDebug, setBackgroundUrl } = useAdminBackground()
-  const [state, setState] = useCachedPageState<SettingsState>('SettingsPage', { status: 'loading' })
+  const [state, setState] = useCachedPageState<SettingsState>('SettingsPage:v2', { status: 'ready', users: [] })
+  const [sectionErrors, setSectionErrors] = useState<Partial<Record<Section, string>>>({})
+  // Cached page data is not evidence of the current session's permissions.
+  const [userAccess, setUserAccess] = useState<UserAccess>('pending')
   const loadRequestRef = useRef(0)
+  const uiMutationVersionRef = useRef(0)
   const userOperationRef = useRef<UserOperation | undefined>(undefined)
   const userMutationVersionRef = useRef(0)
-  const usersRef = useRef<AuthUser[]>(state.status === 'ready' ? state.users : [])
+  const usersRef = useRef<AuthUser[]>(state.users)
 
   const load = useCallback(() => {
     const requestId = ++loadRequestRef.current
     const userMutationVersion = userMutationVersionRef.current
-    setState((current) => current.status === 'ready'
-      ? { ...current, refreshing: true, refreshError: undefined }
-      : { status: 'loading' })
-    void Promise.all([
-      getJson<SetupStatus>('/setup/status'),
-      getJson<GitHubRepoStatus>('/github/repo').catch(githubFallback),
-      getJson<{ users: AuthUser[] }>('/users'),
-      getJson<AdminUiSettingsResponse>('/settings/ui'),
-      getJson<AuthStatusResponse>('/auth/status'),
-    ])
-      .then(([setup, github, users, uiSettings, auth]) => {
-        if (loadRequestRef.current !== requestId) return
-        if (userMutationVersionRef.current === userMutationVersion && !userOperationRef.current) usersRef.current = users.users
-        setState((current) => ({
-          status: 'ready', setup, github,
-          users: userMutationVersionRef.current === userMutationVersion && !userOperationRef.current ? users.users : usersRef.current,
-          uiSettings, currentUsername: auth.user?.username,
-          ...(userOperationRef.current ? { userOperation: userOperationRef.current } : current.status === 'ready' && current.userOperation ? { userOperation: current.userOperation } : {}),
-          ...(current.status === 'ready' && current.userError ? { userError: current.userError } : {}),
-          refreshing: false,
-        }))
-      })
-      .catch((error: unknown) => {
-        if (loadRequestRef.current !== requestId) return
-        const message = getUserFacingErrorMessage(error)
-        setState((current) => current.status === 'ready'
-          ? { ...current, refreshing: false, refreshError: message }
-          : { status: 'error', message })
-      })
+    const uiMutationVersion = uiMutationVersionRef.current
+    const isCurrent = () => loadRequestRef.current === requestId
+    setState((current) => ({ ...current, refreshing: true }))
+    setSectionErrors({})
+
+    const reportError = (section: Section, error: unknown) => {
+      if (isCurrent()) setSectionErrors((current) => ({
+        ...current, [section]: getUserFacingErrorMessage(error),
+      }))
+    }
+
+    const loadUsers = async () => {
+      let auth: AuthStatusResponse
+      try {
+        auth = await getJson<AuthStatusResponse>('/auth/status')
+      } catch (error) {
+        if (!isCurrent()) return
+        usersRef.current = []
+        setUserAccess('error')
+        setState((current) => ({ ...current, users: [], currentUsername: undefined }))
+        reportError('auth', error)
+        return
+      }
+      if (!isCurrent()) return
+      if (!auth.authenticated || auth.user?.role !== 'admin') {
+        usersRef.current = []
+        setUserAccess('non-admin')
+        setState((current) => ({ ...current, users: [], currentUsername: auth.user?.username, userError: undefined }))
+        return
+      }
+
+      try {
+        const { users } = await getJson<{ users: AuthUser[] }>('/users')
+        if (!isCurrent()) return
+        if (userMutationVersionRef.current === userMutationVersion && !userOperationRef.current) usersRef.current = users
+        setState((current) => ({ ...current, users: usersRef.current, currentUsername: auth.user?.username }))
+        setUserAccess('admin')
+      } catch (error) {
+        if (!isCurrent()) return
+        // Never present a stale user list as successfully loaded after a denial.
+        usersRef.current = []
+        setState((current) => ({ ...current, users: [], currentUsername: undefined }))
+        setUserAccess('error')
+        reportError('users', error)
+      }
+    }
+
+    // Each section settles independently. A failed optional request must not
+    // prevent the other sections from rendering or being used.
+    void Promise.allSettled([
+      getJson<SetupStatus>('/setup/status').then((setup) => {
+        if (isCurrent()) setState((current) => ({ ...current, setup }))
+      }).catch((error: unknown) => reportError('setup', error)),
+      getJson<GitHubRepoStatus>('/github/repo').catch(githubFallback).then((github) => {
+        if (isCurrent()) setState((current) => ({ ...current, github }))
+      }),
+      getJson<AdminUiSettingsResponse>('/settings/ui').then((uiSettings) => {
+        if (isCurrent() && uiMutationVersionRef.current === uiMutationVersion) {
+          setState((current) => ({ ...current, uiSettings }))
+        }
+      }).catch((error: unknown) => reportError('appearance', error)),
+      loadUsers(),
+    ]).then(() => {
+      if (isCurrent()) setState((current) => ({ ...current, refreshing: false }))
+    })
   }, [setState])
 
   useEffect(() => {
-    queueMicrotask(load)
-    return () => { loadRequestRef.current += 1 }
+    let cancelled = false
+    queueMicrotask(() => { if (!cancelled) load() })
+    return () => { cancelled = true; loadRequestRef.current += 1 }
   }, [load])
 
-  if (state.status === 'loading') return <LoadingState />
-  if (state.status === 'error') return <ErrorState message={state.message} onRetry={load} />
-
   const github = state.github
-  const githubConnected = 'connected' in github && github.connected
+  const githubConnected = Boolean(github && 'connected' in github && github.connected)
   const createUser = async (request: CreateUserRequest) => {
     if (userOperationRef.current) throw new Error('A user operation is already in progress')
     const operation: UserOperation = { type: 'create' }
     userOperationRef.current = operation
     userMutationVersionRef.current += 1
-    setState((current) => current.status === 'ready' ? { ...current, userOperation: operation, userError: undefined } : current)
+    setState((current) => ({ ...current, userOperation: operation, userError: undefined }))
     try {
       const user = await sendJson<AuthUser>('/users', 'POST', request)
       if (!usersRef.current.some((item) => item.username === user.username)) usersRef.current = [...usersRef.current, user]
       userMutationVersionRef.current += 1
-      setState((current) => current.status === 'ready' && !current.users.some((item) => item.username === user.username)
+      setState((current) => !current.users.some((item) => item.username === user.username)
         ? { ...current, users: [...current.users, user], userError: undefined }
         : current)
       return user
     } catch (error) {
-      setState((current) => current.status === 'ready'
-        ? { ...current, userError: getUserFacingErrorMessage(error) }
-        : current)
+      setState((current) => ({ ...current, userError: getUserFacingErrorMessage(error) }))
       throw error
     } finally {
       userOperationRef.current = undefined
-      setState((current) => current.status === 'ready' ? { ...current, userOperation: undefined } : current)
+      setState((current) => ({ ...current, userOperation: undefined }))
     }
   }
   const deleteUser = async (username: string) => {
@@ -162,29 +197,26 @@ export function SettingsPage() {
     const operation: UserOperation = { type: 'delete', username }
     userOperationRef.current = operation
     userMutationVersionRef.current += 1
-    setState((current) => current.status === 'ready' ? { ...current, userOperation: operation, userError: undefined } : current)
+    setState((current) => ({ ...current, userOperation: operation, userError: undefined }))
     try {
       await sendJson<{ deleted: boolean }>(`/users/${encodeURIComponent(username)}`, 'DELETE')
       usersRef.current = usersRef.current.filter((user) => user.username !== username)
       userMutationVersionRef.current += 1
-      setState((current) => current.status === 'ready'
-        ? { ...current, users: current.users.filter((user) => user.username !== username), userError: undefined }
-        : current)
+      setState((current) => ({ ...current, users: current.users.filter((user) => user.username !== username), userError: undefined }))
     } catch (error) {
-      setState((current) => current.status === 'ready'
-        ? { ...current, userError: getUserFacingErrorMessage(error) }
-        : current)
+      setState((current) => ({ ...current, userError: getUserFacingErrorMessage(error) }))
       throw error
     } finally {
       userOperationRef.current = undefined
-      setState((current) => current.status === 'ready' ? { ...current, userOperation: undefined } : current)
+      setState((current) => ({ ...current, userOperation: undefined }))
     }
   }
   const updateUiSettings = (request: UpdateAdminUiSettingsRequest) =>
     sendJson<AdminUiSettingsResponse>('/settings/ui', 'PUT', request).then((uiSettings) => {
+      uiMutationVersionRef.current += 1
       setBackgroundUrl(uiSettings.backgroundUrl)
       setAssetPublicUrlDebug(uiSettings.assetPublicUrlDebug)
-      setState((current) => current.status === 'ready' ? { ...current, uiSettings } : current)
+      setState((current) => ({ ...current, uiSettings }))
       return uiSettings
     })
 
@@ -199,9 +231,10 @@ export function SettingsPage() {
           {t('actions.refresh')}
         </Button>
       </header>
-      {state.refreshError ? <Text role="alert">{state.refreshError}</Text> : null}
       <section className={styles.card}>
         <Title3>{t('settings.systemStatus')}</Title3>
+        {sectionErrors.setup ? <ErrorState message={sectionErrors.setup} onRetry={load} /> : state.setup ? (
+        <>
         <div className={styles.row}>
           <Text weight="semibold">{t('settings.setupStatus')}</Text>
           <StatusBadge status={state.setup.configured ? 'success' : 'danger'}>
@@ -220,7 +253,11 @@ export function SettingsPage() {
           <summary>{t('settings.setupDetails')}</summary>
           <pre className={styles.codeBlock}><code>{JSON.stringify(state.setup.config, null, 2)}</code></pre>
         </details>
+        </>
+        ) : <LoadingState />}
         <Divider />
+        {github ? (
+        <>
         <div className={styles.row}>
           <Text weight="semibold">{t('settings.githubStatus')}</Text>
           <StatusBadge status={githubConnected ? 'success' : 'danger'}>
@@ -231,17 +268,36 @@ export function SettingsPage() {
           <summary>{t('settings.githubDetails')}</summary>
           <pre className={styles.codeBlock}><code>{JSON.stringify(github, null, 2)}</code></pre>
         </details>
+        </>
+        ) : <LoadingState />}
       </section>
-      <AppearanceSettings uiSettings={state.uiSettings} onUpdate={updateUiSettings} />
+      {state.uiSettings ? (
+        <>
+          {sectionErrors.appearance ? <ErrorState message={sectionErrors.appearance} onRetry={load} /> : null}
+          <AppearanceSettings uiSettings={state.uiSettings} onUpdate={updateUiSettings} />
+        </>
+      ) : (
+        <section className={styles.card}>
+          <Title3>{t('settings.appearanceTitle')}</Title3>
+          {sectionErrors.appearance ? <ErrorState message={sectionErrors.appearance} onRetry={load} /> : <LoadingState />}
+        </section>
+      )}
       <DraftWritingSettings />
-      <UserManager
-        users={state.users}
-        currentUsername={state.currentUsername}
-        operation={state.userOperation}
-        error={state.userError}
-        onCreate={createUser}
-        onDelete={deleteUser}
-      />
+      {userAccess === 'admin' ? (
+        <UserManager
+          users={state.users}
+          currentUsername={state.currentUsername}
+          operation={state.userOperation}
+          error={state.userError}
+          onCreate={createUser}
+          onDelete={deleteUser}
+        />
+      ) : userAccess === 'error' || userAccess === 'pending' ? (
+        <section className={styles.card}>
+          <Title3>{t('auth.users')}</Title3>
+          {userAccess === 'error' ? <ErrorState message={sectionErrors.auth ?? sectionErrors.users} onRetry={load} /> : <LoadingState />}
+        </section>
+      ) : null}
     </section>
     </ContentPresence>
     </RefreshMotion>
